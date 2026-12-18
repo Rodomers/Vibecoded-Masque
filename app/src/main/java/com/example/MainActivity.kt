@@ -360,6 +360,7 @@ private fun MasqueVpnRoot(
                                 uiState = uiState,
                                 coreReleaseState = coreReleaseState,
                                 onThemeModeChanged = viewModel::setThemeMode,
+                                onCoreBackendChanged = viewModel::updateCoreBackendMode,
                                 onCheckCoreUpdates = viewModel::checkCoreUpdates,
                                 onUpdateUpstreamRepo = viewModel::updateUpstreamCoreRepo,
                                 onTransportChanged = viewModel::updateTransportMode,

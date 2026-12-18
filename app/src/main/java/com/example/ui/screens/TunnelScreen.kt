@@ -86,6 +86,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.model.CoreBackendMode
 import com.example.data.model.LogLevel
 import com.example.data.model.SplitTunnelMode
 import com.example.data.model.TransportMode
@@ -230,10 +231,10 @@ fun TunnelScreen(
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Text(
-                                        text = if (uiState.coreEngineInfo.isExternalGomobileAar) {
-                                            "masque.aar"
-                                        } else {
-                                            uiState.coreEngineInfo.version
+                                        text = when (uiState.coreSettings.coreBackendMode) {
+                                            CoreBackendMode.GOMOBILE_AAR -> if (uiState.coreEngineInfo.isExternalGomobileAar) "masque.aar" else "HTTP/2"
+                                            CoreBackendMode.BUILTIN_H2 -> "HTTP/2"
+                                            CoreBackendMode.AUTO -> if (uiState.coreEngineInfo.isExternalGomobileAar) "Авто · aar" else "HTTP/2"
                                         },
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurface

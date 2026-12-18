@@ -70,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.CongestionControl
+import com.example.data.model.CoreBackendMode
 import com.example.data.model.ThemeMode
 import com.example.data.model.TransportMode
 import com.example.ui.CoreReleaseState
@@ -84,6 +85,7 @@ fun CoreSettingsScreen(
     uiState: MasqueUiState,
     coreReleaseState: CoreReleaseState,
     onThemeModeChanged: (ThemeMode) -> Unit,
+    onCoreBackendChanged: (CoreBackendMode) -> Unit,
     onCheckCoreUpdates: (String) -> Unit,
     onUpdateUpstreamRepo: (String) -> Unit,
     onTransportChanged: (TransportMode) -> Unit,
@@ -272,6 +274,39 @@ fun CoreSettingsScreen(
                                     )
                                 }
                             }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Активное ядро туннеля",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            SingleChoiceSegmentedButtonRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("core_backend_selector")
+                            ) {
+                                CoreBackendMode.entries.forEachIndexed { idx, mode ->
+                                    val enabled = mode != CoreBackendMode.GOMOBILE_AAR || info.isExternalGomobileAar
+                                    SegmentedButton(
+                                        selected = uiState.coreSettings.coreBackendMode == mode,
+                                        onClick = { onCoreBackendChanged(mode) },
+                                        enabled = enabled,
+                                        shape = SegmentedButtonDefaults.itemShape(idx, CoreBackendMode.entries.size),
+                                        modifier = Modifier.testTag("core_backend_${mode.code}")
+                                    ) {
+                                        Text(mode.labelRu, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                            Text(
+                                text = uiState.coreSettings.coreBackendMode.descriptionRu,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

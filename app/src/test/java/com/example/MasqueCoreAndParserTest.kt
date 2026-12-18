@@ -1,17 +1,26 @@
 package com.example
 
+import com.example.core.HpackDecoder
+import com.example.core.Http2MasqueTransport
 import com.example.core.Rfc9484Codec
 import com.example.data.model.IntervalSource
 import com.example.data.subscription.MasqueConfigParser
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.PipedInputStream
+import java.io.PipedOutputStream
+import java.net.InetAddress
 import java.util.Base64
+import kotlin.concurrent.thread
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -75,7 +84,7 @@ class MasqueCoreAndParserTest {
     }
 
     @Test
-    fun `encodes and decodes RFC 9484 CONNECT-IP datagram capsule`() {
+    fun `encodes and decodes RFC 9484 CONNECT-IP datagram and control capsules`() {
         val fakeIpv4Packet = ByteArray(28) { idx -> (idx + 1).toByte() }
         val encoded = Rfc9484Codec.encodeIpDatagramCapsule(fakeIpv4Packet, fakeIpv4Packet.size)
         val capsule = Rfc9484Codec.readCapsule(ByteArrayInputStream(encoded))
@@ -85,10 +94,33 @@ class MasqueCoreAndParserTest {
         val extracted = Rfc9484Codec.extractIpPacketFromDatagramCapsule(capsule)
         assertNotNull(extracted)
         assertArrayEquals(fakeIpv4Packet, extracted)
+
+        // Test ADDRESS_ASSIGN parsing (IPv4 10.66.0.2/32)
+        val assignPayload = ByteArrayOutputStream().apply {
+            write(Rfc9484Codec.encodeVarInt(1L))
+            write(4)
+            write(InetAddress.getByName("10.66.0.2").address)
+            write(32)
+        }.toByteArray()
+        val assigned = Rfc9484Codec.parseAddressAssignCapsule(assignPayload)
+        assertEquals(1, assigned.size)
+        assertEquals("10.66.0.2/32", assigned.first().toCidr())
+
+        // Test streaming CapsuleStreamDecoder with fragmented chunks
+        val reqCapsule = Rfc9484Codec.encodeAddressRequestCapsule(1L, "0.0.0.0", 32)
+        val combined = reqCapsule + encoded
+        val decoder = Rfc9484Codec.CapsuleStreamDecoder()
+        val part1 = decoder.feed(combined, 0, 5)
+        val part2 = decoder.feed(combined, 5, combined.size - 5)
+        val all = part1 + part2
+        assertEquals(2, all.size)
+        assertEquals(Rfc9484Codec.CAPSULE_ADDRESS_REQUEST, all[0].type)
+        assertEquals(Rfc9484Codec.CAPSULE_DATAGRAM, all[1].type)
+        assertArrayEquals(fakeIpv4Packet, Rfc9484Codec.extractIpPacketFromDatagramCapsule(all[1]))
     }
 
     @Test
-    fun `extracts only masque outbound from xray json array subscription`() {
+    fun `extracts masque outbound with h2 h3 alpn from xray json array subscription`() {
         val xrayJsonArray = """
             [
               {
@@ -126,7 +158,8 @@ class MasqueCoreAndParserTest {
                       "network": "masque",
                       "security": "tls",
                       "tlsSettings": {
-                        "alpn": ["h3"],
+                        "alpn": ["h2", "h3"],
+                        "fingerprint": "random",
                         "serverName": "edge.example.com"
                       }
                     },
@@ -162,8 +195,154 @@ class MasqueCoreAndParserTest {
         assertEquals("/.well-known/masque/ip/*/*/", node.connectIpPath)
         assertEquals("demo_user", node.authUsername)
         assertEquals("sample_pass_123", node.authToken)
-        assertEquals("h3", node.alpn)
-        assertEquals("quic", node.transport)
+        assertEquals("h2, h3", node.alpn)
+        assertEquals("auto", node.transport)
         assertEquals("8.8.8.8", node.dnsServers)
+    }
+
+    @Test
+    fun `performs HTTP2 RFC 8441 Extended CONNECT-IP handshake and exchanges capsules`() {
+        val clientToServerIn = PipedInputStream(65536)
+        val clientToServerOut = PipedOutputStream(clientToServerIn)
+        val serverToClientIn = PipedInputStream(65536)
+        val serverToClientOut = PipedOutputStream(serverToClientIn)
+
+        var receivedHeaders: Map<String, String> = emptyMap()
+        var receivedClientCapsule: Rfc9484Codec.Capsule? = null
+
+        val serverThread = thread(start = true) {
+            val sIn = DataInputStream(clientToServerIn)
+            // 1. Verify HTTP/2 client preface
+            val preface = ByteArray(24)
+            sIn.readFully(preface)
+            assertEquals("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", String(preface, Charsets.US_ASCII))
+
+            // 2. Send server SETTINGS advertising ENABLE_CONNECT_PROTOCOL = 1
+            val serverSettings = byteArrayOf(0x00, 0x08, 0x00, 0x00, 0x00, 0x01)
+            writeRawH2Frame(serverToClientOut, Http2MasqueTransport.FRAME_SETTINGS, 0, 0, serverSettings)
+            serverToClientOut.flush()
+
+            // 3. Read frames until Extended CONNECT HEADERS on stream 1
+            val serverHpack = HpackDecoder()
+            while (true) {
+                val (type, flags, streamId, payload) = readRawH2Frame(sIn)
+                if (type == Http2MasqueTransport.FRAME_SETTINGS && (flags and Http2MasqueTransport.FLAG_ACK) == 0) {
+                    writeRawH2Frame(serverToClientOut, Http2MasqueTransport.FRAME_SETTINGS, Http2MasqueTransport.FLAG_ACK, 0, ByteArray(0))
+                    serverToClientOut.flush()
+                } else if (type == Http2MasqueTransport.FRAME_HEADERS && streamId == 1) {
+                    receivedHeaders = serverHpack.decode(payload)
+                    // Reply with :status = 200 (HPACK static index 8 -> 0x88) + capsule-protocol: ?1
+                    val respHeaderBlock = ByteArrayOutputStream().apply {
+                        write(0x88) // :status 200
+                        write(0x00)
+                        val name = "capsule-protocol".toByteArray()
+                        write(name.size); write(name)
+                        val value = "?1".toByteArray()
+                        write(value.size); write(value)
+                    }.toByteArray()
+                    writeRawH2Frame(
+                        serverToClientOut,
+                        Http2MasqueTransport.FRAME_HEADERS,
+                        Http2MasqueTransport.FLAG_END_HEADERS,
+                        1,
+                        respHeaderBlock
+                    )
+                    // Send ADDRESS_ASSIGN capsule (10.77.0.5/32) in DATA frame on stream 1
+                    val assignPayload = ByteArrayOutputStream().apply {
+                        write(Rfc9484Codec.encodeVarInt(0L))
+                        write(4)
+                        write(InetAddress.getByName("10.77.0.5").address)
+                        write(32)
+                    }.toByteArray()
+                    val assignCapsule = ByteArrayOutputStream().apply {
+                        write(Rfc9484Codec.encodeVarInt(Rfc9484Codec.CAPSULE_ADDRESS_ASSIGN))
+                        write(Rfc9484Codec.encodeVarInt(assignPayload.size.toLong()))
+                        write(assignPayload)
+                    }.toByteArray()
+                    writeRawH2Frame(serverToClientOut, Http2MasqueTransport.FRAME_DATA, 0, 1, assignCapsule)
+                    serverToClientOut.flush()
+                    break
+                }
+            }
+
+            // 4. Read client's DATAGRAM capsule on stream 1
+            while (true) {
+                val (type, _, streamId, payload) = readRawH2Frame(sIn)
+                if (type == Http2MasqueTransport.FRAME_DATA && streamId == 1) {
+                    receivedClientCapsule = Rfc9484Codec.readCapsule(ByteArrayInputStream(payload))
+                    break
+                }
+            }
+        }
+
+        val h2 = Http2MasqueTransport(serverToClientIn, clientToServerOut)
+        h2.performHandshake()
+        assertTrue(h2.peerEnableConnectProtocol)
+
+        val resp = h2.openConnectIpStream(
+            authority = "edge.example.com:25538",
+            path = "/.well-known/masque/ip/*/*/",
+            proxyAuthorization = "Basic ZGVtbzpwYXNz",
+            authorization = "Basic ZGVtbzpwYXNz"
+        )
+        assertEquals(200, resp.statusCode)
+        assertEquals("?1", resp.headers["capsule-protocol"])
+
+        val serverData = h2.readNextTunnelData()
+        assertNotNull(serverData)
+        val decoder = Rfc9484Codec.CapsuleStreamDecoder()
+        val capsules = decoder.feed(serverData!!)
+        assertEquals(1, capsules.size)
+        assertEquals(Rfc9484Codec.CAPSULE_ADDRESS_ASSIGN, capsules.first().type)
+        val assigned = Rfc9484Codec.parseAddressAssignCapsule(capsules.first().payload)
+        assertEquals("10.77.0.5/32", assigned.first().toCidr())
+
+        val testIpPacket = ByteArray(24) { (it + 10).toByte() }
+        h2.sendTunnelData(Rfc9484Codec.encodeIpDatagramCapsule(testIpPacket, testIpPacket.size))
+
+        serverThread.join(5000)
+
+        assertEquals("CONNECT", receivedHeaders[":method"])
+        assertEquals("connect-ip", receivedHeaders[":protocol"])
+        assertEquals("https", receivedHeaders[":scheme"])
+        assertEquals("edge.example.com:25538", receivedHeaders[":authority"])
+        assertEquals("/.well-known/masque/ip/*/*/", receivedHeaders[":path"])
+        assertEquals("?1", receivedHeaders["capsule-protocol"])
+        assertEquals("Basic ZGVtbzpwYXNz", receivedHeaders["proxy-authorization"])
+        assertNotNull(receivedClientCapsule)
+        assertArrayEquals(testIpPacket, Rfc9484Codec.extractIpPacketFromDatagramCapsule(receivedClientCapsule!!))
+    }
+
+    private data class RawH2Frame(val type: Int, val flags: Int, val streamId: Int, val payload: ByteArray)
+
+    private fun readRawH2Frame(input: DataInputStream): RawH2Frame {
+        val hdr = ByteArray(9)
+        input.readFully(hdr)
+        val len = ((hdr[0].toInt() and 0xFF) shl 16) or ((hdr[1].toInt() and 0xFF) shl 8) or (hdr[2].toInt() and 0xFF)
+        val type = hdr[3].toInt() and 0xFF
+        val flags = hdr[4].toInt() and 0xFF
+        val streamId = ((hdr[5].toInt() and 0x7F) shl 24) or ((hdr[6].toInt() and 0xFF) shl 16) or
+            ((hdr[7].toInt() and 0xFF) shl 8) or (hdr[8].toInt() and 0xFF)
+        val payload = ByteArray(len)
+        if (len > 0) input.readFully(payload)
+        return RawH2Frame(type, flags, streamId, payload)
+    }
+
+    private fun writeRawH2Frame(out: PipedOutputStream, type: Int, flags: Int, streamId: Int, payload: ByteArray) {
+        val len = payload.size
+        out.write(
+            byteArrayOf(
+                ((len ushr 16) and 0xFF).toByte(),
+                ((len ushr 8) and 0xFF).toByte(),
+                (len and 0xFF).toByte(),
+                (type and 0xFF).toByte(),
+                (flags and 0xFF).toByte(),
+                ((streamId ushr 24) and 0x7F).toByte(),
+                ((streamId ushr 16) and 0xFF).toByte(),
+                ((streamId ushr 8) and 0xFF).toByte(),
+                (streamId and 0xFF).toByte()
+            )
+        )
+        if (len > 0) out.write(payload)
     }
 }

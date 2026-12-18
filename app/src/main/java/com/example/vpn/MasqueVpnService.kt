@@ -18,6 +18,8 @@ import com.example.core.CoreEventCallbacks
 import com.example.core.MasqueCoreEngine
 import com.example.core.MasqueTunnelConfig
 import com.example.core.SocketProtector
+import com.example.core.TunFactory
+import com.example.core.TunParams
 import com.example.data.local.MasqueProfileEntity
 import com.example.data.model.CoreSettings
 import com.example.data.model.LogLevel
@@ -38,6 +40,8 @@ class MasqueVpnService : VpnService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var vpnJob: Job? = null
+
+    @Volatile
     private var tunInterface: ParcelFileDescriptor? = null
 
     private val app: MasqueVpnApp
@@ -111,25 +115,6 @@ class MasqueVpnService : VpnService() {
                 subtitle = "${profile.serverHost}:${profile.serverPort}"
             )
 
-            val tun = buildTunInterface(profile, settings, splitMode, splitPackages)
-            if (tun == null) {
-                VpnRuntimeState.setState(
-                    VpnConnectionState.ERROR,
-                    profile.name,
-                    "Не удалось создать TUN-интерфейс Android"
-                )
-                VpnRuntimeState.appendLog(LogLevel.ERROR, "VpnService.Builder.establish() вернул null")
-                stopForegroundCompat()
-                stopSelf()
-                return@launch
-            }
-
-            tunInterface = tun
-            VpnRuntimeState.appendLog(
-                LogLevel.INFO,
-                "TUN-интерфейс создан (MTU: ${settings.mtu}, режим приложений: ${splitMode.code}, выбрано: ${splitPackages.size})"
-            )
-
             val profilesDir = File(filesDir, "profiles").apply { mkdirs() }.absolutePath
             val tunnelConfig = MasqueTunnelConfig(
                 profile = profile,
@@ -140,6 +125,30 @@ class MasqueVpnService : VpnService() {
             val protector = object : SocketProtector {
                 override fun protectTcp(socket: Socket): Boolean = protect(socket)
                 override fun protectUdp(socket: DatagramSocket): Boolean = protect(socket)
+                override fun protectFd(fd: Int): Boolean = protect(fd)
+            }
+
+            val tunFactory = object : TunFactory {
+                override fun establishTun(params: TunParams): ParcelFileDescriptor? {
+                    closeTunInterface()
+                    val established = buildTunInterface(
+                        profile = profile,
+                        settings = settings,
+                        splitMode = splitMode,
+                        splitPackages = splitPackages,
+                        params = params
+                    )
+                    if (established != null) {
+                        tunInterface = established
+                        VpnRuntimeState.appendLog(
+                            LogLevel.INFO,
+                            "TUN-интерфейс создан (IP: ${params.ipv4Cidr}, MTU: ${params.mtu}, режим приложений: ${splitMode.code}, выбрано: ${splitPackages.size})"
+                        )
+                    } else {
+                        VpnRuntimeState.appendLog(LogLevel.ERROR, "VpnService.Builder.establish() вернул null")
+                    }
+                    return established
+                }
             }
 
             val callbacks = object : CoreEventCallbacks {
@@ -173,7 +182,7 @@ class MasqueVpnService : VpnService() {
                 }
             }
 
-            coreEngine.startTunnel(tun, tunnelConfig, protector, callbacks)
+            coreEngine.startTunnel(tunFactory, tunnelConfig, protector, callbacks)
 
             // If startTunnel exited cleanly without explicit error, mark disconnected
             if (VpnRuntimeState.connectionState.value != VpnConnectionState.ERROR) {
@@ -204,39 +213,48 @@ class MasqueVpnService : VpnService() {
         profile: MasqueProfileEntity,
         settings: CoreSettings,
         splitMode: SplitTunnelMode,
-        splitPackages: List<String>
+        splitPackages: List<String>,
+        params: TunParams
     ): ParcelFileDescriptor? {
         return runCatching {
             val builder = Builder()
                 .setSession("MasqueVPN · ${profile.name}")
-                .setMtu(settings.mtu.coerceIn(1200, 1500))
-                .setBlocking(false)
+                .setMtu(params.mtu.coerceIn(1200, 1500))
+                .setBlocking(params.blocking)
 
-            // Parse IPv4 CIDR (default 10.8.0.2/24)
-            val (ipv4Addr, ipv4Prefix) = parseCidr(profile.clientIpv4, "10.8.0.2", 24)
+            // Use server-assigned IPv4 CIDR (fallback to profile default)
+            val (ipv4Addr, ipv4Prefix) = parseCidr(
+                params.ipv4Cidr.ifBlank { profile.clientIpv4 },
+                "10.8.0.2",
+                24
+            )
             builder.addAddress(ipv4Addr, ipv4Prefix)
             builder.addRoute("0.0.0.0", 0)
 
             // Optional IPv6 routing
-            if (settings.enableIpv6 && profile.clientIpv6.isNotBlank()) {
-                val (ipv6Addr, ipv6Prefix) = parseCidr(profile.clientIpv6, "fd00::2", 128)
+            val effectiveIpv6 = params.ipv6Cidr?.takeIf { it.isNotBlank() } ?: profile.clientIpv6
+            if (settings.enableIpv6 && effectiveIpv6.isNotBlank()) {
+                val (ipv6Addr, ipv6Prefix) = parseCidr(effectiveIpv6, "fd00::2", 128)
                 runCatching {
                     builder.addAddress(ipv6Addr, ipv6Prefix)
                     builder.addRoute("::", 0)
                 }
             }
 
-            // DNS servers
-            val dnsList = settings.dnsServers
-                .split(",", ";", " ")
+            // DNS servers (prefer explicit override, then profile DNS, then global settings)
+            val dnsList = when {
+                params.dnsServersOverride.isNotEmpty() -> params.dnsServersOverride
+                profile.dnsServers.isNotBlank() -> profile.dnsServers.split(",", ";", " ")
+                else -> settings.dnsServers.split(",", ";", " ")
+            }
                 .map { it.trim() }
                 .filter { it.isNotBlank() }
-                .ifEmpty { listOf("1.1.1.1", "9.9.9.9") }
+                .ifEmpty { listOf("1.1.1.1", "8.8.8.8") }
             dnsList.forEach { dns ->
                 runCatching { builder.addDnsServer(dns) }
             }
 
-            // Apply per-app Split Tunneling rules
+            // Apply per-app Split Tunneling rules (always keeping our VPN process outside TUN)
             when (splitMode) {
                 SplitTunnelMode.ALL -> {
                     runCatching { builder.addDisallowedApplication(packageName) }
@@ -252,7 +270,6 @@ class MasqueVpnService : VpnService() {
                 SplitTunnelMode.INCLUDE -> {
                     val filtered = splitPackages.filter { it != packageName }
                     if (filtered.isEmpty()) {
-                        // Fallback so TUN remains valid while still protecting our own app
                         runCatching { builder.addDisallowedApplication(packageName) }
                     } else {
                         filtered.forEach { pkg ->
@@ -280,8 +297,9 @@ class MasqueVpnService : VpnService() {
     }
 
     private fun closeTunInterface() {
-        runCatching { tunInterface?.close() }
+        val pfd = tunInterface
         tunInterface = null
+        runCatching { pfd?.close() }
     }
 
     private fun createNotificationChannel() {

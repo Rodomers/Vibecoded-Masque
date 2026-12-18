@@ -725,12 +725,16 @@ object MasqueConfigParser {
             val trimmed = rawLine.trim()
             if (trimmed.isEmpty() || trimmed.startsWith("#")) return@forEach
             if (trimmed.startsWith("- ")) {
-                current = mutableMapOf()
-                blocks.add(current!!)
+                val block = mutableMapOf<String, String>()
+                current = block
+                blocks.add(block)
                 val rest = trimmed.removePrefix("- ").trim()
-                parseYamlKeyValue(rest)?.let { (k, v) -> current!![k] = v }
-            } else if (current != null && !trimmed.endsWith(":")) {
-                parseYamlKeyValue(trimmed)?.let { (k, v) -> current!![k] = v }
+                parseYamlKeyValue(rest)?.let { (k, v) -> block[k] = v }
+            } else {
+                val activeBlock = current
+                if (activeBlock != null && !trimmed.endsWith(":")) {
+                    parseYamlKeyValue(trimmed)?.let { (k, v) -> activeBlock[k] = v }
+                }
             }
         }
 

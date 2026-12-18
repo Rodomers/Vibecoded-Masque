@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.CongestionControl
+import com.example.data.model.CoreBackendMode
 import com.example.data.model.CoreSettings
 import com.example.data.model.SplitTunnelMode
 import com.example.data.model.ThemeMode
@@ -25,6 +26,7 @@ class MasquePreferences(private val context: Context) {
     private object Keys {
         val ACTIVE_PROFILE_ID = longPreferencesKey("active_profile_id")
         val SPLIT_MODE = stringPreferencesKey("split_mode")
+        val CORE_BACKEND_MODE = stringPreferencesKey("core_backend_mode")
         val TRANSPORT_MODE = stringPreferencesKey("transport_mode")
         val MTU = intPreferencesKey("mtu")
         val CONGESTION = stringPreferencesKey("congestion")
@@ -50,6 +52,7 @@ class MasquePreferences(private val context: Context) {
 
     val coreSettings: Flow<CoreSettings> = context.masqueDataStore.data.map { prefs ->
         CoreSettings(
+            coreBackendMode = CoreBackendMode.fromCode(prefs[Keys.CORE_BACKEND_MODE]),
             transportMode = TransportMode.fromCode(prefs[Keys.TRANSPORT_MODE]),
             mtu = (prefs[Keys.MTU] ?: 1340).coerceIn(1200, 1500),
             congestionControl = CongestionControl.fromCode(prefs[Keys.CONGESTION]),
@@ -84,6 +87,7 @@ class MasquePreferences(private val context: Context) {
         val current = coreSettings.first()
         val updated = transform(current)
         context.masqueDataStore.edit { prefs ->
+            prefs[Keys.CORE_BACKEND_MODE] = updated.coreBackendMode.code
             prefs[Keys.TRANSPORT_MODE] = updated.transportMode.code
             prefs[Keys.MTU] = updated.mtu.coerceIn(1200, 1500)
             prefs[Keys.CONGESTION] = updated.congestionControl.code

@@ -70,7 +70,31 @@ enum class VpnConnectionState {
     ERROR
 }
 
+enum class CoreBackendMode(val code: String, val labelRu: String, val descriptionRu: String) {
+    AUTO(
+        code = "auto",
+        labelRu = "Авто",
+        descriptionRu = "Автовыбор: masque.aar для mTLS-профилей, встроенное HTTP/2 ядро для Xray (user/pass)"
+    ),
+    GOMOBILE_AAR(
+        code = "aar",
+        labelRu = "masque.aar",
+        descriptionRu = "Принудительно Go-ядро masque.aar (QUIC HTTP/3 + HTTP/2, требуется mTLS-сертификат)"
+    ),
+    BUILTIN_H2(
+        code = "builtin",
+        labelRu = "Встроенное",
+        descriptionRu = "Встроенное ядро RFC 8441/9484 HTTP/2 CONNECT-IP (поддерживает Xray user/pass и mTLS)"
+    );
+
+    companion object {
+        fun fromCode(code: String?): CoreBackendMode =
+            entries.firstOrNull { it.code.equals(code?.trim(), ignoreCase = true) } ?: AUTO
+    }
+}
+
 data class CoreSettings(
+    val coreBackendMode: CoreBackendMode = CoreBackendMode.AUTO,
     val transportMode: TransportMode = TransportMode.AUTO,
     val mtu: Int = 1340,
     val congestionControl: CongestionControl = CongestionControl.BBR,

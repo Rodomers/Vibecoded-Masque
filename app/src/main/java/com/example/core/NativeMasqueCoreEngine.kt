@@ -20,11 +20,11 @@ import java.io.ByteArrayInputStream
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
-import java.net.DatagramPacket
-import java.net.DatagramSocket
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.security.KeyFactory
 import java.security.KeyStore
 import java.security.SecureRandom
@@ -41,25 +41,33 @@ import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
 /**
- * Built-in Kotlin MASQUE CONNECT-IP (RFC 9484) engine.
- * Performs real protected TLS/mTLS handshakes, UDP/QUIC reachability probing,
- * RFC 9484 capsule framing over the Android TUN interface, and live traffic telemetry.
- * Automatically yields to GomobileMasqueCoreEngine when masque.aar is bundled in app/libs/.
+ * RFC 9484 CONNECT-IP MASQUE engine over HTTP/2 Extended CONNECT (RFC 8441, ALPN "h2")
+ * with HTTP/1.1 Upgrade fallback.
+ *
+ * Interoperates with Xray-core / 3x-ui MASQUE gateways using `user`/`pass` Basic Auth
+ * or Bearer tokens, custom URI templates (`/.well-known/masque/ip/{target}/{ipproto}/`), SNI,
+ * RFC 9484 ADDRESS_ASSIGN / ADDRESS_REQUEST / ROUTE_ADVERTISEMENT / DATAGRAM capsules,
+ * and dynamic server-assigned TUN interface setup.
  */
 class NativeMasqueCoreEngine : MasqueCoreEngine {
 
     override val engineInfo: CoreEngineInfo = CoreEngineInfo(
         engineName = "Built-in MASQUE RFC 9484 Engine",
-        version = "1.0.0-kt",
-        protocolSpec = "RFC 9484 CONNECT-IP · Capsule RFC 9297",
+        version = "2.0.0-h2",
+        protocolSpec = "RFC 9484 CONNECT-IP · HTTP/2 RFC 8441 + Capsule RFC 9297",
         isExternalGomobileAar = false,
         abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a",
-        capabilities = listOf("CONNECT-IP", "HTTP/3 Probe", "HTTP/2 TCP", "mTLS", "ECH Ready")
+        capabilities = listOf("HTTP/2 Extended CONNECT-IP", "Xray Basic Auth", "ADDRESS_ASSIGN", "mTLS", "RFC 9297")
     )
 
     private val running = AtomicBoolean(false)
+
     @Volatile
     private var activeSslSocket: SSLSocket? = null
+
+    @Volatile
+    private var activeHttp2: Http2MasqueTransport? = null
+
     @Volatile
     private var activeTunnelJob: Job? = null
 
@@ -69,7 +77,7 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
     private val txPackets = AtomicLong(0L)
 
     override suspend fun startTunnel(
-        tunInterface: ParcelFileDescriptor,
+        tunFactory: TunFactory,
         config: MasqueTunnelConfig,
         protector: SocketProtector,
         callbacks: CoreEventCallbacks
@@ -81,146 +89,253 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
         txPackets.set(0L)
 
         val profile = config.profile
-        val effectiveTransport = TransportMode.fromCode(
-            if (config.settings.transportMode != TransportMode.AUTO) {
-                config.settings.transportMode.code
-            } else {
-                profile.transport
-            }
-        )
         val targetHost = profile.serverHost
         val targetPort = profile.serverPort
         val sniHost = profile.sni.ifBlank { targetHost }
+        val connectPath = profile.connectIpPath.ifBlank { "/.well-known/masque/ip/*/*/" }
+        val authority = if (targetPort == 443) sniHost else "$sniHost:$targetPort"
 
-        callbacks.onLog(LogLevel.INFO, "Инициализация ядра ${engineInfo.engineName} (${engineInfo.version})")
-        callbacks.onLog(LogLevel.INFO, "Разрешение адреса $targetHost:$targetPort (SNI: $sniHost)…")
+        callbacks.onLog(LogLevel.INFO, "Разрешение DNS $targetHost:$targetPort (SNI: $sniHost)…")
 
-        val resolvedAddress = runCatching { InetAddress.getByName(targetHost) }.getOrElse { err ->
+        val resolvedCandidates = runCatching {
+            InetAddress.getAllByName(targetHost).sortedBy { if (it is Inet4Address) 0 else 1 }
+        }.getOrElse { err ->
             running.set(false)
             callbacks.onError("Не удалось разрешить DNS для $targetHost: ${err.message}")
             return@withContext
         }
-
-        // Step 1: Probe UDP/QUIC reachability if AUTO or QUIC_H3 is requested
-        var negotiatedTransport = when (effectiveTransport) {
-            TransportMode.QUIC_H3 -> "HTTP/3 · QUIC"
-            TransportMode.TCP_H2 -> "HTTP/2 · TCP"
-            TransportMode.AUTO -> "HTTP/3 · QUIC"
+        if (resolvedCandidates.isEmpty()) {
+            running.set(false)
+            callbacks.onError("DNS не вернул адресов для $targetHost")
+            return@withContext
         }
 
-        if (effectiveTransport != TransportMode.TCP_H2) {
-            val udpReachable = probeUdpPath(resolvedAddress, targetPort, protector)
-            if (udpReachable) {
-                callbacks.onLog(LogLevel.INFO, "UDP/QUIC маршрут до ${resolvedAddress.hostAddress}:$targetPort доступен")
-            } else if (effectiveTransport == TransportMode.AUTO) {
-                negotiatedTransport = "HTTP/2 · TCP Fallback"
-                callbacks.onLog(LogLevel.WARN, "UDP/QUIC недоступен — переключение на HTTP/2 TCP Fallback")
-            }
-        }
-
-        // Step 2: Build TLS/mTLS SSLContext
         val sslContext = runCatching { buildSslContext(profile) }.getOrElse { err ->
             running.set(false)
-            callbacks.onError("Ошибка TLS/mTLS конфигурации: ${err.message}")
+            callbacks.onError("Ошибка TLS конфигурации: ${err.message}")
             return@withContext
         }
 
-        if (profile.hasMtlsCredentials) {
-            callbacks.onLog(LogLevel.INFO, "Клиентский сертификат mTLS загружен")
-        }
-        if (config.settings.enableEch && profile.hasEchConfig) {
-            callbacks.onLog(LogLevel.INFO, "Параметры ECH активны для профиля")
-        }
-
-        // Step 3: Establish protected TCP+TLS socket to MASQUE server
+        // Step 1: Protected TCP + TLS handshake negotiating ALPN "h2" (fallback "http/1.1")
         val sslSocket = try {
-            val rawSocket = Socket()
-            if (!protector.protectTcp(rawSocket)) {
-                callbacks.onLog(LogLevel.WARN, "VpnService.protect() вернул false для сокета управления")
-            }
-            rawSocket.soTimeout = 15_000
-            rawSocket.tcpNoDelay = true
-            rawSocket.connect(InetSocketAddress(resolvedAddress, targetPort), 10_000)
-
-            val wrapped = sslContext.socketFactory.createSocket(rawSocket, sniHost, targetPort, true) as SSLSocket
-            val params = wrapped.sslParameters
-            params.serverNames = listOf(SNIHostName(sniHost))
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val configuredAlpn = profile.alpn
-                    .split(",")
-                    .map { it.trim() }
-                    .filter { it.isNotBlank() && !it.equals("h3", ignoreCase = true) }
-                params.applicationProtocols = (configuredAlpn + listOf("h2", "http/1.1")).distinct().toTypedArray()
-            }
-            wrapped.sslParameters = params
-            wrapped.startHandshake()
-            wrapped.soTimeout = 0
-
-            val negotiatedAlpn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                wrapped.applicationProtocol.orEmpty()
-            } else ""
-            if (negotiatedAlpn.isNotBlank()) {
-                callbacks.onLog(LogLevel.INFO, "TLS рукопожатие завершено · ALPN: $negotiatedAlpn · ${wrapped.session.cipherSuite}")
-                if (negotiatedAlpn == "h2") negotiatedTransport = "HTTP/2 · CONNECT-IP"
-            } else {
-                callbacks.onLog(LogLevel.INFO, "TLS рукопожатие завершено · ${wrapped.session.cipherSuite}")
-            }
-            wrapped
+            connectTlsSocket(
+                candidates = resolvedCandidates,
+                port = targetPort,
+                sniHost = sniHost,
+                profile = profile,
+                sslContext = sslContext,
+                protector = protector,
+                callbacks = callbacks
+            )
         } catch (e: Exception) {
             running.set(false)
-            callbacks.onError("Не удалось установить TLS-соединение с $targetHost:$targetPort: ${e.message}")
+            callbacks.onError("Ошибка TLS-рукопожатия с $targetHost:$targetPort: ${e.message}")
             return@withContext
         }
-
         activeSslSocket = sslSocket
 
-        // Step 4: Send RFC 9484 CONNECT-IP handshake request over TLS stream
-        try {
-            val connectPath = profile.connectIpPath.ifBlank { "/.well-known/masque/ip/*/*/" }
-            val requestBuilder = StringBuilder()
-                .append("CONNECT $connectPath HTTP/1.1\r\n")
-                .append("Host: $sniHost:$targetPort\r\n")
-                .append("Upgrade: connect-ip\r\n")
-                .append("Connection: Upgrade\r\n")
-                .append("Capsule-Protocol: ?1\r\n")
-                .append("User-Agent: MasqueVPN/1.0\r\n")
-            if (profile.hasBasicAuth) {
-                val creds = Base64.encodeToString(
-                    "${profile.authUsername}:${profile.authToken}".toByteArray(Charsets.UTF_8),
-                    Base64.NO_WRAP
-                )
-                requestBuilder.append("Proxy-Authorization: Basic $creds\r\n")
-                requestBuilder.append("Authorization: Basic $creds\r\n")
-            } else if (profile.authToken.isNotBlank()) {
-                requestBuilder.append("Authorization: Bearer ${profile.authToken}\r\n")
-            }
-            requestBuilder.append("\r\n")
+        val negotiatedAlpn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching { sslSocket.applicationProtocol }.getOrNull().orEmpty()
+        } else {
+            ""
+        }
+        callbacks.onLog(
+            LogLevel.INFO,
+            "TLS установлен (${sslSocket.session.protocol} · ${sslSocket.session.cipherSuite} · ALPN: ${negotiatedAlpn.ifBlank { "none" }})"
+        )
 
-            val outStream = sslSocket.outputStream
-            outStream.write(requestBuilder.toString().toByteArray(Charsets.UTF_8))
-            outStream.flush()
-            callbacks.onLog(LogLevel.SUCCESS, "Запрос CONNECT-IP (RFC 9484) отправлен на $sniHost$connectPath")
-        } catch (e: IOException) {
+        val authHeaderValue = buildAuthHeaderValue(profile)
+
+        if (negotiatedAlpn.equals("h2", ignoreCase = true)) {
+            runHttp2ConnectIpSession(
+                sslSocket = sslSocket,
+                authority = authority,
+                connectPath = connectPath,
+                authHeaderValue = authHeaderValue,
+                tunFactory = tunFactory,
+                config = config,
+                callbacks = callbacks
+            )
+        } else {
+            runHttp11UpgradeSession(
+                sslSocket = sslSocket,
+                authority = authority,
+                connectPath = connectPath,
+                authHeaderValue = authHeaderValue,
+                tunFactory = tunFactory,
+                config = config,
+                callbacks = callbacks
+            )
+        }
+    }
+
+    private suspend fun runHttp2ConnectIpSession(
+        sslSocket: SSLSocket,
+        authority: String,
+        connectPath: String,
+        authHeaderValue: String?,
+        tunFactory: TunFactory,
+        config: MasqueTunnelConfig,
+        callbacks: CoreEventCallbacks
+    ) {
+        val profile = config.profile
+        val h2 = Http2MasqueTransport(sslSocket.inputStream, sslSocket.outputStream)
+        activeHttp2 = h2
+
+        // Step 2: HTTP/2 preface + SETTINGS + RFC 8441 Extended CONNECT (:protocol = connect-ip)
+        val response = try {
+            sslSocket.soTimeout = 15_000
+            h2.performHandshake()
+            callbacks.onLog(
+                LogLevel.INFO,
+                "HTTP/2 SETTINGS завершены (CONNECT_PROTOCOL=${h2.peerEnableConnectProtocol}, maxFrame=${h2.peerMaxFrameSize})"
+            )
+            h2.openConnectIpStream(
+                authority = authority,
+                path = connectPath,
+                proxyAuthorization = authHeaderValue,
+                authorization = authHeaderValue
+            )
+        } catch (e: Exception) {
             closeActiveSocket()
             running.set(false)
-            callbacks.onError("Ошибка отправки CONNECT-IP запроса: ${e.message}")
-            return@withContext
+            callbacks.onError("Ошибка HTTP/2 CONNECT-IP рукопожатия: ${e.message}")
+            return
+        }
+
+        if (response.statusCode !in 200..299) {
+            closeActiveSocket()
+            running.set(false)
+            val errDetail = when (response.statusCode) {
+                401, 407 -> "Сервер отклонил авторизацию (HTTP ${response.statusCode}). Проверьте логин и пароль."
+                403 -> "Доступ запрещён сервером (HTTP 403)."
+                404 -> "Путь CONNECT-IP «$connectPath» не найден на сервере (HTTP 404)."
+                405 -> "Сервер не поддерживает метод Extended CONNECT (HTTP 405)."
+                else -> "Сервер отклонил CONNECT-IP запрос (HTTP ${response.statusCode})."
+            }
+            callbacks.onError(errDetail)
+            return
+        }
+
+        callbacks.onLog(
+            LogLevel.SUCCESS,
+            "HTTP/2 CONNECT-IP принят (HTTP ${response.statusCode} · capsule-protocol=${response.headers["capsule-protocol"] ?: "?1"})"
+        )
+
+        // Step 3: Negotiate RFC 9484 ADDRESS_ASSIGN / ROUTE_ADVERTISEMENT before establishing TUN
+        val capsuleDecoder = Rfc9484Codec.CapsuleStreamDecoder()
+        var assignedIpv4: String? = null
+        var assignedIpv6: String? = null
+        val pendingDownlinkPackets = mutableListOf<ByteArray>()
+
+        fun processNegotiationCapsules(capsules: List<Rfc9484Codec.Capsule>) {
+            for (capsule in capsules) {
+                when (capsule.type) {
+                    Rfc9484Codec.CAPSULE_ADDRESS_ASSIGN -> {
+                        val addresses = Rfc9484Codec.parseAddressAssignCapsule(capsule.payload)
+                        for (addr in addresses) {
+                            if (addr.ipVersion == 4 && assignedIpv4 == null) {
+                                assignedIpv4 = addr.toCidr()
+                            } else if (addr.ipVersion == 6 && assignedIpv6 == null) {
+                                assignedIpv6 = addr.toCidr()
+                            }
+                        }
+                        if (addresses.isNotEmpty()) {
+                            callbacks.onLog(
+                                LogLevel.INFO,
+                                "Получен ADDRESS_ASSIGN: ${addresses.joinToString { it.toCidr() }}"
+                            )
+                        }
+                    }
+                    Rfc9484Codec.CAPSULE_ROUTE_ADVERTISEMENT -> {
+                        val routes = Rfc9484Codec.parseRouteAdvertisementCapsule(capsule.payload)
+                        callbacks.onLog(LogLevel.INFO, "Получен ROUTE_ADVERTISEMENT (${routes.size} маршрутов)")
+                    }
+                    Rfc9484Codec.CAPSULE_DATAGRAM -> {
+                        Rfc9484Codec.extractIpPacketFromDatagramCapsule(capsule)?.let {
+                            pendingDownlinkPackets.add(it)
+                        }
+                    }
+                }
+            }
+        }
+
+        response.initialDataChunks.forEach { chunk ->
+            processNegotiationCapsules(capsuleDecoder.feed(chunk))
+        }
+
+        // Wait briefly for server's proactive ADDRESS_ASSIGN; if none, send ADDRESS_REQUEST
+        if (assignedIpv4 == null) {
+            try {
+                sslSocket.soTimeout = 500
+                val chunk = h2.readNextTunnelData()
+                if (chunk != null) {
+                    processNegotiationCapsules(capsuleDecoder.feed(chunk))
+                }
+            } catch (_: SocketTimeoutException) {
+                // Server may wait for client ADDRESS_REQUEST
+            } catch (_: IOException) {
+                // Will be caught below if connection actually closed
+            }
+        }
+
+        if (assignedIpv4 == null) {
+            runCatching {
+                val reqCapsule = Rfc9484Codec.encodeAddressRequestCapsule(
+                    requestId = 1L,
+                    ipAddress = "0.0.0.0",
+                    prefixLength = 32
+                )
+                h2.sendTunnelData(reqCapsule)
+                sslSocket.soTimeout = 700
+                val chunk = h2.readNextTunnelData()
+                if (chunk != null) {
+                    processNegotiationCapsules(capsuleDecoder.feed(chunk))
+                }
+            }
+        }
+
+        runCatching { sslSocket.soTimeout = 0 }
+
+        val finalIpv4 = assignedIpv4 ?: profile.clientIpv4.ifBlank { "10.8.0.2/24" }
+        val finalIpv6 = assignedIpv6 ?: profile.clientIpv6.takeIf { it.isNotBlank() }
+
+        // Step 4: Create Android TUN with the actual negotiated IP address and blocking I/O
+        val tunInterface = tunFactory.establishTun(
+            TunParams(
+                ipv4Cidr = finalIpv4,
+                ipv6Cidr = finalIpv6,
+                mtu = config.settings.mtu.coerceIn(1200, 1500),
+                blocking = true
+            )
+        )
+        if (tunInterface == null) {
+            closeActiveSocket()
+            running.set(false)
+            callbacks.onError("Не удалось создать TUN-интерфейс Android")
+            return
         }
 
         val connectedSince = System.currentTimeMillis()
-        val assignedIp = profile.clientIpv4.ifBlank { "10.8.0.2/24" }
-        callbacks.onConnected(negotiatedTransport, assignedIp)
+        val transportLabel = "HTTP/2 · CONNECT-IP"
+        callbacks.onConnected(transportLabel, finalIpv4)
 
-        // Step 5: Bridge Android TUN <-> MASQUE Capsule stream + telemetry ticker
+        // Step 5: Bidirectional TUN <-> HTTP/2 RFC 9484 Capsule data plane
         try {
             coroutineScope {
                 activeTunnelJob = launch {
                     val tunIn = FileInputStream(tunInterface.fileDescriptor)
                     val tunOut = FileOutputStream(tunInterface.fileDescriptor)
-                    val netOut = sslSocket.outputStream
-                    val netIn = sslSocket.inputStream
 
-                    // Uplink: TUN -> RFC 9484 DATAGRAM Capsule -> MASQUE TLS socket
+                    // Flush any early IP packets received during negotiation
+                    for (pkt in pendingDownlinkPackets) {
+                        runCatching {
+                            tunOut.write(pkt)
+                            rxBytes.addAndGet(pkt.size.toLong())
+                            rxPackets.incrementAndGet()
+                        }
+                    }
+
                     val uplinkJob = launch(Dispatchers.IO) {
                         val buffer = ByteArray(config.settings.mtu.coerceAtLeast(1500) + 128)
                         while (isActive && running.get()) {
@@ -230,59 +345,81 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
                                 break
                             }
                             if (read <= 0) {
-                                delay(5)
+                                if (read == -1) break
                                 continue
                             }
                             val capsuleBytes = Rfc9484Codec.encodeIpDatagramCapsule(buffer, read)
                             try {
-                                netOut.write(capsuleBytes)
-                                netOut.flush()
+                                h2.sendTunnelData(capsuleBytes)
                                 txBytes.addAndGet(read.toLong())
                                 txPackets.incrementAndGet()
                             } catch (e: IOException) {
                                 if (running.get()) {
-                                    callbacks.onLog(LogLevel.WARN, "Поток отправки прерван: ${e.message}")
+                                    callbacks.onLog(LogLevel.WARN, "Поток отправки HTTP/2 прерван: ${e.message}")
                                 }
                                 break
                             }
                         }
                     }
 
-                    // Downlink: MASQUE TLS socket -> RFC 9484 Capsule decoder -> TUN
                     val downlinkJob = launch(Dispatchers.IO) {
-                        // Consume HTTP response headers if present before reading capsules
-                        consumeHttpHeaderBlock(netIn, callbacks)
                         while (isActive && running.get()) {
-                            val capsule = try {
-                                Rfc9484Codec.readCapsule(netIn)
-                            } catch (_: IOException) {
+                            val chunk = try {
+                                h2.readNextTunnelData()
+                            } catch (e: IOException) {
+                                if (running.get()) {
+                                    callbacks.onLog(LogLevel.WARN, "Поток приёма HTTP/2 закрыт: ${e.message}")
+                                }
                                 break
                             } ?: break
 
-                            when (capsule.type) {
-                                Rfc9484Codec.CAPSULE_DATAGRAM -> {
-                                    val ipPacket = Rfc9484Codec.extractIpPacketFromDatagramCapsule(capsule)
-                                    if (ipPacket != null) {
-                                        try {
-                                            tunOut.write(ipPacket)
-                                            rxBytes.addAndGet(ipPacket.size.toLong())
-                                            rxPackets.incrementAndGet()
-                                        } catch (_: IOException) {
-                                            break
+                            val capsules = capsuleDecoder.feed(chunk)
+                            for (capsule in capsules) {
+                                when (capsule.type) {
+                                    Rfc9484Codec.CAPSULE_DATAGRAM -> {
+                                        val ipPacket = Rfc9484Codec.extractIpPacketFromDatagramCapsule(capsule)
+                                        if (ipPacket != null) {
+                                            try {
+                                                tunOut.write(ipPacket)
+                                                rxBytes.addAndGet(ipPacket.size.toLong())
+                                                rxPackets.incrementAndGet()
+                                            } catch (_: IOException) {
+                                                break
+                                            }
                                         }
                                     }
-                                }
-                                Rfc9484Codec.CAPSULE_ADDRESS_ASSIGN -> {
-                                    callbacks.onLog(LogLevel.INFO, "Получена капсула ADDRESS_ASSIGN (${capsule.payload.size} Б)")
-                                }
-                                Rfc9484Codec.CAPSULE_ROUTE_ADVERTISEMENT -> {
-                                    callbacks.onLog(LogLevel.INFO, "Получена капсула ROUTE_ADVERTISEMENT (${capsule.payload.size} Б)")
+                                    Rfc9484Codec.CAPSULE_ADDRESS_ASSIGN -> {
+                                        val addrs = Rfc9484Codec.parseAddressAssignCapsule(capsule.payload)
+                                        if (addrs.isNotEmpty()) {
+                                            callbacks.onLog(
+                                                LogLevel.INFO,
+                                                "Обновление ADDRESS_ASSIGN: ${addrs.joinToString { it.toCidr() }}"
+                                            )
+                                        }
+                                    }
+                                    Rfc9484Codec.CAPSULE_ROUTE_ADVERTISEMENT -> {
+                                        val routes = Rfc9484Codec.parseRouteAdvertisementCapsule(capsule.payload)
+                                        callbacks.onLog(
+                                            LogLevel.INFO,
+                                            "Обновление ROUTE_ADVERTISEMENT (${routes.size})"
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
-                    // Telemetry emitter every 1 second
+                    val keepaliveJob = launch(Dispatchers.IO) {
+                        while (isActive && running.get()) {
+                            delay(25_000L)
+                            try {
+                                h2.sendPing()
+                            } catch (_: IOException) {
+                                break
+                            }
+                        }
+                    }
+
                     val statsJob = launch(Dispatchers.Default) {
                         var lastRx = 0L
                         var lastTx = 0L
@@ -299,7 +436,167 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
                                     rxPackets = rxPackets.get(),
                                     txPackets = txPackets.get(),
                                     connectedSinceMs = connectedSince,
-                                    activeTransport = negotiatedTransport,
+                                    activeTransport = transportLabel,
+                                    assignedIp = finalIpv4
+                                )
+                            )
+                            lastRx = curRx
+                            lastTx = curTx
+                        }
+                    }
+
+                    // Exit cleanly when either direction drops
+                    downlinkJob.join()
+                    uplinkJob.cancel()
+                    keepaliveJob.cancel()
+                    statsJob.cancel()
+                }
+                activeTunnelJob?.join()
+            }
+        } catch (_: CancellationException) {
+            // Normal shutdown
+        } finally {
+            h2.sendGoAway()
+            closeActiveSocket()
+            running.set(false)
+        }
+    }
+
+    private suspend fun runHttp11UpgradeSession(
+        sslSocket: SSLSocket,
+        authority: String,
+        connectPath: String,
+        authHeaderValue: String?,
+        tunFactory: TunFactory,
+        config: MasqueTunnelConfig,
+        callbacks: CoreEventCallbacks
+    ) {
+        val profile = config.profile
+        try {
+            sslSocket.soTimeout = 15_000
+            val req = StringBuilder()
+                .append("GET $connectPath HTTP/1.1\r\n")
+                .append("Host: $authority\r\n")
+                .append("Upgrade: connect-ip\r\n")
+                .append("Connection: Upgrade\r\n")
+                .append("Capsule-Protocol: ?1\r\n")
+                .append("User-Agent: MasqueVPN/1.0\r\n")
+            if (!authHeaderValue.isNullOrBlank()) {
+                req.append("Proxy-Authorization: $authHeaderValue\r\n")
+                req.append("Authorization: $authHeaderValue\r\n")
+            }
+            req.append("\r\n")
+            sslSocket.outputStream.write(req.toString().toByteArray(Charsets.UTF_8))
+            sslSocket.outputStream.flush()
+
+            val statusLine = readHttp11ResponseHeaders(sslSocket.inputStream)
+            val statusCode = statusLine.split(" ").getOrNull(1)?.toIntOrNull() ?: 0
+            if (statusCode != 101 && statusCode !in 200..299) {
+                closeActiveSocket()
+                running.set(false)
+                callbacks.onError("Сервер отклонил HTTP/1.1 Upgrade CONNECT-IP: ${statusLine.ifBlank { "пустой ответ" }}")
+                return
+            }
+            callbacks.onLog(LogLevel.SUCCESS, "HTTP/1.1 Upgrade CONNECT-IP принят: $statusLine")
+            sslSocket.soTimeout = 0
+        } catch (e: IOException) {
+            closeActiveSocket()
+            running.set(false)
+            callbacks.onError("Ошибка HTTP/1.1 CONNECT-IP рукопожатия: ${e.message}")
+            return
+        }
+
+        val assignedIp = profile.clientIpv4.ifBlank { "10.8.0.2/24" }
+        val tunInterface = tunFactory.establishTun(
+            TunParams(
+                ipv4Cidr = assignedIp,
+                ipv6Cidr = profile.clientIpv6.takeIf { it.isNotBlank() },
+                mtu = config.settings.mtu.coerceIn(1200, 1500),
+                blocking = true
+            )
+        )
+        if (tunInterface == null) {
+            closeActiveSocket()
+            running.set(false)
+            callbacks.onError("Не удалось создать TUN-интерфейс Android")
+            return
+        }
+
+        val connectedSince = System.currentTimeMillis()
+        val transportLabel = "HTTP/1.1 · Upgrade CONNECT-IP"
+        callbacks.onConnected(transportLabel, assignedIp)
+
+        try {
+            coroutineScope {
+                activeTunnelJob = launch {
+                    val tunIn = FileInputStream(tunInterface.fileDescriptor)
+                    val tunOut = FileOutputStream(tunInterface.fileDescriptor)
+                    val netOut = sslSocket.outputStream
+                    val netIn = sslSocket.inputStream
+
+                    val uplinkJob = launch(Dispatchers.IO) {
+                        val buffer = ByteArray(config.settings.mtu.coerceAtLeast(1500) + 128)
+                        while (isActive && running.get()) {
+                            val read = try {
+                                tunIn.read(buffer)
+                            } catch (_: IOException) {
+                                break
+                            }
+                            if (read <= 0) {
+                                if (read == -1) break
+                                continue
+                            }
+                            val capsuleBytes = Rfc9484Codec.encodeIpDatagramCapsule(buffer, read)
+                            try {
+                                netOut.write(capsuleBytes)
+                                netOut.flush()
+                                txBytes.addAndGet(read.toLong())
+                                txPackets.incrementAndGet()
+                            } catch (_: IOException) {
+                                break
+                            }
+                        }
+                    }
+
+                    val downlinkJob = launch(Dispatchers.IO) {
+                        while (isActive && running.get()) {
+                            val capsule = try {
+                                Rfc9484Codec.readCapsule(netIn)
+                            } catch (_: IOException) {
+                                break
+                            } ?: break
+                            if (capsule.type == Rfc9484Codec.CAPSULE_DATAGRAM) {
+                                val ipPacket = Rfc9484Codec.extractIpPacketFromDatagramCapsule(capsule)
+                                if (ipPacket != null) {
+                                    try {
+                                        tunOut.write(ipPacket)
+                                        rxBytes.addAndGet(ipPacket.size.toLong())
+                                        rxPackets.incrementAndGet()
+                                    } catch (_: IOException) {
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val statsJob = launch(Dispatchers.Default) {
+                        var lastRx = 0L
+                        var lastTx = 0L
+                        while (isActive && running.get()) {
+                            delay(1000L)
+                            val curRx = rxBytes.get()
+                            val curTx = txBytes.get()
+                            callbacks.onStatsUpdated(
+                                TunnelTrafficStats(
+                                    rxBytes = curRx,
+                                    txBytes = curTx,
+                                    rxBytesPerSec = (curRx - lastRx).coerceAtLeast(0L),
+                                    txBytesPerSec = (curTx - lastTx).coerceAtLeast(0L),
+                                    rxPackets = rxPackets.get(),
+                                    txPackets = txPackets.get(),
+                                    connectedSinceMs = connectedSince,
+                                    activeTransport = transportLabel,
                                     assignedIp = assignedIp
                                 )
                             )
@@ -308,8 +605,8 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
                         }
                     }
 
-                    uplinkJob.join()
-                    downlinkJob.cancel()
+                    downlinkJob.join()
+                    uplinkJob.cancel()
                     statsJob.cancel()
                 }
                 activeTunnelJob?.join()
@@ -324,6 +621,8 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
 
     override suspend fun stopTunnel() {
         running.set(false)
+        activeHttp2?.sendGoAway()
+        activeHttp2 = null
         closeActiveSocket()
         activeTunnelJob?.cancel()
         activeTunnelJob = null
@@ -339,50 +638,82 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
         }.getOrNull()
     }
 
-    private fun probeUdpPath(address: InetAddress, port: Int, protector: SocketProtector): Boolean {
-        return runCatching {
-            DatagramSocket().use { socket ->
-                protector.protectUdp(socket)
-                socket.soTimeout = 600
-                socket.connect(address, port)
-                // Minimal QUIC-like probe datagram (does not leak credentials)
-                val probe = ByteArray(16).also { it[0] = 0xC0.toByte() }
-                socket.send(DatagramPacket(probe, probe.size))
-                true
+    private fun connectTlsSocket(
+        candidates: List<InetAddress>,
+        port: Int,
+        sniHost: String,
+        profile: MasqueProfileEntity,
+        sslContext: SSLContext,
+        protector: SocketProtector,
+        callbacks: CoreEventCallbacks
+    ): SSLSocket {
+        var lastError: Exception? = null
+        for (addr in candidates) {
+            val rawSocket = Socket()
+            try {
+                if (!protector.protectTcp(rawSocket)) {
+                    callbacks.onLog(LogLevel.WARN, "VpnService.protect() вернул false для сокета управления")
+                }
+                rawSocket.soTimeout = 15_000
+                rawSocket.tcpNoDelay = true
+                rawSocket.keepAlive = true
+                rawSocket.connect(InetSocketAddress(addr, port), 10_000)
+
+                val wrapped = sslContext.socketFactory.createSocket(rawSocket, sniHost, port, true) as SSLSocket
+                val params = wrapped.sslParameters
+                params.serverNames = listOf(SNIHostName(sniHost))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val configuredTcpAlpn = profile.alpn
+                        .split(",")
+                        .map { it.trim() }
+                        .filter { it.isNotBlank() && !it.equals("h3", ignoreCase = true) }
+                    params.applicationProtocols = (configuredTcpAlpn + listOf("h2", "http/1.1")).distinct().toTypedArray()
+                }
+                wrapped.sslParameters = params
+                wrapped.startHandshake()
+                return wrapped
+            } catch (e: Exception) {
+                runCatching { rawSocket.close() }
+                lastError = e
             }
-        }.getOrDefault(false)
+        }
+        throw lastError ?: IOException("Не удалось подключиться ни к одному IP-адресу")
     }
 
-    private fun consumeHttpHeaderBlock(input: java.io.InputStream, callbacks: CoreEventCallbacks) {
-        try {
-            val headerBytes = ByteArray(1024)
-            var count = 0
-            var state = 0
-            while (count < headerBytes.size) {
-                val b = input.read()
-                if (b == -1) break
-                headerBytes[count++] = b.toByte()
-                state = when {
-                    state == 0 && b == '\r'.code -> 1
-                    state == 1 && b == '\n'.code -> 2
-                    state == 2 && b == '\r'.code -> 3
-                    state == 3 && b == '\n'.code -> break
-                    else -> 0
-                }
-            }
-            val firstLine = String(headerBytes, 0, count, Charsets.UTF_8).lineSequence().firstOrNull().orEmpty()
-            if (firstLine.startsWith("HTTP/")) {
-                callbacks.onLog(LogLevel.INFO, "Ответ шлюза: $firstLine")
-            }
-        } catch (_: IOException) {
-            // Stream closed or non-HTTP binary response
+    private fun buildAuthHeaderValue(profile: MasqueProfileEntity): String? = when {
+        profile.hasBasicAuth -> {
+            val creds = Base64.encodeToString(
+                "${profile.authUsername}:${profile.authToken}".toByteArray(Charsets.UTF_8),
+                Base64.NO_WRAP
+            )
+            "Basic $creds"
         }
+        profile.authToken.isNotBlank() -> "Bearer ${profile.authToken}"
+        else -> null
+    }
+
+    private fun readHttp11ResponseHeaders(input: java.io.InputStream): String {
+        val headerBytes = ByteArray(4096)
+        var count = 0
+        var state = 0
+        while (count < headerBytes.size) {
+            val b = input.read()
+            if (b == -1) break
+            headerBytes[count++] = b.toByte()
+            state = when {
+                state == 0 && b == '\r'.code -> 1
+                state == 1 && b == '\n'.code -> 2
+                state == 2 && b == '\r'.code -> 3
+                state == 3 && b == '\n'.code -> break
+                else -> 0
+            }
+        }
+        return String(headerBytes, 0, count, Charsets.UTF_8).lineSequence().firstOrNull().orEmpty().trim()
     }
 
     private fun buildSslContext(profile: MasqueProfileEntity): SSLContext {
         val sslContext = SSLContext.getInstance("TLS")
 
-        // KeyManagers for optional mTLS client certificate + PKCS8 private key
         val keyManagers = if (profile.hasMtlsCredentials) {
             runCatching {
                 val certFactory = CertificateFactory.getInstance("X.509")
@@ -413,7 +744,6 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
             }.getOrNull()
         } else null
 
-        // TrustManagers: custom CA if provided, system default otherwise
         val trustManagers = when {
             profile.caCertPem.isNotBlank() -> {
                 val certFactory = CertificateFactory.getInstance("X.509")
