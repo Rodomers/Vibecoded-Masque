@@ -24,21 +24,26 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -78,6 +83,11 @@ fun SplitTunnelScreen(
     onModeChanged: (SplitTunnelMode) -> Unit,
     onToggleApp: (packageName: String, label: String, selected: Boolean) -> Unit,
     onAddCustomPackage: (String) -> Unit,
+    onImportAppListText: (rawText: String, replaceExisting: Boolean) -> Unit,
+    onImportAppListFile: (replaceExisting: Boolean) -> Unit,
+    onExportAppListText: (asJson: Boolean) -> String,
+    onExportAppListFile: (asJson: Boolean) -> Unit,
+    onShowMessage: (String) -> Unit,
     onClearSelection: () -> Unit,
     onReconnectVpn: () -> Unit,
     onReloadApps: () -> Unit,
@@ -86,6 +96,9 @@ fun SplitTunnelScreen(
     var searchQuery by remember { mutableStateOf("") }
     var showSelectedOnly by remember { mutableStateOf(false) }
     var showCustomPkgDialog by remember { mutableStateOf(false) }
+    var showImportDialog by remember { mutableStateOf(false) }
+    var showExportDialog by remember { mutableStateOf(false) }
+    var showGuideDialog by remember { mutableStateOf(false) }
 
     val selectedSet by remember(uiState.selectedSplitApps) {
         derivedStateOf { uiState.selectedSplitApps.map { it.packageName }.toSet() }
@@ -143,6 +156,16 @@ fun SplitTunnelScreen(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Row {
+                        IconButton(
+                            onClick = { showGuideDialog = true },
+                            modifier = Modifier.testTag("split_guide_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.HelpOutline,
+                                contentDescription = "Инструкция по импорту и экспорту списков",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         IconButton(
                             onClick = { showCustomPkgDialog = true },
                             modifier = Modifier.testTag("add_custom_package_button")
@@ -233,6 +256,39 @@ fun SplitTunnelScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+
+            // Import / Export / Instructions Row (v2rayNG, Happ, Incy, Hiddify, NekoBox)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = { showImportDialog = true },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("split_open_import_button"),
+                    shape = MaterialTheme.shapes.medium
+                ) {
+                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Импорт", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+
+                OutlinedButton(
+                    onClick = { showExportDialog = true },
+                    enabled = selectedSet.isNotEmpty(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("split_open_export_button"),
+                    shape = MaterialTheme.shapes.medium
+                ) {
+                    Icon(Icons.Filled.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Экспорт", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
 
             // Search & Filter Row
@@ -326,6 +382,28 @@ fun SplitTunnelScreen(
                 showCustomPkgDialog = false
             }
         )
+    }
+
+    if (showImportDialog) {
+        ImportSplitAppsDialog(
+            onDismiss = { showImportDialog = false },
+            onImportText = onImportAppListText,
+            onPickFile = onImportAppListFile
+        )
+    }
+
+    if (showExportDialog) {
+        ExportSplitAppsDialog(
+            selectedCount = selectedSet.size,
+            exportProvider = onExportAppListText,
+            onDismiss = { showExportDialog = false },
+            onCopiedMessage = onShowMessage,
+            onSaveToFile = onExportAppListFile
+        )
+    }
+
+    if (showGuideDialog) {
+        SplitTunnelGuideDialog(onDismiss = { showGuideDialog = false })
     }
 }
 

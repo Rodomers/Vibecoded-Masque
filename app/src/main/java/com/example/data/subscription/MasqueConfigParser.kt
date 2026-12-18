@@ -618,7 +618,7 @@ object MasqueConfigParser {
             obj.optInt("mtu", -1),
             masqueSettings?.optInt("mtu", -1) ?: -1,
             settingsObj?.optInt("mtu", -1) ?: -1
-        ).firstOrNull { it in 1200..1500 } ?: 1340
+        ).firstOrNull { it in 1200..1500 } ?: 1280
 
         val dns = extractDnsServers(obj.opt("dns"))
             .ifBlank { obj.optString("dns_servers").trim() }
@@ -758,7 +758,7 @@ object MasqueConfigParser {
                     transport = TransportMode.fromCode(map["network"] ?: map["transport"]).code,
                     clientIpv4 = map["ip"] ?: map["ipv4"] ?: "10.8.0.2/24",
                     clientIpv6 = map["ipv6"].orEmpty(),
-                    mtu = (map["mtu"]?.toIntOrNull() ?: 1340).coerceIn(1200, 1500),
+                    mtu = (map["mtu"]?.toIntOrNull() ?: 1280).coerceIn(1200, 1500),
                     dnsServers = map["dns"] ?: "1.1.1.1, 9.9.9.9",
                     authToken = map["password"] ?: map["token"].orEmpty(),
                     clientKeyPem = map["private-key"] ?: map["private_key"].orEmpty(),
@@ -840,7 +840,7 @@ object MasqueConfigParser {
                 ?: queryParams["template"]
                 ?: "/.well-known/masque/ip/*/*/"
 
-            val mtu = (queryParams["mtu"]?.toIntOrNull() ?: 1340).coerceIn(1200, 1500)
+            val mtu = (queryParams["mtu"]?.toIntOrNull() ?: 1280).coerceIn(1200, 1500)
 
             MasqueProfileEntity(
                 subscriptionId = subscriptionId,

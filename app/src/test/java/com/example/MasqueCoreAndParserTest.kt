@@ -313,6 +313,68 @@ class MasqueCoreAndParserTest {
         assertArrayEquals(testIpPacket, Rfc9484Codec.extractIpPacketFromDatagramCapsule(receivedClientCapsule!!))
     }
 
+    @Test
+    fun `parses and exports split tunnel app lists for v2rayNG, Happ, Hiddify, Incy, and sing-box`() {
+        // 1. v2rayNG / NekoBox / Incy plain newline list
+        val v2rayNgText = """
+            # mode=bypass
+            com.google.android.youtube
+            org.telegram.messenger
+            ru.sberbankmobile
+            invalid-token
+        """.trimIndent()
+        val parsedTxt = com.example.data.subscription.SplitTunnelListCodec.parseAppList(v2rayNgText)
+        assertEquals(
+            listOf("com.google.android.youtube", "org.telegram.messenger", "ru.sberbankmobile"),
+            parsedTxt.packages
+        )
+        assertEquals(com.example.data.model.SplitTunnelMode.BYPASS, parsedTxt.detectedMode)
+
+        // 2. Happ / Xray JSON routing rule
+        val happJson = """
+            {
+              "routing": {
+                "rules": [
+                  {
+                    "outboundTag": "direct",
+                    "package_name": ["ru.ozon.app.android", "com.vkontakte.android"]
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val parsedHapp = com.example.data.subscription.SplitTunnelListCodec.parseAppList(happJson)
+        assertEquals(listOf("ru.ozon.app.android", "com.vkontakte.android"), parsedHapp.packages)
+        assertEquals(com.example.data.model.SplitTunnelMode.BYPASS, parsedHapp.detectedMode)
+
+        // 3. Hiddify / sing-box JSON include_package
+        val singBoxJson = """
+            {
+              "inbounds": [
+                {
+                  "type": "tun",
+                  "include_package": ["com.google.android.youtube", "com.discord"]
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsedSingBox = com.example.data.subscription.SplitTunnelListCodec.parseAppList(singBoxJson)
+        assertEquals(listOf("com.google.android.youtube", "com.discord"), parsedSingBox.packages)
+        assertEquals(com.example.data.model.SplitTunnelMode.INCLUDE, parsedSingBox.detectedMode)
+
+        // 4. Round-trip TXT and JSON export
+        val exportedTxt = com.example.data.subscription.SplitTunnelListCodec.exportAsPlainText(parsedSingBox.packages)
+        assertEquals("com.discord\ncom.google.android.youtube", exportedTxt)
+
+        val exportedJson = com.example.data.subscription.SplitTunnelListCodec.exportAsJson(
+            com.example.data.model.SplitTunnelMode.INCLUDE,
+            parsedSingBox.packages
+        )
+        val reparsedJson = com.example.data.subscription.SplitTunnelListCodec.parseAppList(exportedJson)
+        assertEquals(listOf("com.discord", "com.google.android.youtube"), reparsedJson.packages)
+        assertEquals(com.example.data.model.SplitTunnelMode.INCLUDE, reparsedJson.detectedMode)
+    }
+
     private data class RawH2Frame(val type: Int, val flags: Int, val streamId: Int, val payload: ByteArray)
 
     private fun readRawH2Frame(input: DataInputStream): RawH2Frame {

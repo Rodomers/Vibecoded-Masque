@@ -338,6 +338,54 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun importSplitAppList(rawText: String, replaceExisting: Boolean) {
+        viewModelScope.launch {
+            val parsed = com.example.data.subscription.SplitTunnelListCodec.parseAppList(
+                raw = rawText,
+                excludeOwnPackage = app.packageName
+            )
+            if (parsed.packages.isEmpty()) {
+                emitMessage("Не найдено ни одного корректного имени пакета Android (com.example.app)")
+                return@launch
+            }
+            val labelByPkg = _installedApps.value.associate { it.packageName to it.appName }
+            val entities = parsed.packages.map { pkg ->
+                com.example.data.local.SplitTunnelAppEntity(
+                    packageName = pkg,
+                    appLabel = labelByPkg[pkg] ?: pkg
+                )
+            }
+            val currentMode = uiState.value.splitTunnelMode
+            val targetMode = when {
+                parsed.detectedMode != null && (replaceExisting || currentMode == SplitTunnelMode.ALL) -> parsed.detectedMode
+                currentMode == SplitTunnelMode.ALL -> SplitTunnelMode.BYPASS
+                else -> null
+            }
+            repository.importSplitApps(
+                apps = entities,
+                replaceExisting = replaceExisting,
+                newMode = targetMode
+            )
+            if (uiState.value.connectionState == VpnConnectionState.CONNECTED) {
+                splitDirty.value = true
+            }
+            val actionWord = if (replaceExisting) "Импортировано" else "Добавлено"
+            emitMessage("$actionWord приложений: ${entities.size} (${parsed.detectedFormat})")
+        }
+    }
+
+    fun exportSplitAppList(asJson: Boolean): String {
+        val packages = uiState.value.selectedSplitApps.map { it.packageName }
+        return if (asJson) {
+            com.example.data.subscription.SplitTunnelListCodec.exportAsJson(
+                mode = uiState.value.splitTunnelMode,
+                packages = packages
+            )
+        } else {
+            com.example.data.subscription.SplitTunnelListCodec.exportAsPlainText(packages)
+        }
+    }
+
     fun loadInstalledApps() {
         viewModelScope.launch {
             _isLoadingApps.value = true

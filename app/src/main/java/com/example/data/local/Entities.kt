@@ -64,7 +64,7 @@ data class MasqueProfileEntity(
     val transport: String = "auto",
     val clientIpv4: String = "10.8.0.2/24",
     val clientIpv6: String = "",
-    val mtu: Int = 1340,
+    val mtu: Int = 1280,
     val dnsServers: String = "1.1.1.1, 9.9.9.9",
     val authUsername: String = "",
     val authToken: String = "",

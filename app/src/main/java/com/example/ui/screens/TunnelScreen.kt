@@ -665,10 +665,10 @@ private fun OpticPowerOrb(
     val interactionSource = remember { MutableInteractionSource() }
     val infiniteTransition = rememberInfiniteTransition(label = "orb_transition")
     val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 0.88f,
-        targetValue = 1.04f,
+        initialValue = 0.92f,
+        targetValue = 1.03f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1900, easing = FastOutSlowInEasing),
+            animation = tween(2200, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "pulse"
@@ -677,21 +677,21 @@ private fun OpticPowerOrb(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(2200, easing = LinearEasing),
+            animation = tween(1600, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "orbit"
     )
     val ringAlpha by animateFloatAsState(
-        targetValue = if (state == VpnConnectionState.CONNECTED) 0.9f else 0.38f,
+        targetValue = if (state == VpnConnectionState.CONNECTED) 0.95f else 0.38f,
         animationSpec = tween(280),
         label = "ring_alpha"
     )
     val haloAlpha by animateFloatAsState(
         targetValue = when (state) {
-            VpnConnectionState.CONNECTED -> 0.28f
+            VpnConnectionState.CONNECTED -> 0.26f
             VpnConnectionState.CONNECTING, VpnConnectionState.DISCONNECTING -> 0.22f
-            else -> 0.12f
+            else -> 0.10f
         },
         animationSpec = tween(300),
         label = "halo_alpha"
@@ -707,7 +707,8 @@ private fun OpticPowerOrb(
     val surfaceVariant = MaterialTheme.colorScheme.surfaceVariant
     val orbLabel = when (state) {
         VpnConnectionState.CONNECTED -> "ОТКЛ"
-        VpnConnectionState.CONNECTING, VpnConnectionState.DISCONNECTING -> "…"
+        VpnConnectionState.CONNECTING -> "…"
+        VpnConnectionState.DISCONNECTING -> "СТОП"
         else -> "СТАРТ"
     }
 
@@ -719,6 +720,7 @@ private fun OpticPowerOrb(
             .testTag("vpn_power_orb_button")
             .clip(CircleShape)
             .clickable(
+                enabled = state != VpnConnectionState.DISCONNECTING,
                 interactionSource = interactionSource,
                 indication = ripple(bounded = true),
                 role = Role.Button,
@@ -743,13 +745,13 @@ private fun OpticPowerOrb(
 
             // Outer concentric track
             drawCircle(
-                color = accentColor.copy(alpha = 0.22f),
+                color = accentColor.copy(alpha = if (state == VpnConnectionState.CONNECTED) 0.30f else 0.20f),
                 radius = maxRadius * 0.86f,
                 center = center,
                 style = Stroke(width = 2.dp.toPx())
             )
 
-            // Active sweeping arc when connecting or connected
+            // Spin ONLY while connecting or disconnecting; steady solid 360° ring when connected
             if (state == VpnConnectionState.CONNECTING || state == VpnConnectionState.DISCONNECTING) {
                 val arcInset = maxRadius * 0.14f
                 drawArc(
@@ -762,15 +764,11 @@ private fun OpticPowerOrb(
                     style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
                 )
             } else if (state == VpnConnectionState.CONNECTED) {
-                val arcInset = maxRadius * 0.14f
-                drawArc(
+                drawCircle(
                     color = accentColor,
-                    startAngle = rotationAngle,
-                    sweepAngle = 220f,
-                    useCenter = false,
-                    topLeft = Offset(arcInset, arcInset),
-                    size = Size(size.width - arcInset * 2, size.height - arcInset * 2),
-                    style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
+                    radius = maxRadius * 0.86f,
+                    center = center,
+                    style = Stroke(width = 3.5.dp.toPx())
                 )
             }
 

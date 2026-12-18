@@ -219,6 +219,50 @@ private fun MasqueVpnRoot(
         }
     }
 
+    // SAF Split-Tunnel app list import & export launchers (zero storage permissions!)
+    var pendingSplitImportReplace by remember { mutableStateOf(false) }
+    val importSplitAppsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            }.getOrNull()?.let { content ->
+                viewModel.importSplitAppList(content, replaceExisting = pendingSplitImportReplace)
+            } ?: viewModel.notifyMessage("Не удалось прочитать файл списка приложений")
+        }
+    }
+
+    val exportSplitTxtLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            val content = viewModel.exportSplitAppList(asJson = false)
+            val ok = runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(content.toByteArray(Charsets.UTF_8))
+                }
+                true
+            }.getOrDefault(false)
+            viewModel.notifyMessage(if (ok) "Список приложений сохранён (TXT)" else "Ошибка сохранения файла")
+        }
+    }
+
+    val exportSplitJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            val content = viewModel.exportSplitAppList(asJson = true)
+            val ok = runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(content.toByteArray(Charsets.UTF_8))
+                }
+                true
+            }.getOrDefault(false)
+            viewModel.notifyMessage(if (ok) "Список приложений сохранён (JSON)" else "Ошибка сохранения файла")
+        }
+    }
+
     fun requestStartOrStopVpn() {
         val state = uiState.connectionState
         if (state == VpnConnectionState.CONNECTED || state == VpnConnectionState.CONNECTING) {
@@ -351,6 +395,20 @@ private fun MasqueVpnRoot(
                                 onModeChanged = viewModel::setSplitTunnelMode,
                                 onToggleApp = viewModel::toggleSplitApp,
                                 onAddCustomPackage = viewModel::addCustomSplitPackage,
+                                onImportAppListText = viewModel::importSplitAppList,
+                                onImportAppListFile = { replaceExisting ->
+                                    pendingSplitImportReplace = replaceExisting
+                                    importSplitAppsLauncher.launch(arrayOf("text/plain", "application/json", "*/*"))
+                                },
+                                onExportAppListText = viewModel::exportSplitAppList,
+                                onExportAppListFile = { asJson ->
+                                    if (asJson) {
+                                        exportSplitJsonLauncher.launch("masque_split_apps.json")
+                                    } else {
+                                        exportSplitTxtLauncher.launch("masque_split_apps.txt")
+                                    }
+                                },
+                                onShowMessage = viewModel::notifyMessage,
                                 onClearSelection = viewModel::clearSplitApps,
                                 onReconnectVpn = viewModel::reconnectVpn,
                                 onReloadApps = viewModel::loadInstalledApps

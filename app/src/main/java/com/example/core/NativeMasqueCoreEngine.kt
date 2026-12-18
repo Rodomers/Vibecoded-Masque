@@ -179,7 +179,11 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
         callbacks: CoreEventCallbacks
     ) {
         val profile = config.profile
-        val h2 = Http2MasqueTransport(sslSocket.inputStream, sslSocket.outputStream)
+        val h2 = Http2MasqueTransport(
+            rawInput = sslSocket.inputStream,
+            rawOutput = sslSocket.outputStream,
+            socketTimeoutController = { timeoutMs -> runCatching { sslSocket.soTimeout = timeoutMs } }
+        )
         activeHttp2 = h2
 
         // Step 2: HTTP/2 preface + SETTINGS + RFC 8441 Extended CONNECT (:protocol = connect-ip)
@@ -264,11 +268,10 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
             processNegotiationCapsules(capsuleDecoder.feed(chunk))
         }
 
-        // Wait briefly for server's proactive ADDRESS_ASSIGN; if none, send ADDRESS_REQUEST
+        // Wait briefly for server's proactive ADDRESS_ASSIGN (frame-safe first-byte timeout)
         if (assignedIpv4 == null) {
             try {
-                sslSocket.soTimeout = 500
-                val chunk = h2.readNextTunnelData()
+                val chunk = h2.readNextTunnelData(firstByteTimeoutMs = 500)
                 if (chunk != null) {
                     processNegotiationCapsules(capsuleDecoder.feed(chunk))
                 }
@@ -287,8 +290,7 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
                     prefixLength = 32
                 )
                 h2.sendTunnelData(reqCapsule)
-                sslSocket.soTimeout = 700
-                val chunk = h2.readNextTunnelData()
+                val chunk = h2.readNextTunnelData(firstByteTimeoutMs = 700)
                 if (chunk != null) {
                     processNegotiationCapsules(capsuleDecoder.feed(chunk))
                 }
@@ -456,7 +458,9 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
         } catch (_: CancellationException) {
             // Normal shutdown
         } finally {
-            h2.sendGoAway()
+            if (running.get()) {
+                h2.sendGoAway()
+            }
             closeActiveSocket()
             running.set(false)
         }
@@ -621,8 +625,8 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
 
     override suspend fun stopTunnel() {
         running.set(false)
-        activeHttp2?.sendGoAway()
         activeHttp2 = null
+        // Close socket immediately without blocking on GOAWAY so disconnect is instant
         closeActiveSocket()
         activeTunnelJob?.cancel()
         activeTunnelJob = null

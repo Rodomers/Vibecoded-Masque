@@ -96,7 +96,7 @@ enum class CoreBackendMode(val code: String, val labelRu: String, val descriptio
 data class CoreSettings(
     val coreBackendMode: CoreBackendMode = CoreBackendMode.AUTO,
     val transportMode: TransportMode = TransportMode.AUTO,
-    val mtu: Int = 1340,
+    val mtu: Int = 1280,
     val congestionControl: CongestionControl = CongestionControl.BBR,
     val dnsServers: String = "1.1.1.1, 9.9.9.9",
     val enableEch: Boolean = true,

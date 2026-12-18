@@ -79,9 +79,20 @@ interface SplitTunnelAppDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(app: SplitTunnelAppEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(apps: List<SplitTunnelAppEntity>)
+
     @Query("DELETE FROM split_tunnel_apps WHERE packageName = :packageName")
     suspend fun remove(packageName: String)
 
     @Query("DELETE FROM split_tunnel_apps")
     suspend fun clearAll()
+
+    @Transaction
+    suspend fun replaceAll(apps: List<SplitTunnelAppEntity>) {
+        clearAll()
+        if (apps.isNotEmpty()) {
+            upsertAll(apps)
+        }
+    }
 }

@@ -238,6 +238,21 @@ class MasqueRepository(
         splitDao.clearAll()
     }
 
+    suspend fun importSplitApps(
+        apps: List<SplitTunnelAppEntity>,
+        replaceExisting: Boolean,
+        newMode: SplitTunnelMode? = null
+    ) {
+        if (replaceExisting) {
+            splitDao.replaceAll(apps)
+        } else if (apps.isNotEmpty()) {
+            splitDao.upsertAll(apps)
+        }
+        if (newMode != null) {
+            preferences.setSplitTunnelMode(newMode)
+        }
+    }
+
     suspend fun updateCoreSettings(transform: (CoreSettings) -> CoreSettings) {
         preferences.updateCoreSettings(transform)
     }

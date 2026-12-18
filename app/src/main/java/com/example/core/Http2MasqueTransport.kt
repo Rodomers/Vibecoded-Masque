@@ -19,7 +19,8 @@ import kotlin.concurrent.withLock
  */
 class Http2MasqueTransport(
     private val rawInput: InputStream,
-    private val rawOutput: OutputStream
+    private val rawOutput: OutputStream,
+    private val socketTimeoutController: ((Int) -> Unit)? = null
 ) {
     private val input = DataInputStream(rawInput)
     private val writeLock = ReentrantLock()
@@ -168,10 +169,14 @@ class Http2MasqueTransport(
     /**
      * Reads the next DATA payload for Stream 1 while transparently handling HTTP/2 control frames
      * (PING, SETTINGS, WINDOW_UPDATE, GOAWAY, RST_STREAM). Returns null on clean stream close.
+     *
+     * If [firstByteTimeoutMs] > 0 and [socketTimeoutController] is provided, the short timeout
+     * applies ONLY before the first byte of an incoming frame arrives, preventing mid-frame
+     * SocketTimeoutException stream desynchronization.
      */
-    fun readNextTunnelData(): ByteArray? {
+    fun readNextTunnelData(firstByteTimeoutMs: Int = 0): ByteArray? {
         while (true) {
-            val frame = readFrame() ?: return null
+            val frame = readFrame(firstByteTimeoutMs) ?: return null
             when (frame.type) {
                 FRAME_DATA -> {
                     if (frame.streamId == TUNNEL_STREAM_ID) {
@@ -224,19 +229,26 @@ class Http2MasqueTransport(
             val maxFrame = peerMaxFrameSize.coerceIn(DEFAULT_MAX_FRAME_SIZE, 65536)
             var chunkLen = minOf(end - pos, maxFrame)
 
-            // Wait briefly if peer send window is depleted
+            // Respect HTTP/2 flow-control windows strictly to prevent FLOW_CONTROL_ERROR
+            var canSend = true
             synchronized(windowLock) {
                 var waitedMs = 0
-                while (minOf(peerConnectionSendWindow.get(), peerStreamSendWindow.get()) <= 0 && waitedMs < 5000) {
-                    windowLock.wait(100L)
-                    waitedMs += 100
+                while (minOf(peerConnectionSendWindow.get(), peerStreamSendWindow.get()) <= 0 && waitedMs < 3000) {
+                    windowLock.wait(50L)
+                    waitedMs += 50
                 }
                 val available = minOf(peerConnectionSendWindow.get(), peerStreamSendWindow.get())
                 if (available > 0) {
                     chunkLen = minOf(chunkLen, available)
                     peerConnectionSendWindow.addAndGet(-chunkLen)
                     peerStreamSendWindow.addAndGet(-chunkLen)
+                } else {
+                    canSend = false
                 }
+            }
+            if (!canSend) {
+                // Drop this single IP datagram cleanly rather than violating peer HTTP/2 flow control
+                return
             }
 
             val slice = if (pos == 0 && chunkLen == data.size) data else data.copyOfRange(pos, pos + chunkLen)
@@ -282,12 +294,30 @@ class Http2MasqueTransport(
         }
     }
 
-    private fun readFrame(): Frame? {
+    private fun readFrame(firstByteTimeoutMs: Int = 0): Frame? {
         val header = ByteArray(9)
-        try {
-            input.readFully(header)
-        } catch (_: EOFException) {
-            return null
+        val timeoutCtrl = socketTimeoutController
+        if (firstByteTimeoutMs > 0 && timeoutCtrl != null) {
+            timeoutCtrl.invoke(firstByteTimeoutMs)
+            val firstByte = try {
+                rawInput.read()
+            } finally {
+                // Always restore normal blocking timeout once the first byte returns or times out
+                runCatching { timeoutCtrl.invoke(15_000) }
+            }
+            if (firstByte == -1) return null
+            header[0] = firstByte.toByte()
+            try {
+                input.readFully(header, 1, 8)
+            } catch (_: EOFException) {
+                return null
+            }
+        } else {
+            try {
+                input.readFully(header)
+            } catch (_: EOFException) {
+                return null
+            }
         }
         val length = ((header[0].toInt() and 0xFF) shl 16) or
             ((header[1].toInt() and 0xFF) shl 8) or
@@ -411,19 +441,20 @@ class Http2MasqueTransport(
 
     private fun writeFrameLocked(type: Int, flags: Int, streamId: Int, payload: ByteArray) {
         val len = payload.size
-        val header = byteArrayOf(
-            ((len ushr 16) and 0xFF).toByte(),
-            ((len ushr 8) and 0xFF).toByte(),
-            (len and 0xFF).toByte(),
-            (type and 0xFF).toByte(),
-            (flags and 0xFF).toByte(),
-            ((streamId ushr 24) and 0x7F).toByte(),
-            ((streamId ushr 16) and 0xFF).toByte(),
-            ((streamId ushr 8) and 0xFF).toByte(),
-            (streamId and 0xFF).toByte()
-        )
-        rawOutput.write(header)
-        if (len > 0) rawOutput.write(payload)
+        val frame = ByteArray(9 + len)
+        frame[0] = ((len ushr 16) and 0xFF).toByte()
+        frame[1] = ((len ushr 8) and 0xFF).toByte()
+        frame[2] = (len and 0xFF).toByte()
+        frame[3] = (type and 0xFF).toByte()
+        frame[4] = (flags and 0xFF).toByte()
+        frame[5] = ((streamId ushr 24) and 0x7F).toByte()
+        frame[6] = ((streamId ushr 16) and 0xFF).toByte()
+        frame[7] = ((streamId ushr 8) and 0xFF).toByte()
+        frame[8] = (streamId and 0xFF).toByte()
+        if (len > 0) {
+            System.arraycopy(payload, 0, frame, 9, len)
+        }
+        rawOutput.write(frame)
     }
 
     private fun writeSetting(out: ByteArrayOutputStream, id: Int, value: Int) {
@@ -475,8 +506,8 @@ class Http2MasqueTransport(
 
         const val TUNNEL_STREAM_ID = 1
         const val INITIAL_FLOW_CONTROL_WINDOW = 65_535
-        const val LOCAL_WINDOW_SIZE = 4 * 1024 * 1024
-        const val WINDOW_UPDATE_THRESHOLD = 65_536
+        const val LOCAL_WINDOW_SIZE = 8 * 1024 * 1024
+        const val WINDOW_UPDATE_THRESHOLD = 131_072
         const val DEFAULT_MAX_FRAME_SIZE = 16_384
         const val LOCAL_MAX_FRAME_SIZE = 65_536
 

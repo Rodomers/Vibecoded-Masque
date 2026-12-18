@@ -56,6 +56,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -110,6 +111,13 @@ fun CoreSettingsScreen(
         mutableFloatStateOf(uiState.coreSettings.mtu.toFloat())
     }
     var showUpgradeGuide by remember { mutableStateOf(false) }
+
+    // Automatically check GitHub Releases once when the Core screen is opened
+    LaunchedEffect(uiState.coreSettings.upstreamCoreRepo) {
+        if (coreReleaseState is CoreReleaseState.Idle && uiState.coreSettings.upstreamCoreRepo.isNotBlank()) {
+            onCheckCoreUpdates(uiState.coreSettings.upstreamCoreRepo)
+        }
+    }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -615,18 +623,19 @@ fun CoreSettingsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Архитектура приложения отделяет UI и Android VpnService от сетевого ядра через интерфейс MasqueCoreEngine.",
-                        style = MaterialTheme.typography.bodyMedium
+                        text = "Приложение автоматически проверяет новые релизы ядра на GitHub, однако политика безопасности Android 14+ и Google Play запрещает динамическую загрузку и исполнение нативных библиотек (.aar/.so) в обход установки APK.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = "Чтобы обновить ядро из репозитория masque-vpn-mvp (Go / gomobile):",
+                        text = "Чтобы обновить встроенный masque.aar из репозитория:",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
                         text = "1. Соберите новый masque.aar командой:\n   gomobile bind -target=android -o masque.aar ./mobile\n" +
                             "2. Поместите файл masque.aar в каталог app/libs/ проекта.\n" +
-                            "3. Пересоберите APK/AAB — GomobileMasqueCoreEngine автоматически обнаружит и подключит новое ядро без изменения кода приложения.",
+                            "3. Пересоберите APK/AAB — GomobileMasqueCoreEngine автоматически подключит обновлённое ядро без изменения кода приложения.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

@@ -20,7 +20,7 @@ data class MasqueTunnelConfig(
 data class TunParams(
     val ipv4Cidr: String,
     val ipv6Cidr: String? = null,
-    val mtu: Int = 1340,
+    val mtu: Int = 1280,
     val blocking: Boolean = true,
     val dnsServersOverride: List<String> = emptyList()
 )

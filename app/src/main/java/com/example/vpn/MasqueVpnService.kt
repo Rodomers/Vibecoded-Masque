@@ -32,6 +32,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.net.DatagramSocket
 import java.net.Socket
@@ -123,9 +124,22 @@ class MasqueVpnService : VpnService() {
             )
 
             val protector = object : SocketProtector {
-                override fun protectTcp(socket: Socket): Boolean = protect(socket)
-                override fun protectUdp(socket: DatagramSocket): Boolean = protect(socket)
-                override fun protectFd(fd: Int): Boolean = protect(fd)
+                // Before establish() creates the TUN interface, Android's VpnService.protect()
+                // returns false by design; our package is already excluded via addDisallowedApplication().
+                override fun protectTcp(socket: Socket): Boolean {
+                    val protected = protect(socket)
+                    return protected || tunInterface == null
+                }
+
+                override fun protectUdp(socket: DatagramSocket): Boolean {
+                    val protected = protect(socket)
+                    return protected || tunInterface == null
+                }
+
+                override fun protectFd(fd: Int): Boolean {
+                    val protected = protect(fd)
+                    return protected || tunInterface == null
+                }
             }
 
             val tunFactory = object : TunFactory {
@@ -195,17 +209,32 @@ class MasqueVpnService : VpnService() {
     }
 
     private fun stopVpnTunnel() {
+        if (VpnRuntimeState.connectionState.value == VpnConnectionState.DISCONNECTED &&
+            vpnJob == null &&
+            tunInterface == null
+        ) {
+            stopForegroundCompat()
+            stopSelf()
+            return
+        }
         VpnRuntimeState.setState(VpnConnectionState.DISCONNECTING)
         VpnRuntimeState.appendLog(LogLevel.INFO, "Остановка туннеля MASQUE…")
+        // Close TUN immediately first so blocking tunIn.read() unblocks right away
+        closeTunInterface()
         vpnJob?.cancel()
         vpnJob = null
         serviceScope.launch {
-            coreEngine.stopTunnel()
-            closeTunInterface()
-            VpnRuntimeState.setState(VpnConnectionState.DISCONNECTED)
-            VpnRuntimeState.appendLog(LogLevel.INFO, "Туннель отключён")
-            stopForegroundCompat()
-            stopSelf()
+            try {
+                withTimeoutOrNull(1_200L) {
+                    coreEngine.stopTunnel()
+                }
+            } finally {
+                closeTunInterface()
+                VpnRuntimeState.setState(VpnConnectionState.DISCONNECTED)
+                VpnRuntimeState.appendLog(LogLevel.INFO, "Туннель отключён")
+                stopForegroundCompat()
+                stopSelf()
+            }
         }
     }
 
@@ -281,6 +310,9 @@ class MasqueVpnService : VpnService() {
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 builder.setMetered(false)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+                setUnderlyingNetworks(null)
             }
 
             builder.establish()

@@ -54,7 +54,7 @@ class MasquePreferences(private val context: Context) {
         CoreSettings(
             coreBackendMode = CoreBackendMode.fromCode(prefs[Keys.CORE_BACKEND_MODE]),
             transportMode = TransportMode.fromCode(prefs[Keys.TRANSPORT_MODE]),
-            mtu = (prefs[Keys.MTU] ?: 1340).coerceIn(1200, 1500),
+            mtu = (prefs[Keys.MTU] ?: 1280).coerceIn(1200, 1500),
             congestionControl = CongestionControl.fromCode(prefs[Keys.CONGESTION]),
             dnsServers = prefs[Keys.DNS_SERVERS]?.ifBlank { "1.1.1.1, 9.9.9.9" } ?: "1.1.1.1, 9.9.9.9",
             enableEch = prefs[Keys.ENABLE_ECH] ?: true,
