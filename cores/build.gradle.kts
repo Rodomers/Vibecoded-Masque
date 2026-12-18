@@ -64,10 +64,6 @@ dependencies {
   if (enableAmneziaWg) {
     api(libs.amneziawg.android)
   }
-
-  // Compile-only visibility into optional local .aar binaries (AGP 9 packages them via :app)
-  compileOnly(fileTree(mapOf("dir" to "libs", "include" to listOf("*.jar", "*.aar"))))
-  compileOnly(fileTree(mapOf("dir" to "../app/libs", "include" to listOf("*.jar", "*.aar"))))
 }
 
 /**

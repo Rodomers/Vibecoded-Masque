@@ -103,10 +103,11 @@ class HybridMasqueCoreEngine(
             isBundled = gomobileEngine != null,
             aarFileName = "masque.aar",
             repoUrl = "https://github.com/Next1971/masque-vpn",
-            statusLabel = if (gomobileEngine != null) {
-                "Подключено (QUIC HTTP/3 + HTTP/2 mTLS)"
-            } else {
-                "Поместите masque.aar в app/libs/ или cores/libs/"
+            statusLabel = when {
+                gomobileEngine != null -> "Подключено (QUIC HTTP/3 + HTTP/2 mTLS)"
+                singBoxEngine != null || xrayEngine != null ->
+                    "Уступило место sing-box/Xray (1 gomobile .aar на APK); MASQUE работает через встроенное HTTP/2"
+                else -> "Поместите masque.aar в app/libs/ и задайте vpn.core.gomobileCore=masque"
             },
             source = CoreSourceType.LOCAL_AAR,
             versionLabel = BuildConfig.BUNDLED_CORE_VERSION
@@ -141,10 +142,10 @@ class HybridMasqueCoreEngine(
             isBundled = xrayEngine != null,
             aarFileName = XrayLibV2rayCoreEngine.AAR_FILE_NAME,
             repoUrl = XrayLibV2rayCoreEngine.REPO_URL,
-            statusLabel = if (xrayEngine != null) {
-                "Подключено из cores/libs/ · активно"
-            } else {
-                "Скачайте одной командой: ./gradlew :cores:downloadVpnCores"
+            statusLabel = when {
+                xrayEngine != null -> "Подключено из cores/libs/ · активно"
+                singBoxEngine != null -> "Протоколы Xray обслуживает sing-box (1 gomobile .aar на APK)"
+                else -> "Скачайте одной командой: ./gradlew :cores:downloadVpnCores"
             },
             source = CoreSourceType.GITHUB_RELEASE,
             versionLabel = BuildConfig.XRAY_RELEASE_TAG.ifBlank { "v26.12.11" }

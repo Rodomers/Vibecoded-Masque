@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.io.File
 
 plugins {
   alias(libs.plugins.android.application)
@@ -99,8 +100,60 @@ googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.W
 dependencies {
   coreLibraryDesugaring(libs.desugar.jdk.libs)
   implementation(project(":cores"))
-  implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.jar", "*.aar"))))
-  implementation(fileTree(mapOf("dir" to "${rootDir}/cores/libs", "include" to listOf("*.jar", "*.aar"))))
+
+  // Gomobile AARs (masque.aar, libv2ray.aar, libbox.aar) each bundle their own `go.Seq` + `libgojni.so`,
+  // so Android/Gradle can link at most ONE gomobile AAR per APK.
+  // Built-in MASQUE HTTP/2 and Maven AmneziaWG/WireGuard ALWAYS remain active alongside it.
+  val gomobileChoice = providers.gradleProperty("vpn.core.gomobileCore").orElse("auto").get().trim().lowercase()
+  val gomobilePrefixes = listOf("libbox", "libv2ray", "masque")
+  fun isKnownGomobileAar(file: File): Boolean {
+    val lower = file.name.lowercase()
+    return file.isFile && lower.endsWith(".aar") && gomobilePrefixes.any { lower == "$it.aar" || lower.startsWith("$it-") || lower.startsWith("${it}_") }
+  }
+  val coreSearchDirs = listOf(file("${rootDir}/cores/libs"), file("libs"))
+  fun findCoreAar(prefix: String): File? {
+    for (dir in coreSearchDirs) {
+      val exact = File(dir, "$prefix.aar")
+      if (exact.isFile) return exact
+      val versioned = dir.listFiles { f ->
+        val lower = f.name.lowercase()
+        f.isFile && lower.endsWith(".aar") && (lower.startsWith("$prefix-") || lower.startsWith("${prefix}_"))
+      }?.sortedByDescending { it.name }?.firstOrNull()
+      if (versioned != null) return versioned
+    }
+    return null
+  }
+
+  val singBoxAar = findCoreAar("libbox")
+  val xrayAar = findCoreAar("libv2ray")
+  val masqueAar = findCoreAar("masque")
+
+  val selectedGomobileAar = when (gomobileChoice) {
+    "singbox", "libbox" -> singBoxAar ?: xrayAar ?: masqueAar
+    "xray", "libv2ray" -> xrayAar ?: singBoxAar ?: masqueAar
+    "masque" -> masqueAar ?: singBoxAar ?: xrayAar
+    "none" -> null
+    else -> singBoxAar ?: xrayAar ?: masqueAar // auto: prefer broadest protocol coverage
+  }
+
+  if (selectedGomobileAar != null) {
+    logger.lifecycle(
+      "[VbPN :app] Active gomobile core: ${selectedGomobileAar.name} (vpn.core.gomobileCore=$gomobileChoice). " +
+        "Built-in MASQUE HTTP/2 + Maven AmneziaWG remain active."
+    )
+    implementation(files(selectedGomobileAar))
+  }
+
+  // Include any other non-gomobile local JARs/AARs from app/libs and cores/libs
+  coreSearchDirs.filter { it.isDirectory }.forEach { dir ->
+    val extraLibs = dir.listFiles { f ->
+      f.isFile && (f.extension == "jar" || f.extension == "aar") && !isKnownGomobileAar(f)
+    }.orEmpty()
+    if (extraLibs.isNotEmpty()) {
+      implementation(files(*extraLibs))
+    }
+  }
+
   implementation(platform(libs.androidx.compose.bom))
   // implementation(platform(libs.firebase.bom))
   // implementation(libs.accompanist.permissions)

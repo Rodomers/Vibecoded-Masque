@@ -12,6 +12,16 @@
 | **Xray-core (`libv2ray.aar`)** | `VLESS / Reality`, `VMess`, `Trojan`, `SS`, `WG`, `SOCKS5`, `HTTP` | GitHub Releases (`2dust/AndroidLibXrayLite`) | `./gradlew :cores:downloadVpnCores` |
 | **sing-box (`libbox.aar`)** | `Hysteria2`, `TUIC v5`, `VLESS`, `VMess`, `Trojan`, `SS`, `WG` | Локальная сборка через `gomobile` или свой URL | Положить `libbox.aar` в `cores/libs/` или задать `vpn.core.singBoxAarUrl` |
 
+## Важно про `gomobile` (`go.Seq` / `libgojni.so`)
+
+Любой `.aar`, собранный через `gomobile bind` (`libbox.aar`, `libv2ray.aar`, `masque.aar`), содержит одинаковые классы `go.Seq` и библиотеку `libgojni.so`, поэтому в один APK можно вшить **только одно** `gomobile`-ядро.
+
+`app/build.gradle.kts` автоматически выбирает одно ядро по настройке `vpn.core.gomobileCore` в `gradle.properties`:
+- `auto` *(по умолчанию)*: `libbox.aar` → `libv2ray.aar` → `masque.aar`.
+- `singbox` / `xray` / `masque`: принудительный выбор конкретного `.aar`.
+
+При этом **встроенное MASQUE HTTP/2 ядро** и **AmneziaWG/WireGuard из Maven Central** не используют `gomobile` (`libgojni.so`) и **всегда работают одновременно** с `libbox.aar` — то есть в одном APK с `libbox.aar` работают сразу все протоколы (MASQUE + AmneziaWG/WG + Hysteria2 + TUIC + VLESS/Reality + VMess + Trojan + Shadowsocks)!
+
 ---
 
 ## Быстрое скачивание Xray-core (`libv2ray.aar`)

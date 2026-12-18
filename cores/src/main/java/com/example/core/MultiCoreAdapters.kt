@@ -201,6 +201,20 @@ class SingBoxLibboxCoreEngine private constructor(
 
         running.set(true)
         try {
+            // Initialize sing-box writable directories (required on sing-box 1.10+ / Android)
+            runCatching {
+                val loader = appContext.classLoader
+                val baseDir = File(appContext.filesDir, "singbox").apply { mkdirs() }.absolutePath
+                val workDir = File(appContext.filesDir, "singbox/work").apply { mkdirs() }.absolutePath
+                val tempDir = File(appContext.cacheDir, "singbox").apply { mkdirs() }.absolutePath
+                val optClass = Class.forName("io.nekohasekai.libbox.SetupOptions", true, loader)
+                val opts = optClass.getDeclaredConstructor().newInstance()
+                optClass.methods.firstOrNull { it.name.equals("setBasePath", ignoreCase = true) }?.invoke(opts, baseDir)
+                optClass.methods.firstOrNull { it.name.equals("setWorkingPath", ignoreCase = true) }?.invoke(opts, workDir)
+                optClass.methods.firstOrNull { it.name.equals("setTempPath", ignoreCase = true) }?.invoke(opts, tempDir)
+                libboxClass.methods.firstOrNull { it.name == "setup" && it.parameterTypes.size == 1 }?.invoke(null, opts)
+            }
+
             val singBoxJson = CoreConfigGenerators.buildSingBoxJson(profile, config.settings, tunPfd.fd)
             val platformIface = Class.forName("io.nekohasekai.libbox.PlatformInterface")
             val platformProxy = Proxy.newProxyInstance(
