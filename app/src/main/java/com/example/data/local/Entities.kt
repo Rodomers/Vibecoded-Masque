@@ -66,7 +66,9 @@ data class MasqueProfileEntity(
     val clientIpv6: String = "",
     val mtu: Int = 1340,
     val dnsServers: String = "1.1.1.1, 9.9.9.9",
+    val authUsername: String = "",
     val authToken: String = "",
+    val alpn: String = "",
     val clientCertPem: String = "",
     val clientKeyPem: String = "",
     val caCertPem: String = "",
@@ -80,8 +82,11 @@ data class MasqueProfileEntity(
     val hasMtlsCredentials: Boolean
         get() = clientCertPem.isNotBlank() && clientKeyPem.isNotBlank()
 
+    val hasBasicAuth: Boolean
+        get() = authUsername.isNotBlank() && authToken.isNotBlank()
+
     val hasKeyMaterial: Boolean
-        get() = hasMtlsCredentials || clientKeyPem.isNotBlank() || authToken.isNotBlank() || serverPublicKey.isNotBlank()
+        get() = hasMtlsCredentials || hasBasicAuth || clientKeyPem.isNotBlank() || authToken.isNotBlank() || serverPublicKey.isNotBlank()
 
     val hasEchConfig: Boolean
         get() = echConfig.isNotBlank()

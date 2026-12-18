@@ -226,11 +226,16 @@ object MasqueConfigParser {
             put("sni", profile.sni.ifBlank { profile.serverHost })
             put("connect_ip_path", profile.connectIpPath)
             put("transport", profile.transport)
+            if (profile.alpn.isNotBlank()) put("alpn", profile.alpn)
             put("client_ipv4", profile.clientIpv4)
             if (profile.clientIpv6.isNotBlank()) put("client_ipv6", profile.clientIpv6)
             put("mtu", profile.mtu)
             put("dns", profile.dnsServers)
-            if (profile.authToken.isNotBlank()) put("token", profile.authToken)
+            if (profile.authUsername.isNotBlank()) put("user", profile.authUsername)
+            if (profile.authToken.isNotBlank()) {
+                if (profile.authUsername.isNotBlank()) put("pass", profile.authToken)
+                else put("token", profile.authToken)
+            }
             if (profile.clientCertPem.isNotBlank()) put("client_cert", profile.clientCertPem)
             if (profile.clientKeyPem.isNotBlank()) put("client_key", profile.clientKeyPem)
             if (profile.caCertPem.isNotBlank()) put("ca_cert", profile.caCertPem)
@@ -370,62 +375,177 @@ object MasqueConfigParser {
     ): List<MasqueProfileEntity> {
         val result = mutableListOf<MasqueProfileEntity>()
         runCatching {
-            if (jsonText.trim().startsWith("[")) {
-                val arr = JSONArray(jsonText)
+            val trimmed = jsonText.trim()
+            if (trimmed.startsWith("[")) {
+                val arr = JSONArray(trimmed)
                 for (i in 0 until arr.length()) {
                     arr.optJSONObject(i)?.let { obj ->
-                        jsonObjectToProfile(obj, subscriptionId, "$fallbackPrefix #${i + 1}")?.let(result::add)
+                        extractProfilesFromJsonObject(
+                            root = obj,
+                            subscriptionId = subscriptionId,
+                            fallbackName = "$fallbackPrefix #${i + 1}",
+                            out = result
+                        )
                     }
                 }
             } else {
-                val root = JSONObject(jsonText)
-                when {
-                    root.has("profiles") && root.optJSONArray("profiles") != null -> {
-                        val arr = root.getJSONArray("profiles")
-                        for (i in 0 until arr.length()) {
-                            arr.optJSONObject(i)?.let { obj ->
-                                jsonObjectToProfile(obj, subscriptionId, "$fallbackPrefix #${i + 1}")?.let(result::add)
-                            }
-                        }
-                    }
-                    root.has("outbounds") && root.optJSONArray("outbounds") != null -> {
-                        val arr = root.getJSONArray("outbounds")
-                        for (i in 0 until arr.length()) {
-                            arr.optJSONObject(i)?.let { obj ->
-                                val type = obj.optString("type").lowercase()
-                                if (type.isBlank() || type == "masque" || type == "connect-ip" || type == "http3") {
-                                    jsonObjectToProfile(obj, subscriptionId, "$fallbackPrefix #${i + 1}")?.let(result::add)
-                                }
-                            }
-                        }
-                    }
-                    root.has("nodes") && root.optJSONArray("nodes") != null -> {
-                        val arr = root.getJSONArray("nodes")
-                        for (i in 0 until arr.length()) {
-                            arr.optJSONObject(i)?.let { obj ->
-                                jsonObjectToProfile(obj, subscriptionId, "$fallbackPrefix #${i + 1}")?.let(result::add)
-                            }
-                        }
-                    }
-                    else -> {
-                        jsonObjectToProfile(root, subscriptionId, fallbackPrefix)?.let(result::add)
-                    }
-                }
+                extractProfilesFromJsonObject(
+                    root = JSONObject(trimmed),
+                    subscriptionId = subscriptionId,
+                    fallbackName = fallbackPrefix,
+                    out = result
+                )
             }
         }
         return result
     }
 
+    /**
+     * Handles:
+     * 1. Xray / 3x-ui full config objects with `outbounds[]`, `remarks`, and `dns.servers[]`
+     * 2. Wrapper objects with `profiles[]` or `nodes[]`
+     * 3. Single flat MASQUE profile JSON objects
+     */
+    private fun extractProfilesFromJsonObject(
+        root: JSONObject,
+        subscriptionId: Long?,
+        fallbackName: String,
+        out: MutableList<MasqueProfileEntity>
+    ) {
+        val rootRemark = root.optString("remarks")
+            .ifBlank { root.optString("remark") }
+            .ifBlank { root.optString("name") }
+            .ifBlank { root.optString("title") }
+            .trim()
+            .ifBlank { fallbackName }
+
+        val rootDns = extractDnsServers(root.opt("dns"))
+
+        when {
+            root.has("profiles") && root.optJSONArray("profiles") != null -> {
+                val arr = root.getJSONArray("profiles")
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { obj ->
+                        extractProfilesFromJsonObject(obj, subscriptionId, "$rootRemark #${i + 1}", out)
+                    }
+                }
+            }
+            root.has("nodes") && root.optJSONArray("nodes") != null -> {
+                val arr = root.getJSONArray("nodes")
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { obj ->
+                        extractProfilesFromJsonObject(obj, subscriptionId, "$rootRemark #${i + 1}", out)
+                    }
+                }
+            }
+            root.has("outbounds") && root.optJSONArray("outbounds") != null -> {
+                val arr = root.getJSONArray("outbounds")
+                var masqueIndex = 0
+                for (i in 0 until arr.length()) {
+                    val outbound = arr.optJSONObject(i) ?: continue
+                    if (!isMasqueOutbound(outbound)) continue
+                    masqueIndex++
+                    val nodeFallback = if (masqueIndex == 1) rootRemark else "$rootRemark #$masqueIndex"
+                    jsonObjectToProfile(
+                        obj = outbound,
+                        subscriptionId = subscriptionId,
+                        fallbackName = nodeFallback,
+                        inheritedRemarks = rootRemark,
+                        inheritedDns = rootDns
+                    )?.let(out::add)
+                }
+            }
+            else -> {
+                if (isFlatOrMasqueProfile(root)) {
+                    jsonObjectToProfile(
+                        obj = root,
+                        subscriptionId = subscriptionId,
+                        fallbackName = rootRemark,
+                        inheritedRemarks = null,
+                        inheritedDns = rootDns
+                    )?.let(out::add)
+                }
+            }
+        }
+    }
+
+    private fun isMasqueOutbound(outbound: JSONObject): Boolean {
+        val protocol = outbound.optString("protocol")
+            .ifBlank { outbound.optString("type") }
+            .trim()
+            .lowercase()
+        val network = outbound.optJSONObject("streamSettings")
+            ?.optString("network")
+            ?.trim()
+            ?.lowercase()
+            .orEmpty()
+        val hasMasqueSettings = outbound.optJSONObject("streamSettings")?.optJSONObject("masqueSettings") != null
+
+        if (protocol == "masque" || protocol == "connect-ip" || protocol == "http3") return true
+        if (network == "masque" || hasMasqueSettings) return true
+        return false
+    }
+
+    private fun isFlatOrMasqueProfile(obj: JSONObject): Boolean {
+        val protocol = obj.optString("protocol")
+            .ifBlank { obj.optString("type") }
+            .trim()
+            .lowercase()
+        if (protocol.isNotBlank() && protocol !in setOf("masque", "connect-ip", "http3")) {
+            return false
+        }
+        return true
+    }
+
+    private fun extractDnsServers(dnsVal: Any?): String {
+        return when (dnsVal) {
+            is JSONArray -> (0 until dnsVal.length()).mapNotNull { idx ->
+                when (val item = dnsVal.opt(idx)) {
+                    is String -> item.trim().takeIf(String::isNotBlank)
+                    is JSONObject -> item.optString("address").trim().takeIf(String::isNotBlank)
+                    else -> null
+                }
+            }.joinToString(", ")
+            is JSONObject -> extractDnsServers(dnsVal.opt("servers"))
+            is String -> dnsVal.trim()
+            else -> ""
+        }
+    }
+
+    private fun extractStringList(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        val list = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            arr.optString(i).trim().takeIf(String::isNotBlank)?.let(list::add)
+        }
+        return list
+    }
+
     private fun jsonObjectToProfile(
         obj: JSONObject,
         subscriptionId: Long?,
-        fallbackName: String
+        fallbackName: String,
+        inheritedRemarks: String? = null,
+        inheritedDns: String = ""
     ): MasqueProfileEntity? {
+        val settingsObj = obj.optJSONObject("settings")
+        val streamSettings = obj.optJSONObject("streamSettings")
+        val masqueSettings = streamSettings?.optJSONObject("masqueSettings")
+            ?: obj.optJSONObject("masqueSettings")
+        val tlsObj = streamSettings?.optJSONObject("tlsSettings")
+            ?: obj.optJSONObject("tls")
+            ?: obj.optJSONObject("tlsSettings")
+
         val rawServer = obj.optString("server")
             .ifBlank { obj.optString("server_address") }
             .ifBlank { obj.optString("endpoint") }
             .ifBlank { obj.optString("host") }
             .ifBlank { obj.optString("address") }
+            .ifBlank { settingsObj?.optString("address").orEmpty() }
+            .ifBlank { settingsObj?.optString("server").orEmpty() }
+            .ifBlank { settingsObj?.optString("host").orEmpty() }
+            .ifBlank { masqueSettings?.optString("address").orEmpty() }
+            .ifBlank { masqueSettings?.optString("server").orEmpty() }
             .trim()
 
         if (rawServer.isBlank()) return null
@@ -433,50 +553,101 @@ object MasqueConfigParser {
         val (host, parsedPort) = splitHostAndPort(rawServer)
         if (!isValidHost(host)) return null
 
-        val port = obj.optInt("port", obj.optInt("server_port", parsedPort ?: 443))
-            .takeIf { it in 1..65535 } ?: 443
+        val port = listOf(
+            obj.optInt("port", -1),
+            obj.optInt("server_port", -1),
+            settingsObj?.optInt("port", -1) ?: -1,
+            masqueSettings?.optInt("port", -1) ?: -1,
+            parsedPort ?: -1
+        ).firstOrNull { it in 1..65535 } ?: 443
 
-        val tlsObj = obj.optJSONObject("tls")
         val sni = obj.optString("sni")
             .ifBlank { obj.optString("server_name") }
+            .ifBlank { tlsObj?.optString("serverName").orEmpty() }
             .ifBlank { tlsObj?.optString("server_name").orEmpty() }
+            .ifBlank { masqueSettings?.optString("sni").orEmpty() }
             .ifBlank { host }
 
+        // Prefer config-level remarks over generic Xray outbound tag ("proxy")
+        val outboundTag = obj.optString("tag").trim()
+        val meaningfulTag = outboundTag.takeUnless { it.equals("proxy", ignoreCase = true) }.orEmpty()
         val name = obj.optString("name")
-            .ifBlank { obj.optString("tag") }
+            .ifBlank { obj.optString("remarks") }
             .ifBlank { obj.optString("remark") }
             .ifBlank { obj.optString("profile_name") }
+            .ifBlank { inheritedRemarks.orEmpty() }
+            .ifBlank { meaningfulTag }
             .ifBlank { fallbackName }
             .trim()
 
-        val transport = TransportMode.fromCode(
-            obj.optString("transport")
-                .ifBlank { obj.optString("network") }
-                .ifBlank { obj.optString("mode") }
-        ).code
+        val alpnList = extractStringList(tlsObj?.optJSONArray("alpn"))
+            .ifEmpty { extractStringList(obj.optJSONArray("alpn")) }
+        val alpnString = alpnList.joinToString(", ")
+            .ifBlank { obj.optString("alpn").trim() }
+
+        val explicitTransport = obj.optString("transport")
+            .ifBlank { masqueSettings?.optString("transport").orEmpty() }
+            .ifBlank { obj.optString("mode") }
+            .ifBlank {
+                val net = obj.optString("network")
+                if (net.equals("masque", ignoreCase = true)) "" else net
+            }
+
+        val transport = when {
+            explicitTransport.isNotBlank() -> TransportMode.fromCode(explicitTransport).code
+            alpnList.isNotEmpty() && alpnList.all { it.equals("h3", ignoreCase = true) } -> TransportMode.QUIC_H3.code
+            alpnList.isNotEmpty() && alpnList.all { it.equals("h2", ignoreCase = true) } -> TransportMode.TCP_H2.code
+            else -> TransportMode.AUTO.code
+        }
 
         val clientIpv4 = obj.optString("client_ipv4")
             .ifBlank { obj.optString("ipv4") }
             .ifBlank { obj.optString("ip") }
             .ifBlank { obj.optString("local_address") }
+            .ifBlank { masqueSettings?.optString("ipv4").orEmpty() }
+            .ifBlank { masqueSettings?.optString("ip").orEmpty() }
+            .ifBlank { settingsObj?.optString("ipv4").orEmpty() }
             .ifBlank { "10.8.0.2/24" }
 
         val clientIpv6 = obj.optString("client_ipv6")
             .ifBlank { obj.optString("ipv6") }
+            .ifBlank { masqueSettings?.optString("ipv6").orEmpty() }
+            .ifBlank { settingsObj?.optString("ipv6").orEmpty() }
 
-        val mtu = obj.optInt("mtu", 1340).coerceIn(1200, 1500)
-        val dns = when (val dnsVal = obj.opt("dns")) {
-            is JSONArray -> (0 until dnsVal.length()).mapNotNull { dnsVal.optString(it).takeIf(String::isNotBlank) }.joinToString(", ")
-            is String -> dnsVal
-            else -> obj.optString("dns_servers")
-        }.ifBlank { "1.1.1.1, 9.9.9.9" }
+        val mtu = listOf(
+            obj.optInt("mtu", -1),
+            masqueSettings?.optInt("mtu", -1) ?: -1,
+            settingsObj?.optInt("mtu", -1) ?: -1
+        ).firstOrNull { it in 1200..1500 } ?: 1340
+
+        val dns = extractDnsServers(obj.opt("dns"))
+            .ifBlank { obj.optString("dns_servers").trim() }
+            .ifBlank { inheritedDns }
+            .ifBlank { "1.1.1.1, 9.9.9.9" }
 
         val path = obj.optString("connect_ip_path")
+            .ifBlank { masqueSettings?.optString("path").orEmpty() }
+            .ifBlank { masqueSettings?.optString("template").orEmpty() }
+            .ifBlank { settingsObj?.optString("path").orEmpty() }
             .ifBlank { obj.optString("path") }
             .ifBlank { obj.optString("template") }
             .ifBlank { "/.well-known/masque/ip/*/*/" }
 
-        val token = obj.optString("token")
+        val authUser = masqueSettings?.optString("user").orEmpty()
+            .ifBlank { masqueSettings?.optString("username").orEmpty() }
+            .ifBlank { settingsObj?.optString("user").orEmpty() }
+            .ifBlank { obj.optString("user") }
+            .ifBlank { obj.optString("username") }
+            .trim()
+
+        val token = masqueSettings?.optString("pass").orEmpty()
+            .ifBlank { masqueSettings?.optString("password").orEmpty() }
+            .ifBlank { masqueSettings?.optString("token").orEmpty() }
+            .ifBlank { settingsObj?.optString("pass").orEmpty() }
+            .ifBlank { settingsObj?.optString("password").orEmpty() }
+            .ifBlank { settingsObj?.optString("token").orEmpty() }
+            .ifBlank { obj.optString("pass") }
+            .ifBlank { obj.optString("token") }
             .ifBlank { obj.optString("auth_token") }
             .ifBlank { obj.optString("password") }
             .ifBlank { obj.optString("key") }
@@ -484,25 +655,36 @@ object MasqueConfigParser {
         val clientCert = obj.optString("client_cert")
             .ifBlank { obj.optString("cert") }
             .ifBlank { obj.optString("client_cert_pem") }
+            .ifBlank { masqueSettings?.optString("client_cert").orEmpty() }
 
         val clientKey = obj.optString("client_key")
             .ifBlank { obj.optString("private_key") }
             .ifBlank { obj.optString("private-key") }
             .ifBlank { obj.optString("client_key_pem") }
+            .ifBlank { masqueSettings?.optString("client_key").orEmpty() }
 
         val caCert = obj.optString("ca_cert")
             .ifBlank { obj.optString("ca") }
             .ifBlank { obj.optString("ca_cert_pem") }
+            .ifBlank { masqueSettings?.optString("ca_cert").orEmpty() }
 
         val serverPubKey = obj.optString("public_key")
             .ifBlank { obj.optString("public-key") }
             .ifBlank { obj.optString("server_public_key") }
+            .ifBlank { masqueSettings?.optString("public_key").orEmpty() }
 
         val echConfig = obj.optString("ech")
             .ifBlank { obj.optString("ech_config") }
+            .ifBlank { tlsObj?.optString("echConfigList").orEmpty() }
             .ifBlank { tlsObj?.optJSONObject("ech")?.optString("config").orEmpty() }
+            .ifBlank { masqueSettings?.optString("ech").orEmpty() }
 
-        val insecure = obj.optBoolean("insecure", tlsObj?.optBoolean("insecure", false) ?: false)
+        val insecure = obj.optBoolean(
+            "insecure",
+            tlsObj?.optBoolean("allowInsecure", tlsObj.optBoolean("insecure", false)) ?: false
+        )
+
+        val sourceLabel = if (streamSettings != null || settingsObj != null) "xray-json" else "json"
 
         return MasqueProfileEntity(
             subscriptionId = subscriptionId,
@@ -517,14 +699,16 @@ object MasqueConfigParser {
             clientIpv6 = clientIpv6,
             mtu = mtu,
             dnsServers = dns,
+            authUsername = authUser,
             authToken = token,
+            alpn = alpnString,
             clientCertPem = clientCert,
             clientKeyPem = clientKey,
             caCertPem = caCert,
             serverPublicKey = serverPubKey,
             echConfig = echConfig,
             insecureSkipVerify = insecure,
-            rawConfigSource = "json"
+            rawConfigSource = sourceLabel
         )
     }
 
@@ -622,15 +806,27 @@ object MasqueConfigParser {
                 runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it)
             }?.trim()?.ifBlank { null } ?: fallbackName
 
-            val token = parsed.rawUserInfo?.let {
+            val rawUserInfo = parsed.rawUserInfo?.let {
                 runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it)
-            }.orEmpty().ifBlank { queryParams["token"].orEmpty().ifBlank { queryParams["auth"].orEmpty() } }
+            }.orEmpty()
+            val (uriUser, uriPassOrToken) = if (rawUserInfo.contains(":")) {
+                rawUserInfo.substringBefore(":") to rawUserInfo.substringAfter(":")
+            } else {
+                "" to rawUserInfo
+            }
+            val authUser = uriUser.ifBlank { queryParams["user"].orEmpty().ifBlank { queryParams["username"].orEmpty() } }
+            val token = uriPassOrToken
+                .ifBlank { queryParams["pass"].orEmpty() }
+                .ifBlank { queryParams["password"].orEmpty() }
+                .ifBlank { queryParams["token"].orEmpty() }
+                .ifBlank { queryParams["auth"].orEmpty() }
 
             val sni = queryParams["sni"]
                 ?: queryParams["peer"]
                 ?: queryParams["servername"]
                 ?: host
 
+            val alpn = queryParams["alpn"].orEmpty()
             val transport = TransportMode.fromCode(
                 queryParams["transport"] ?: queryParams["network"] ?: queryParams["mode"]
             ).code
@@ -655,7 +851,9 @@ object MasqueConfigParser {
                 clientIpv6 = queryParams["ipv6"].orEmpty(),
                 mtu = mtu,
                 dnsServers = queryParams["dns"] ?: "1.1.1.1, 9.9.9.9",
+                authUsername = authUser,
                 authToken = token,
+                alpn = alpn,
                 clientCertPem = decodeInlinePem(queryParams["cert"] ?: queryParams["client_cert"].orEmpty()),
                 clientKeyPem = decodeInlinePem(
                     queryParams["key"] ?: queryParams["client_key"] ?: queryParams["private_key"] ?: queryParams["private-key"].orEmpty()

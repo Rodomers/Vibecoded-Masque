@@ -616,6 +616,12 @@ private fun ProfileNodeCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.padding(top = 4.dp)
                 ) {
+                    if (profile.alpn.isNotBlank()) {
+                        MiniBadge("ALPN ${profile.alpn}")
+                    }
+                    if (profile.hasBasicAuth) {
+                        MiniBadge("Auth")
+                    }
                     if (profile.hasMtlsCredentials) {
                         MiniBadge("mTLS")
                     }
@@ -904,14 +910,19 @@ private fun ProfileDetailsDialog(
                 DetailRow("SNI", profile.sni.ifBlank { profile.serverHost })
                 DetailRow("CONNECT-IP путь", profile.connectIpPath)
                 DetailRow("Транспорт", TransportMode.fromCode(profile.transport).labelRu)
+                if (profile.alpn.isNotBlank()) DetailRow("ALPN", profile.alpn)
                 DetailRow("IPv4 туннеля", profile.clientIpv4)
                 if (profile.clientIpv6.isNotBlank()) DetailRow("IPv6", profile.clientIpv6)
                 DetailRow("MTU", profile.mtu.toString())
                 DetailRow("DNS", profile.dnsServers)
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                if (profile.hasBasicAuth) {
+                    DetailRow("Авторизация", "${profile.authUsername} · пароль скрыт")
+                } else {
+                    DetailRow("Токен / ключ", if (profile.hasKeyMaterial) "Задан (защищён)" else "Нет")
+                }
                 DetailRow("mTLS сертификат", if (profile.hasMtlsCredentials) "Загружен (скрыт)" else "Нет")
                 DetailRow("ECH", if (profile.hasEchConfig) "Настроен" else "Нет")
-                DetailRow("Токен / ключ", if (profile.hasKeyMaterial) "Задан (защищён)" else "Нет")
             }
         },
         confirmButton = {

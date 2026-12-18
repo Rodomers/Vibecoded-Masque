@@ -86,4 +86,84 @@ class MasqueCoreAndParserTest {
         assertNotNull(extracted)
         assertArrayEquals(fakeIpv4Packet, extracted)
     }
+
+    @Test
+    fun `extracts only masque outbound from xray json array subscription`() {
+        val xrayJsonArray = """
+            [
+              {
+                "dns": {
+                  "servers": [
+                    { "address": "8.8.8.8", "skipFallback": false }
+                  ]
+                },
+                "outbounds": [
+                  {
+                    "protocol": "vless",
+                    "tag": "proxy",
+                    "settings": { "address": "vpn.example.com", "port": 8443 }
+                  },
+                  { "protocol": "freedom", "tag": "direct" }
+                ],
+                "remarks": "websocket-test"
+              },
+              {
+                "dns": {
+                  "servers": [
+                    { "address": "8.8.8.8", "skipFallback": false }
+                  ]
+                },
+                "outbounds": [
+                  {
+                    "protocol": "masque",
+                    "tag": "proxy",
+                    "streamSettings": {
+                      "masqueSettings": {
+                        "pass": "sample_pass_123",
+                        "path": "/.well-known/masque/ip/*/*/",
+                        "user": "demo_user"
+                      },
+                      "network": "masque",
+                      "security": "tls",
+                      "tlsSettings": {
+                        "alpn": ["h3"],
+                        "serverName": "edge.example.com"
+                      }
+                    },
+                    "settings": {
+                      "address": "vpn.example.com",
+                      "port": 25538
+                    }
+                  },
+                  { "protocol": "freedom", "tag": "direct" },
+                  { "protocol": "blackhole", "tag": "block" }
+                ],
+                "remarks": "masque"
+              }
+            ]
+        """.trimIndent()
+
+        val parsed = MasqueConfigParser.parseSubscriptionResponse(
+            sourceUrl = "https://sub.example.com:2096/json/demo",
+            headers = mapOf("profile-update-interval" to "12"),
+            rawBody = xrayJsonArray,
+            subscriptionId = 5L
+        )
+
+        assertEquals(720, parsed.intervalMinutes)
+        assertEquals(IntervalSource.HTTP_HEADER, parsed.intervalSource)
+        assertEquals(1, parsed.profiles.size)
+
+        val node = parsed.profiles.first()
+        assertEquals("masque", node.name)
+        assertEquals("vpn.example.com", node.serverHost)
+        assertEquals(25538, node.serverPort)
+        assertEquals("edge.example.com", node.sni)
+        assertEquals("/.well-known/masque/ip/*/*/", node.connectIpPath)
+        assertEquals("demo_user", node.authUsername)
+        assertEquals("sample_pass_123", node.authToken)
+        assertEquals("h3", node.alpn)
+        assertEquals("quic", node.transport)
+        assertEquals("8.8.8.8", node.dnsServers)
+    }
 }

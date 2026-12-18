@@ -11,7 +11,7 @@ import androidx.room.RoomDatabase
         MasqueProfileEntity::class,
         SplitTunnelAppEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class MasqueDatabase : RoomDatabase() {

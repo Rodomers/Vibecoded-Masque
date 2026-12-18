@@ -44,9 +44,9 @@ object VpnRuntimeState {
     }
 
     fun appendLog(level: LogLevel, message: String) {
-        // Never allow raw PEM private keys or bearer tokens into logs
+        // Never allow raw PEM private keys, Basic auth, or bearer tokens into logs
         val sanitized = message
-            .replace(Regex("Bearer\\s+\\S+", RegexOption.IGNORE_CASE), "Bearer ***")
+            .replace(Regex("(Bearer|Basic)\\s+\\S+", RegexOption.IGNORE_CASE), "$1 ***")
             .replace(Regex("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----"), "[REDACTED KEY]")
 
         _logs.update { current ->

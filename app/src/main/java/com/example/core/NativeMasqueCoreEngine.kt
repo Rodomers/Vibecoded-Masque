@@ -146,7 +146,11 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
             val params = wrapped.sslParameters
             params.serverNames = listOf(SNIHostName(sniHost))
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                params.applicationProtocols = arrayOf("h2", "http/1.1")
+                val configuredAlpn = profile.alpn
+                    .split(",")
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() && !it.equals("h3", ignoreCase = true) }
+                params.applicationProtocols = (configuredAlpn + listOf("h2", "http/1.1")).distinct().toTypedArray()
             }
             wrapped.sslParameters = params
             wrapped.startHandshake()
@@ -180,7 +184,14 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
                 .append("Connection: Upgrade\r\n")
                 .append("Capsule-Protocol: ?1\r\n")
                 .append("User-Agent: MasqueVPN/1.0\r\n")
-            if (profile.authToken.isNotBlank()) {
+            if (profile.hasBasicAuth) {
+                val creds = Base64.encodeToString(
+                    "${profile.authUsername}:${profile.authToken}".toByteArray(Charsets.UTF_8),
+                    Base64.NO_WRAP
+                )
+                requestBuilder.append("Proxy-Authorization: Basic $creds\r\n")
+                requestBuilder.append("Authorization: Basic $creds\r\n")
+            } else if (profile.authToken.isNotBlank()) {
                 requestBuilder.append("Authorization: Bearer ${profile.authToken}\r\n")
             }
             requestBuilder.append("\r\n")
