@@ -1,0 +1,533 @@
+package com.example.ui.screens
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.SystemUpdateAlt
+import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.model.CongestionControl
+import com.example.data.model.TransportMode
+import com.example.ui.CoreReleaseState
+import com.example.ui.MasqueUiState
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun CoreSettingsScreen(
+    uiState: MasqueUiState,
+    coreReleaseState: CoreReleaseState,
+    onCheckCoreUpdates: (String) -> Unit,
+    onUpdateUpstreamRepo: (String) -> Unit,
+    onTransportChanged: (TransportMode) -> Unit,
+    onMtuChanged: (Int) -> Unit,
+    onCongestionChanged: (CongestionControl) -> Unit,
+    onDnsSaved: (String) -> Unit,
+    onEchChanged: (Boolean) -> Unit,
+    onIpv6Changed: (Boolean) -> Unit,
+    onAutoReconnectChanged: (Boolean) -> Unit,
+    onExportJsonConfig: () -> Unit,
+    onImportJsonConfig: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var repoText by remember(uiState.coreSettings.upstreamCoreRepo) {
+        mutableStateOf(uiState.coreSettings.upstreamCoreRepo)
+    }
+    var dnsText by remember(uiState.coreSettings.dnsServers) {
+        mutableStateOf(uiState.coreSettings.dnsServers)
+    }
+    var mtuSlider by remember(uiState.coreSettings.mtu) {
+        mutableFloatStateOf(uiState.coreSettings.mtu.toFloat())
+    }
+    var showUpgradeGuide by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 680.dp),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item {
+                Text(
+                    text = stringResource(R.string.core_title),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+            }
+
+            // Updatable MASQUE Core Engine Card
+            item {
+                val info = uiState.coreEngineInfo
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                    shape = MaterialTheme.shapes.large
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.size(46.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Memory,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = info.engineName,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "${info.version} · ABI: ${info.abi}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = info.protocolSpec,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            info.capabilities.forEach { cap ->
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant
+                                ) {
+                                    Text(
+                                        text = cap,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        OutlinedTextField(
+                            value = repoText,
+                            onValueChange = { repoText = it },
+                            label = { Text(stringResource(R.string.core_repo_label)) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("core_repo_input")
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    onUpdateUpstreamRepo(repoText)
+                                    onCheckCoreUpdates(repoText)
+                                },
+                                enabled = coreReleaseState !is CoreReleaseState.Loading && repoText.isNotBlank(),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("check_core_updates_button"),
+                                shape = MaterialTheme.shapes.medium
+                            ) {
+                                if (coreReleaseState is CoreReleaseState.Loading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.SystemUpdateAlt,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.core_check_updates),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = { showUpgradeGuide = true },
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("core_upgrade_guide_button"),
+                                shape = MaterialTheme.shapes.medium
+                            ) {
+                                Text("masque.aar")
+                            }
+                        }
+
+                        // Upstream GitHub Release Status
+                        when (coreReleaseState) {
+                            is CoreReleaseState.Loaded -> {
+                                val rel = coreReleaseState.info
+                                Surface(
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "${rel.repo} · ${rel.tagName}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                        Text(
+                                            text = rel.changelogSummary,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                        rel.aarAssetName?.let { asset ->
+                                            Text(
+                                                text = "Артефакт ядра: $asset",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent(Intent.ACTION_VIEW, Uri.parse(rel.htmlUrl))
+                                                    )
+                                                }
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(stringResource(R.string.core_open_release))
+                                        }
+                                    }
+                                }
+                            }
+                            is CoreReleaseState.Error -> {
+                                Text(
+                                    text = coreReleaseState.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+            }
+
+            // Transport & Protocol Settings Card
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shape = MaterialTheme.shapes.large
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_transport_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+
+                        val transports = listOf(
+                            TransportMode.AUTO to "Авто",
+                            TransportMode.QUIC_H3 to "HTTP/3",
+                            TransportMode.TCP_H2 to "HTTP/2"
+                        )
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            transports.forEachIndexed { idx, (mode, label) ->
+                                SegmentedButton(
+                                    selected = uiState.coreSettings.transportMode == mode,
+                                    onClick = { onTransportChanged(mode) },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, transports.size)
+                                ) {
+                                    Text(label)
+                                }
+                            }
+                        }
+
+                        // MTU Slider
+                        Column {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_mtu_title),
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    text = "${mtuSlider.roundToInt()} байт",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Slider(
+                                value = mtuSlider,
+                                onValueChange = { mtuSlider = it },
+                                onValueChangeFinished = { onMtuChanged(mtuSlider.roundToInt()) },
+                                valueRange = 1200f..1500f,
+                                steps = 29
+                            )
+                        }
+
+                        // Congestion Control
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_congestion_title),
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            SingleChoiceSegmentedButtonRow {
+                                CongestionControl.entries.forEachIndexed { idx, cc ->
+                                    SegmentedButton(
+                                        selected = uiState.coreSettings.congestionControl == cc,
+                                        onClick = { onCongestionChanged(cc) },
+                                        shape = SegmentedButtonDefaults.itemShape(idx, CongestionControl.entries.size)
+                                    ) {
+                                        Text(cc.label)
+                                    }
+                                }
+                            }
+                        }
+
+                        // DNS Input
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = dnsText,
+                                onValueChange = { dnsText = it },
+                                label = { Text(stringResource(R.string.settings_dns_title)) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilledTonalButton(
+                                onClick = { onDnsSaved(dnsText) },
+                                modifier = Modifier.height(52.dp)
+                            ) {
+                                Text("OK")
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        SettingToggleRow(
+                            title = stringResource(R.string.settings_ech_title),
+                            description = stringResource(R.string.settings_ech_desc),
+                            checked = uiState.coreSettings.enableEch,
+                            onCheckedChange = onEchChanged
+                        )
+                        SettingToggleRow(
+                            title = stringResource(R.string.settings_ipv6_title),
+                            description = stringResource(R.string.settings_ipv6_desc),
+                            checked = uiState.coreSettings.enableIpv6,
+                            onCheckedChange = onIpv6Changed
+                        )
+                        SettingToggleRow(
+                            title = stringResource(R.string.settings_reconnect_title),
+                            description = stringResource(R.string.settings_reconnect_desc),
+                            checked = uiState.coreSettings.autoReconnect,
+                            onCheckedChange = onAutoReconnectChanged
+                        )
+                    }
+                }
+            }
+
+            // Config JSON Import / Export Card
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onImportJsonConfig,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                            .testTag("import_json_file_button"),
+                        shape = MaterialTheme.shapes.medium
+                    ) {
+                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.action_import_config))
+                    }
+
+                    OutlinedButton(
+                        onClick = onExportJsonConfig,
+                        enabled = uiState.activeProfile != null,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                            .testTag("export_json_file_button"),
+                        shape = MaterialTheme.shapes.medium
+                    ) {
+                        Icon(Icons.Filled.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.action_export_config))
+                    }
+                }
+            }
+        }
+    }
+
+    if (showUpgradeGuide) {
+        AlertDialog(
+            onDismissRequest = { showUpgradeGuide = false },
+            title = { Text(stringResource(R.string.core_upgrade_guide)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Архитектура приложения отделяет UI и Android VpnService от сетевого ядра через интерфейс MasqueCoreEngine.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = "Чтобы обновить ядро из репозитория masque-vpn-mvp (Go / gomobile):",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "1. Соберите новый masque.aar командой:\n   gomobile bind -target=android -o masque.aar ./mobile\n" +
+                            "2. Поместите файл masque.aar в каталог app/libs/ проекта.\n" +
+                            "3. Пересоберите APK/AAB — GomobileMasqueCoreEngine автоматически обнаружит и подключит новое ядро без изменения кода приложения.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showUpgradeGuide = false }) {
+                    Text("Понятно")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SettingToggleRow(
+    title: String,
+    description: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}

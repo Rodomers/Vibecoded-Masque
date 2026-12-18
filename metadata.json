@@ -1,0 +1,6 @@
+{
+  "name": "MasqueVPN",
+  "description": "MASQUE (RFC 9484) VPN client with per-app split tunneling, subscription auto-updates, and modular updatable core architecture.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,334 @@
+package com.example
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.VpnService
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.VpnConnectionState
+import com.example.ui.MasqueViewModel
+import com.example.ui.screens.CoreSettingsScreen
+import com.example.ui.screens.SplitTunnelScreen
+import com.example.ui.screens.SubscriptionsScreen
+import com.example.ui.screens.TunnelScreen
+import com.example.ui.theme.MasqueVpnTheme
+
+private enum class MainTab(
+    val route: String,
+    val labelRes: Int,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
+) {
+    TUNNEL("tunnel", R.string.nav_tunnel, Icons.Filled.Shield, Icons.Outlined.Shield),
+    SUBSCRIPTIONS("subscriptions", R.string.nav_subscriptions, Icons.Filled.CloudSync, Icons.Outlined.CloudSync),
+    SPLIT_TUNNEL("split_tunnel", R.string.nav_split_tunnel, Icons.Filled.Apps, Icons.Outlined.Apps),
+    CORE("core", R.string.nav_core, Icons.Filled.Memory, Icons.Outlined.Memory)
+}
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: MasqueViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        handleIncomingDeepLink(intent)
+
+        setContent {
+            MasqueVpnTheme(darkTheme = true) {
+                MasqueVpnRoot(viewModel = viewModel)
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIncomingDeepLink(intent)
+    }
+
+    private fun handleIncomingDeepLink(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme.equals("masque", ignoreCase = true)) {
+            viewModel.importManualConfig(data.toString())
+        }
+    }
+}
+
+@Composable
+private fun MasqueVpnRoot(viewModel: MasqueViewModel) {
+    val context = LocalContext.current
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
+    val isLoadingApps by viewModel.isLoadingApps.collectAsStateWithLifecycle()
+    val coreReleaseState by viewModel.coreReleaseState.collectAsStateWithLifecycle()
+
+    var currentTab by rememberSaveable { mutableStateOf(MainTab.TUNNEL) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    // Return to primary Tunnel tab on back press from secondary tabs
+    BackHandler(enabled = currentTab != MainTab.TUNNEL) {
+        currentTab = MainTab.TUNNEL
+    }
+
+    // Collect ViewModel toast/snackbar notifications
+    LaunchedEffect(Unit) {
+        viewModel.messages.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    // Android VPN permission launcher
+    val vpnPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            viewModel.startVpnConnection()
+        } else {
+            viewModel.notifyMessage(context.getString(R.string.vpn_permission_denied))
+        }
+    }
+
+    // Android 13+ runtime notification permission launcher
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        // Proceed with VPN preparation regardless; foreground notification gracefully falls back
+        val prepareIntent = VpnService.prepare(context)
+        if (prepareIntent != null) {
+            vpnPermissionLauncher.launch(prepareIntent)
+        } else {
+            viewModel.startVpnConnection()
+        }
+    }
+
+    // SAF JSON config import launcher (zero storage permissions!)
+    val importConfigLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            }.getOrNull()?.let { content ->
+                viewModel.importManualConfig(content)
+            } ?: viewModel.notifyMessage("Не удалось прочитать файл конфигурации")
+        }
+    }
+
+    // SAF JSON config export launcher
+    val exportConfigLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            val json = viewModel.exportActiveProfileJson()
+            if (json != null) {
+                val ok = runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                    }
+                    true
+                }.getOrDefault(false)
+                viewModel.notifyMessage(if (ok) "Конфигурация MASQUE сохранена" else "Ошибка сохранения файла")
+            }
+        }
+    }
+
+    fun requestStartOrStopVpn() {
+        val state = uiState.connectionState
+        if (state == VpnConnectionState.CONNECTED || state == VpnConnectionState.CONNECTING) {
+            viewModel.stopVpnConnection()
+            return
+        }
+        if (uiState.activeProfile == null) {
+            viewModel.notifyMessage("Добавьте подписку или профиль MASQUE перед подключением")
+            currentTab = MainTab.SUBSCRIPTIONS
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            }
+        }
+        val prepareIntent = VpnService.prepare(context)
+        if (prepareIntent != null) {
+            vpnPermissionLauncher.launch(prepareIntent)
+        } else {
+            viewModel.startVpnConnection()
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useNavRail = maxWidth >= 600.dp
+
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            bottomBar = {
+                if (!useNavRail) {
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                        MainTab.entries.forEach { tab ->
+                            val selected = currentTab == tab
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { currentTab = tab },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = stringResource(tab.labelRes)
+                                    )
+                                },
+                                label = { Text(stringResource(tab.labelRes)) },
+                                modifier = Modifier.testTag("nav_tab_${tab.route}")
+                            )
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (useNavRail) {
+                    NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
+                        MainTab.entries.forEach { tab ->
+                            val selected = currentTab == tab
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { currentTab = tab },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = stringResource(tab.labelRes)
+                                    )
+                                },
+                                label = { Text(stringResource(tab.labelRes)) },
+                                modifier = Modifier.testTag("nav_rail_${tab.route}")
+                            )
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.weight(1f)) {
+                    when (currentTab) {
+                        MainTab.TUNNEL -> TunnelScreen(
+                            uiState = uiState,
+                            onToggleConnection = ::requestStartOrStopVpn,
+                            onOpenSubscriptions = { currentTab = MainTab.SUBSCRIPTIONS },
+                            onOpenSplitTunnel = { currentTab = MainTab.SPLIT_TUNNEL },
+                            onOpenCoreSettings = { currentTab = MainTab.CORE },
+                            onProbeActiveProfile = {
+                                uiState.activeProfile?.let(viewModel::probeProfileLatency)
+                            },
+                            onSyncAllSubscriptions = viewModel::syncAllSubscriptions,
+                            onClearLogs = viewModel::clearLogs
+                        )
+
+                        MainTab.SUBSCRIPTIONS -> SubscriptionsScreen(
+                            uiState = uiState,
+                            onAddSubscription = viewModel::addSubscription,
+                            onSyncSubscription = viewModel::syncSubscription,
+                            onSyncAll = viewModel::syncAllSubscriptions,
+                            onUpdateSubscriptionSchedule = viewModel::updateSubscriptionSettings,
+                            onDeleteSubscription = viewModel::deleteSubscription,
+                            onImportManualConfig = viewModel::importManualConfig,
+                            onSelectProfile = viewModel::selectProfile,
+                            onProbeLatency = viewModel::probeProfileLatency,
+                            onDeleteProfile = viewModel::deleteProfile
+                        )
+
+                        MainTab.SPLIT_TUNNEL -> SplitTunnelScreen(
+                            uiState = uiState,
+                            installedApps = installedApps,
+                            isLoadingApps = isLoadingApps,
+                            onModeChanged = viewModel::setSplitTunnelMode,
+                            onToggleApp = viewModel::toggleSplitApp,
+                            onAddCustomPackage = viewModel::addCustomSplitPackage,
+                            onClearSelection = viewModel::clearSplitApps,
+                            onReconnectVpn = viewModel::reconnectVpn,
+                            onReloadApps = viewModel::loadInstalledApps
+                        )
+
+                        MainTab.CORE -> CoreSettingsScreen(
+                            uiState = uiState,
+                            coreReleaseState = coreReleaseState,
+                            onCheckCoreUpdates = viewModel::checkCoreUpdates,
+                            onUpdateUpstreamRepo = viewModel::updateUpstreamCoreRepo,
+                            onTransportChanged = viewModel::updateTransportMode,
+                            onMtuChanged = viewModel::updateMtu,
+                            onCongestionChanged = viewModel::updateCongestionControl,
+                            onDnsSaved = viewModel::updateDnsServers,
+                            onEchChanged = viewModel::updateEnableEch,
+                            onIpv6Changed = viewModel::updateEnableIpv6,
+                            onAutoReconnectChanged = viewModel::updateAutoReconnect,
+                            onExportJsonConfig = {
+                                val fileName = "masque_${uiState.activeProfile?.name?.replace(Regex("[^a-zA-Z0-9_-]"), "_") ?: "profile"}.json"
+                                exportConfigLauncher.launch(fileName)
+                            },
+                            onImportJsonConfig = {
+                                importConfigLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

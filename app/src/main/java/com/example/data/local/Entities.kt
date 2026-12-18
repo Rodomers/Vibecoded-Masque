@@ -1,0 +1,95 @@
+package com.example.data.local
+
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+@Entity(tableName = "subscriptions")
+data class SubscriptionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val name: String,
+    val url: String,
+    val autoUpdateEnabled: Boolean = true,
+    /** Interval specified by the subscription itself (HTTP header, URL query, or payload metadata), in minutes. */
+    val serverIntervalMinutes: Int? = null,
+    /** Source of the active interval: http_header, url_param, payload_meta, manual_fallback. */
+    val intervalSource: String = "manual_fallback",
+    /** Fallback interval in minutes when subscription does not declare one (or override if enabled). */
+    val fallbackIntervalMinutes: Int = 360,
+    val overrideServerInterval: Boolean = false,
+    val lastUpdatedMs: Long = 0L,
+    val nextScheduledUpdateMs: Long = 0L,
+    val lastSyncStatus: String = "Ожидание синхронизации",
+    val lastSyncError: String? = null,
+    val uploadBytes: Long? = null,
+    val downloadBytes: Long? = null,
+    val totalBytes: Long? = null,
+    val expireEpochSeconds: Long? = null,
+    val supportUrl: String? = null,
+    val webPageUrl: String? = null,
+    val nodeCount: Int = 0
+) {
+    fun effectiveIntervalMinutes(): Int {
+        val raw = if (!overrideServerInterval && serverIntervalMinutes != null && serverIntervalMinutes > 0) {
+            serverIntervalMinutes
+        } else {
+            fallbackIntervalMinutes
+        }
+        return raw.coerceIn(15, 7 * 24 * 60)
+    }
+}
+
+@Entity(
+    tableName = "masque_profiles",
+    foreignKeys = [
+        ForeignKey(
+            entity = SubscriptionEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["subscriptionId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["subscriptionId"])]
+)
+data class MasqueProfileEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val subscriptionId: Long? = null,
+    val stableKey: String,
+    val name: String,
+    val serverHost: String,
+    val serverPort: Int = 443,
+    val sni: String = "",
+    val connectIpPath: String = "/.well-known/masque/ip/*/*/",
+    val transport: String = "auto",
+    val clientIpv4: String = "10.8.0.2/24",
+    val clientIpv6: String = "",
+    val mtu: Int = 1340,
+    val dnsServers: String = "1.1.1.1, 9.9.9.9",
+    val authToken: String = "",
+    val clientCertPem: String = "",
+    val clientKeyPem: String = "",
+    val caCertPem: String = "",
+    val serverPublicKey: String = "",
+    val echConfig: String = "",
+    val insecureSkipVerify: Boolean = false,
+    val rawConfigSource: String = "",
+    val lastPingMs: Long? = null,
+    val updatedAtMs: Long = System.currentTimeMillis()
+) {
+    val hasMtlsCredentials: Boolean
+        get() = clientCertPem.isNotBlank() && clientKeyPem.isNotBlank()
+
+    val hasKeyMaterial: Boolean
+        get() = hasMtlsCredentials || clientKeyPem.isNotBlank() || authToken.isNotBlank() || serverPublicKey.isNotBlank()
+
+    val hasEchConfig: Boolean
+        get() = echConfig.isNotBlank()
+}
+
+@Entity(tableName = "split_tunnel_apps")
+data class SplitTunnelAppEntity(
+    @PrimaryKey val packageName: String,
+    val appLabel: String,
+    val addedAtMs: Long = System.currentTimeMillis()
+)
