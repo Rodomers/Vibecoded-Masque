@@ -193,7 +193,7 @@ fun TunnelScreen(
                                 color = MaterialTheme.colorScheme.onBackground
                             )
                             Text(
-                                text = "RFC 9484 · CONNECT-IP",
+                                text = stringResource(R.string.app_brand_full),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -732,7 +732,7 @@ fun TunnelScreen(
                                 .testTag("empty_home_add_sub_button"),
                             shape = MaterialTheme.shapes.medium
                         ) {
-                            Text("Добавить подписку или профиль MASQUE")
+                            Text("Добавить подписку или конфиг")
                         }
                     }
                 }

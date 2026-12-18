@@ -95,6 +95,31 @@ data class MasqueProfileEntity(
 
     val hasEchConfig: Boolean
         get() = echConfig.isNotBlank()
+
+    fun toCoreProfile(): com.example.core.VpnProfileSpec = com.example.core.VpnProfileSpec(
+        stableKey = stableKey,
+        name = name,
+        protocol = protocol,
+        serverHost = serverHost,
+        serverPort = serverPort,
+        sni = sni,
+        connectIpPath = connectIpPath,
+        transport = transport,
+        clientIpv4 = clientIpv4,
+        clientIpv6 = clientIpv6,
+        mtu = mtu,
+        dnsServers = dnsServers,
+        authUsername = authUsername,
+        authToken = authToken,
+        alpn = alpn,
+        clientCertPem = clientCertPem,
+        clientKeyPem = clientKeyPem,
+        caCertPem = caCertPem,
+        serverPublicKey = serverPublicKey,
+        echConfig = echConfig,
+        insecureSkipVerify = insecureSkipVerify,
+        protocolMetaJson = protocolMetaJson
+    )
 }
 
 @Entity(tableName = "split_tunnel_apps")

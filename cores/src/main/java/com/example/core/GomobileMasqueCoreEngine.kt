@@ -4,12 +4,11 @@ import android.content.Context
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Base64
-import com.example.data.local.MasqueProfileEntity
+import com.example.cores.BuildConfig
 import com.example.data.model.CoreEngineInfo
 import com.example.data.model.LogLevel
 import com.example.data.model.TransportMode
 import com.example.data.model.TunnelTrafficStats
-import com.example.data.subscription.MasqueConfigParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -20,13 +19,14 @@ import mobile.Callback
 import mobile.Config
 import mobile.Mobile
 import mobile.Tunnel
+import org.json.JSONObject
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Direct typed adapter for the bundled gomobile `app/libs/masque.aar` core
+ * Direct typed adapter for the bundled gomobile `masque.aar` core
  * (`github.com/Next1971/masque-vpn/mobile`).
  *
  * Strictly Play-compliant: bundled at compile time via Gradle, zero runtime DCL.
@@ -37,7 +37,7 @@ class GomobileMasqueCoreEngine private constructor(
 
     override val engineInfo: CoreEngineInfo = CoreEngineInfo(
         engineName = "masque.aar (Next1971/masque-vpn)",
-        version = com.example.BuildConfig.BUNDLED_CORE_VERSION,
+        version = BuildConfig.BUNDLED_CORE_VERSION,
         protocolSpec = "RFC 9484 CONNECT-IP · QUIC H3 + H2 (mTLS)",
         isExternalGomobileAar = true,
         abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a",
@@ -129,7 +129,6 @@ class GomobileMasqueCoreEngine private constructor(
 
         activeTunnel = tunnel
 
-        // Protect the Go UDP socket FD against VPN routing loops
         val udpFd = runCatching { tunnel.udpFd().toInt() }.getOrDefault(-1)
         if (udpFd >= 0) {
             val protected = protector.protectFd(udpFd)
@@ -169,7 +168,6 @@ class GomobileMasqueCoreEngine private constructor(
             return@withContext
         }
 
-        // Duplicate TUN FD so Go can safely own & close its copy without double-closing Android's PFD
         val dupTunFd = try {
             ParcelFileDescriptor.dup(tunPfd.fileDescriptor).detachFd()
         } catch (e: Exception) {
@@ -224,7 +222,6 @@ class GomobileMasqueCoreEngine private constructor(
                 callbacks.onError(fatalError.await())
             }
         } catch (_: CancellationException) {
-            // Normal shutdown
         } finally {
             stopActiveTunnel()
             running.set(false)
@@ -239,7 +236,7 @@ class GomobileMasqueCoreEngine private constructor(
         stopActiveTunnel()
     }
 
-    override suspend fun probeLatency(profile: MasqueProfileEntity): Long? = withContext(Dispatchers.IO) {
+    override suspend fun probeLatency(profile: VpnProfileSpec): Long? = withContext(Dispatchers.IO) {
         runCatching {
             val start = System.nanoTime()
             Socket().use { it.connect(InetSocketAddress(profile.serverHost, profile.serverPort), 4000) }
@@ -263,7 +260,7 @@ class GomobileMasqueCoreEngine private constructor(
         val echFile: File?
     )
 
-    private fun writeProfileBundleSafely(profile: MasqueProfileEntity): ProfileBundleFiles {
+    private fun writeProfileBundleSafely(profile: VpnProfileSpec): ProfileBundleFiles {
         val root = File(context.filesDir, "profiles").apply { mkdirs() }
         val safeKey = profile.stableKey.replace(Regex("[^a-zA-Z0-9_-]"), "").ifBlank { "default" }
         val targetDir = File(root, safeKey)
@@ -272,7 +269,15 @@ class GomobileMasqueCoreEngine private constructor(
         }
         targetDir.mkdirs()
 
-        File(targetDir, "profile.json").writeText(MasqueConfigParser.exportProfileToJson(profile))
+        val metaJson = JSONObject().apply {
+            put("name", profile.name)
+            put("server", profile.serverHost)
+            put("port", profile.serverPort)
+            put("sni", profile.sni)
+            put("transport", profile.transport)
+            put("mtu", profile.mtu)
+        }.toString(2)
+        File(targetDir, "profile.json").writeText(metaJson)
 
         val certFile = if (profile.clientCertPem.isNotBlank()) {
             File(targetDir, "client.crt").apply { writeText(profile.clientCertPem) }
@@ -300,8 +305,7 @@ class GomobileMasqueCoreEngine private constructor(
     companion object {
         fun tryCreate(context: Context): GomobileMasqueCoreEngine? {
             return try {
-                // Verify masque.aar is bundled WITHOUT running Mobile.<clinit> / System.loadLibrary("gojni"),
-                // because gomobile's Go runtime redirects process stderr to logcat E/GoLog as soon as loaded.
+                // Verify masque.aar is bundled WITHOUT running Mobile.<clinit> / System.loadLibrary("gojni")
                 Class.forName("mobile.Mobile", false, context.classLoader)
                 GomobileMasqueCoreEngine(context.applicationContext)
             } catch (_: Throwable) {

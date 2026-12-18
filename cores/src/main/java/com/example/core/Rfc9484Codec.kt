@@ -86,10 +86,6 @@ object Rfc9484Codec {
         return value
     }
 
-    /**
-     * Reads a QUIC varint from [bytes] starting at [offset].
-     * Returns Pair(value, nextOffset) or null if not enough bytes are available.
-     */
     fun decodeVarInt(bytes: ByteArray, offset: Int, limit: Int = bytes.size): Pair<Long, Int>? {
         if (offset >= limit) return null
         val first = bytes[offset].toInt() and 0xFF
@@ -102,24 +98,15 @@ object Rfc9484Codec {
         return value to (offset + length)
     }
 
-    /**
-     * Encapsulates a raw IP packet as an RFC 9484 Section 6 CONNECT-IP DATAGRAM capsule
-     * (Capsule Type = 0x00, Context ID = 0x00, followed by raw IP packet bytes).
-     */
     fun encodeIpDatagramCapsule(ipPacket: ByteArray, length: Int): ByteArray {
         val out = ByteArrayOutputStream(length + 8)
         out.write(encodeVarInt(CAPSULE_DATAGRAM))
-        // Payload length = 1 byte Context ID (0x00) + raw IP packet length
         out.write(encodeVarInt((length + 1).toLong()))
-        out.write(0x00) // Context ID = 0 (uncompressed IP packet)
+        out.write(0x00)
         out.write(ipPacket, 0, length)
         return out.toByteArray()
     }
 
-    /**
-     * Encodes an RFC 9484 Section 4.7.2 ADDRESS_REQUEST capsule (0x02).
-     * Requesting 0.0.0.0/32 asks the server to assign any available IPv4 address.
-     */
     fun encodeAddressRequestCapsule(
         requestId: Long = 1L,
         ipAddress: String = "0.0.0.0",
@@ -141,9 +128,6 @@ object Rfc9484Codec {
         }.toByteArray()
     }
 
-    /**
-     * Parses RFC 9484 Section 4.7.1 ADDRESS_ASSIGN capsule payload.
-     */
     fun parseAddressAssignCapsule(payload: ByteArray): List<AssignedIpAddress> {
         val result = mutableListOf<AssignedIpAddress>()
         val input = ByteArrayInputStream(payload)
@@ -169,9 +153,6 @@ object Rfc9484Codec {
         return result
     }
 
-    /**
-     * Parses RFC 9484 Section 4.7.3 ROUTE_ADVERTISEMENT capsule payload.
-     */
     fun parseRouteAdvertisementCapsule(payload: ByteArray): List<IpRouteRange> {
         val result = mutableListOf<IpRouteRange>()
         val input = ByteArrayInputStream(payload)
@@ -208,7 +189,6 @@ object Rfc9484Codec {
 
     fun extractIpPacketFromDatagramCapsule(capsule: Capsule): ByteArray? {
         if (capsule.type != CAPSULE_DATAGRAM || capsule.payload.size < 21) return null
-        // Context ID 0x00 indicates uncompressed IPv4/IPv6 payload (varint 0)
         val decoded = decodeVarInt(capsule.payload, 0) ?: return null
         if (decoded.first != 0L) return null
         val ipStart = decoded.second
@@ -216,10 +196,6 @@ object Rfc9484Codec {
         return capsule.payload.copyOfRange(ipStart, capsule.payload.size)
     }
 
-    /**
-     * Stateful streaming RFC 9297 capsule decoder that handles capsules split across
-     * multiple HTTP/2 DATA frames as well as multiple capsules packed in one DATA frame.
-     */
     class CapsuleStreamDecoder(private val maxPayloadBytes: Int = 65536) {
         private var buffer = ByteArray(4096)
         private var size = 0
@@ -237,7 +213,6 @@ object Rfc9484Codec {
                 val lenDec = decodeVarInt(buffer, typeDec.second, size) ?: break
                 val payloadLenLong = lenDec.first
                 if (payloadLenLong < 0L || payloadLenLong > maxPayloadBytes) {
-                    // Malformed capsule stream — reset buffer to avoid unbounded growth
                     size = 0
                     return capsules
                 }

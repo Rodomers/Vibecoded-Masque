@@ -193,7 +193,7 @@ class MasqueVpnService : VpnService() {
                 }
 
                 val tunnelConfig = MasqueTunnelConfig(
-                    profile = profile,
+                    profile = profile.toCoreProfile(),
                     settings = settings,
                     profilesDirPath = profilesDir
                 )
@@ -471,6 +471,8 @@ class MasqueVpnService : VpnService() {
             lower.contains("требует ядро") ||
             lower.contains("добавьте файл") ||
             lower.contains("app/libs/") ||
+            lower.contains("cores/libs/") ||
+            lower.contains("downloadvpncores") ||
             lower.contains("mtls-сертификат") ||
             lower.contains("не найден на сервере") ||
             lower.contains("не поддерживается")
@@ -495,7 +497,7 @@ class MasqueVpnService : VpnService() {
     ): ParcelFileDescriptor? {
         return runCatching {
             val builder = Builder()
-                .setSession("MasqueVPN · ${profile.name}")
+                .setSession("VbPN · ${profile.name}")
                 .setMtu(params.mtu.coerceIn(1200, 1500))
                 .setBlocking(params.blocking)
 

@@ -2,10 +2,11 @@ package com.example.core
 
 import android.content.Context
 import android.os.ParcelFileDescriptor
-import com.example.data.local.MasqueProfileEntity
+import com.example.cores.BuildConfig
 import com.example.data.model.CoreBackendMode
 import com.example.data.model.CoreEngineInfo
 import com.example.data.model.CoreSettings
+import com.example.data.model.CoreSourceType
 import com.example.data.model.LogLevel
 import com.example.data.model.SupportedCoreEntry
 import com.example.data.model.TunnelTrafficStats
@@ -14,7 +15,7 @@ import java.net.DatagramSocket
 import java.net.Socket
 
 data class MasqueTunnelConfig(
-    val profile: MasqueProfileEntity,
+    val profile: VpnProfileSpec,
     val settings: CoreSettings,
     val profilesDirPath: String
 )
@@ -45,7 +46,8 @@ interface SocketProtector {
 }
 
 /**
- * Modular, versioned abstraction for VPN core data planes (MASQUE, Xray-core, sing-box, AmneziaWG/WireGuard).
+ * Modular, versioned abstraction for VPN core data planes hosted inside `:cores`
+ * (MASQUE, Xray-core, sing-box, AmneziaWG/WireGuard).
  */
 interface MasqueCoreEngine {
     val engineInfo: CoreEngineInfo
@@ -61,15 +63,15 @@ interface MasqueCoreEngine {
 
     suspend fun stopTunnel()
 
-    suspend fun probeLatency(profile: MasqueProfileEntity): Long?
+    suspend fun probeLatency(profile: VpnProfileSpec): Long?
 }
 
 /**
- * Multi-protocol open-source VPN engine dispatcher:
+ * Multi-protocol open-source VPN engine dispatcher hosted in `:cores`:
  * - MASQUE (RFC 9484): Built-in HTTP/2 Extended CONNECT-IP + bundled Go `masque.aar` (Next1971/masque-vpn)
+ * - AmneziaWG / WireGuard: Maven Central `com.zaneschepke:amneziawg-android:2.3.7`
  * - VLESS / Reality / VMess / Trojan / Shadowsocks / SOCKS5 / HTTP: `libv2ray.aar` (Xray-core) or `libbox.aar` (sing-box)
  * - Hysteria2 / TUIC v5: `libbox.aar` (sing-box)
- * - AmneziaWG / WireGuard: `amneziawg.aar` (amneziawg-android) or `libbox.aar` / `libv2ray.aar` (for standard WG)
  */
 class HybridMasqueCoreEngine(
     private val gomobileEngine: GomobileMasqueCoreEngine?,
@@ -90,7 +92,9 @@ class HybridMasqueCoreEngine(
             isBundled = true,
             aarFileName = null,
             repoUrl = "https://datatracker.ietf.org/doc/html/rfc9484",
-            statusLabel = "Встроено · активно (Xray/3x-ui Basic Auth + RFC 8441/9484)"
+            statusLabel = "Встроено в :cores · активно (Xray/3x-ui Basic Auth + RFC 8441/9484)",
+            source = CoreSourceType.BUILT_IN,
+            versionLabel = http2Engine.engineInfo.version
         ),
         SupportedCoreEntry(
             id = "masque_go_aar",
@@ -99,7 +103,28 @@ class HybridMasqueCoreEngine(
             isBundled = gomobileEngine != null,
             aarFileName = "masque.aar",
             repoUrl = "https://github.com/Next1971/masque-vpn",
-            statusLabel = if (gomobileEngine != null) "Подключено (QUIC HTTP/3 + HTTP/2 mTLS)" else "Поместите masque.aar в app/libs/"
+            statusLabel = if (gomobileEngine != null) {
+                "Подключено (QUIC HTTP/3 + HTTP/2 mTLS)"
+            } else {
+                "Поместите masque.aar в app/libs/ или cores/libs/"
+            },
+            source = CoreSourceType.LOCAL_AAR,
+            versionLabel = BuildConfig.BUNDLED_CORE_VERSION
+        ),
+        SupportedCoreEntry(
+            id = "amneziawg_go",
+            name = "AmneziaWG / WireGuard Go",
+            protocols = listOf(VpnProtocol.AMNEZIA_WG, VpnProtocol.WIREGUARD),
+            isBundled = amneziaWgEngine != null,
+            aarFileName = AmneziaWgCoreEngine.MAVEN_ARTIFACT,
+            repoUrl = AmneziaWgCoreEngine.REPO_URL,
+            statusLabel = if (amneziaWgEngine != null) {
+                "Подключено из Maven Central · активно"
+            } else {
+                "Включите vpn.core.enableAmneziaWg=true в gradle.properties"
+            },
+            source = CoreSourceType.MAVEN_CENTRAL,
+            versionLabel = "2.3.7"
         ),
         SupportedCoreEntry(
             id = "xray_libv2ray",
@@ -116,7 +141,13 @@ class HybridMasqueCoreEngine(
             isBundled = xrayEngine != null,
             aarFileName = XrayLibV2rayCoreEngine.AAR_FILE_NAME,
             repoUrl = XrayLibV2rayCoreEngine.REPO_URL,
-            statusLabel = if (xrayEngine != null) "Подключено · активно" else "Адаптер готов — добавьте libv2ray.aar в app/libs/"
+            statusLabel = if (xrayEngine != null) {
+                "Подключено из cores/libs/ · активно"
+            } else {
+                "Скачайте одной командой: ./gradlew :cores:downloadVpnCores"
+            },
+            source = CoreSourceType.GITHUB_RELEASE,
+            versionLabel = BuildConfig.XRAY_RELEASE_TAG.ifBlank { "v26.12.11" }
         ),
         SupportedCoreEntry(
             id = "singbox_libbox",
@@ -135,45 +166,44 @@ class HybridMasqueCoreEngine(
             isBundled = singBoxEngine != null,
             aarFileName = SingBoxLibboxCoreEngine.AAR_FILE_NAME,
             repoUrl = SingBoxLibboxCoreEngine.REPO_URL,
-            statusLabel = if (singBoxEngine != null) "Подключено · активно" else "Адаптер готов — добавьте libbox.aar в app/libs/"
-        ),
-        SupportedCoreEntry(
-            id = "amneziawg_go",
-            name = "AmneziaWG / WireGuard Go",
-            protocols = listOf(VpnProtocol.AMNEZIA_WG, VpnProtocol.WIREGUARD),
-            isBundled = amneziaWgEngine != null,
-            aarFileName = AmneziaWgCoreEngine.AAR_FILE_NAME,
-            repoUrl = AmneziaWgCoreEngine.REPO_URL,
-            statusLabel = if (amneziaWgEngine != null) "Подключено · активно" else "Адаптер готов — добавьте amneziawg.aar в app/libs/"
+            statusLabel = if (singBoxEngine != null) {
+                "Подключено · активно"
+            } else {
+                "Соберите libbox.aar (см. cores/README_CORES.md) и положите в cores/libs/"
+            },
+            source = CoreSourceType.LOCAL_AAR,
+            versionLabel = "gomobile"
         )
     )
 
     override val engineInfo: CoreEngineInfo = run {
         val activeCores = mutableListOf("HTTP/2 CONNECT-IP")
         if (gomobileEngine != null) activeCores.add("masque.aar")
+        if (amneziaWgEngine != null) activeCores.add("AmneziaWG")
         if (xrayEngine != null) activeCores.add("Xray-core")
         if (singBoxEngine != null) activeCores.add("sing-box")
-        if (amneziaWgEngine != null) activeCores.add("AmneziaWG")
 
         if (gomobileEngine != null) {
             CoreEngineInfo(
                 engineName = activeCores.joinToString(" + "),
-                version = "${gomobileEngine.engineInfo.version} + multi-core",
-                protocolSpec = "MASQUE · VLESS/Reality · VMess · Trojan · SS · Hy2 · TUIC · AWG/WG",
+                version = "${gomobileEngine.engineInfo.version} · :cores",
+                protocolSpec = "MASQUE · AmneziaWG/WG · VLESS/Reality · VMess · Trojan · SS · Hy2 · TUIC",
                 isExternalGomobileAar = true,
                 abi = gomobileEngine.engineInfo.abi,
-                capabilities = listOf(
-                    "HTTP/3 QUIC (masque.aar)",
-                    "HTTP/2 CONNECT-IP",
-                    "Xray / sing-box / AmneziaWG адаптеры",
-                    "mTLS",
-                    "ECH"
-                )
+                capabilities = buildList {
+                    add("HTTP/3 QUIC (masque.aar)")
+                    add("HTTP/2 CONNECT-IP")
+                    if (amneziaWgEngine != null) add("AmneziaWG / WireGuard")
+                    if (xrayEngine != null) add("Xray-core")
+                    if (singBoxEngine != null) add("sing-box")
+                    add("mTLS")
+                    add("ECH")
+                }
             )
         } else {
             http2Engine.engineInfo.copy(
                 engineName = activeCores.joinToString(" + "),
-                protocolSpec = "MASQUE · VLESS/Reality · VMess · Trojan · SS · Hy2 · TUIC · AWG/WG"
+                protocolSpec = "MASQUE · AmneziaWG/WG · VLESS/Reality · VMess · Trojan · SS · Hy2 · TUIC"
             )
         }
     }
@@ -205,12 +235,12 @@ class HybridMasqueCoreEngine(
         }
     }
 
-    override suspend fun probeLatency(profile: MasqueProfileEntity): Long? {
+    override suspend fun probeLatency(profile: VpnProfileSpec): Long? {
         return http2Engine.probeLatency(profile)
     }
 
     private fun selectEngineForProfile(
-        profile: MasqueProfileEntity,
+        profile: VpnProfileSpec,
         settings: CoreSettings,
         callbacks: CoreEventCallbacks
     ): MasqueCoreEngine? {
@@ -236,7 +266,7 @@ class HybridMasqueCoreEngine(
             }
             VpnProtocol.AMNEZIA_WG -> {
                 amneziaWgEngine?.also {
-                    callbacks.onLog(LogLevel.INFO, "Маршрутизация AmneziaWG через ядро amneziawg.aar")
+                    callbacks.onLog(LogLevel.INFO, "Маршрутизация AmneziaWG через встроенный Maven-модуль amneziawg-android")
                 }
             }
             VpnProtocol.WIREGUARD -> {
@@ -251,7 +281,7 @@ class HybridMasqueCoreEngine(
     }
 
     private fun selectMasqueEngine(
-        profile: MasqueProfileEntity,
+        profile: VpnProfileSpec,
         settings: CoreSettings,
         callbacks: CoreEventCallbacks
     ): MasqueCoreEngine {
@@ -290,13 +320,13 @@ class HybridMasqueCoreEngine(
     private fun buildMissingCoreErrorMessage(protocol: VpnProtocol): String {
         return when (protocol) {
             VpnProtocol.HYSTERIA2, VpnProtocol.TUIC ->
-                "Протокол ${protocol.displayName} импортирован корректно, но для подключения требует ядро sing-box: добавьте файл ${SingBoxLibboxCoreEngine.AAR_FILE_NAME} (${SingBoxLibboxCoreEngine.REPO_URL}) в папку app/libs/ при сборке в Android Studio."
+                "Протокол ${protocol.displayName} импортирован, но требует ядро sing-box: соберите ${SingBoxLibboxCoreEngine.AAR_FILE_NAME} (инструкция в cores/README_CORES.md) и поместите в cores/libs/ при сборке."
             VpnProtocol.AMNEZIA_WG ->
-                "Протокол AmneziaWG импортирован корректно, но для подключения требует ядро AmneziaWG: добавьте файл ${AmneziaWgCoreEngine.AAR_FILE_NAME} (${AmneziaWgCoreEngine.REPO_URL}) в папку app/libs/ при сборке в Android Studio."
+                "Протокол AmneziaWG отключён в сборке: установите vpn.core.enableAmneziaWg=true в gradle.properties и пересоберите проект."
             VpnProtocol.WIREGUARD ->
-                "Протокол WireGuard импортирован корректно, но для подключения требует ядро amneziawg.aar, libbox.aar или libv2ray.aar в папке app/libs/ при сборке в Android Studio."
+                "Протокол WireGuard требует включения vpn.core.enableAmneziaWg=true в gradle.properties (или libbox.aar / libv2ray.aar в cores/libs/)."
             else ->
-                "Протокол ${protocol.displayName} импортирован корректно, но для подключения требует ядро Xray-core или sing-box: добавьте файл ${XrayLibV2rayCoreEngine.AAR_FILE_NAME} (${XrayLibV2rayCoreEngine.REPO_URL}) или ${SingBoxLibboxCoreEngine.AAR_FILE_NAME} (${SingBoxLibboxCoreEngine.REPO_URL}) в папку app/libs/ при сборке."
+                "Протокол ${protocol.displayName} импортирован, но требует ядро Xray-core: выполните `./gradlew :cores:downloadVpnCores` (скачает ${XrayLibV2rayCoreEngine.AAR_FILE_NAME} в cores/libs/) и пересоберите APK."
         }
     }
 }

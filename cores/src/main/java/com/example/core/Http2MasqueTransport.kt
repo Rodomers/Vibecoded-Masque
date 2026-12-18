@@ -13,9 +13,6 @@ import kotlin.concurrent.withLock
 /**
  * Lightweight, RFC-compliant HTTP/2 Extended CONNECT (RFC 9113 + RFC 8441 + RFC 7541 HPACK)
  * transport for MASQUE CONNECT-IP (RFC 9484) over TLS (ALPN "h2").
- *
- * Designed specifically to interoperate with Xray-core / 3x-ui / Caddy / Go net/http2 MASQUE
- * gateways supporting Basic/Bearer authentication and custom URI paths (/.well-known/masque/ip/{target}/{ipproto}/).
  */
 class Http2MasqueTransport(
     private val rawInput: InputStream,
@@ -55,13 +52,9 @@ class Http2MasqueTransport(
         val initialDataChunks: List<ByteArray>
     )
 
-    /**
-     * Performs HTTP/2 client preface + SETTINGS exchange (advertising RFC 8441 ENABLE_CONNECT_PROTOCOL).
-     */
     fun performHandshake() {
         writeLock.withLock {
             rawOutput.write(CLIENT_PREFACE)
-            // Advertise SETTINGS_ENABLE_PUSH=0, INITIAL_WINDOW_SIZE=4MB, MAX_FRAME_SIZE=64KB, ENABLE_CONNECT_PROTOCOL=1
             val settingsPayload = ByteArrayOutputStream(24).apply {
                 writeSetting(this, SETTING_ENABLE_PUSH, 0)
                 writeSetting(this, SETTING_INITIAL_WINDOW_SIZE, LOCAL_WINDOW_SIZE)
@@ -69,12 +62,10 @@ class Http2MasqueTransport(
                 writeSetting(this, SETTING_ENABLE_CONNECT_PROTOCOL, 1)
             }.toByteArray()
             writeFrameLocked(FRAME_SETTINGS, 0x00, 0, settingsPayload)
-            // Bump connection-level receive window to match LOCAL_WINDOW_SIZE
             writeWindowUpdateLocked(0, LOCAL_WINDOW_SIZE - INITIAL_FLOW_CONTROL_WINDOW)
             rawOutput.flush()
         }
 
-        // Wait for server's initial SETTINGS frame
         var gotServerSettings = false
         var safetyFrames = 0
         while (!gotServerSettings && safetyFrames < 16) {
@@ -96,16 +87,12 @@ class Http2MasqueTransport(
         }
     }
 
-    /**
-     * Sends RFC 8441 Extended CONNECT (:protocol = connect-ip) on Stream 1 and awaits the server's
-     * response HEADERS frame.
-     */
     fun openConnectIpStream(
         authority: String,
         path: String,
         proxyAuthorization: String? = null,
         authorization: String? = null,
-        userAgent: String = "MasqueVPN/1.0"
+        userAgent: String = "VbPN/1.0"
     ): ConnectIpResponse {
         val headerBlock = encodeExtendedConnectHeaders(
             authority = authority,
@@ -116,7 +103,6 @@ class Http2MasqueTransport(
         )
 
         writeLock.withLock {
-            // Stream 1 HEADERS with END_HEADERS (0x04), NOT END_STREAM (keeps bidirectional tunnel open)
             writeFrameLocked(FRAME_HEADERS, FLAG_END_HEADERS, TUNNEL_STREAM_ID, headerBlock)
             rawOutput.flush()
         }
@@ -166,14 +152,6 @@ class Http2MasqueTransport(
         }
     }
 
-    /**
-     * Reads the next DATA payload for Stream 1 while transparently handling HTTP/2 control frames
-     * (PING, SETTINGS, WINDOW_UPDATE, GOAWAY, RST_STREAM). Returns null on clean stream close.
-     *
-     * If [firstByteTimeoutMs] > 0 and [socketTimeoutController] is provided, the short timeout
-     * applies ONLY before the first byte of an incoming frame arrives, preventing mid-frame
-     * SocketTimeoutException stream desynchronization.
-     */
     fun readNextTunnelData(firstByteTimeoutMs: Int = 0): ByteArray? {
         while (true) {
             val frame = readFrame(firstByteTimeoutMs) ?: return null
@@ -199,7 +177,6 @@ class Http2MasqueTransport(
                 FRAME_PING -> handlePing(frame)
                 FRAME_WINDOW_UPDATE -> handleWindowUpdate(frame)
                 FRAME_HEADERS -> {
-                    // Trailers or informational headers on stream 1
                     val fullBlock = collectHeaderBlock(frame)
                     runCatching { hpackDecoder.decode(fullBlock) }
                     if (frame.streamId == TUNNEL_STREAM_ID && (frame.flags and FLAG_END_STREAM) != 0) {
@@ -218,10 +195,6 @@ class Http2MasqueTransport(
         }
     }
 
-    /**
-     * Sends raw capsule bytes as one or more HTTP/2 DATA frames on Stream 1,
-     * respecting both peer MAX_FRAME_SIZE and HTTP/2 flow-control windows.
-     */
     fun sendTunnelData(data: ByteArray, offset: Int = 0, length: Int = data.size) {
         var pos = offset
         val end = offset + length
@@ -229,7 +202,6 @@ class Http2MasqueTransport(
             val maxFrame = peerMaxFrameSize.coerceIn(DEFAULT_MAX_FRAME_SIZE, 65536)
             var chunkLen = minOf(end - pos, maxFrame)
 
-            // Respect HTTP/2 flow-control windows strictly to prevent FLOW_CONTROL_ERROR
             var canSend = true
             synchronized(windowLock) {
                 var waitedMs = 0
@@ -247,7 +219,6 @@ class Http2MasqueTransport(
                 }
             }
             if (!canSend) {
-                // Drop this single IP datagram cleanly rather than violating peer HTTP/2 flow control
                 return
             }
 
@@ -302,7 +273,6 @@ class Http2MasqueTransport(
             val firstByte = try {
                 rawInput.read()
             } finally {
-                // Always restore normal blocking timeout once the first byte returns or times out
                 runCatching { timeoutCtrl.invoke(15_000) }
             }
             if (firstByte == -1) return null
@@ -531,33 +501,21 @@ class Http2MasqueTransport(
         const val SETTING_MAX_FRAME_SIZE = 0x05
         const val SETTING_ENABLE_CONNECT_PROTOCOL = 0x08
 
-        /**
-         * Encodes RFC 8441 Extended CONNECT-IP headers using RFC 7541 HPACK literal/indexed forms.
-         * Sensitive auth headers use never-indexed (0x10) encoding per RFC 7541 Section 7.1.3.
-         */
         fun encodeExtendedConnectHeaders(
             authority: String,
             path: String,
             proxyAuthorization: String? = null,
             authorization: String? = null,
-            userAgent: String = "MasqueVPN/1.0"
+            userAgent: String = "VbPN/1.0"
         ): ByteArray {
             val out = ByteArrayOutputStream(256)
-            // :method = CONNECT (static index 2, literal without indexing)
             writeLiteralIndexedName(out, 2, "CONNECT", neverIndexed = false)
-            // :protocol = connect-ip (RFC 8441 pseudo-header)
             writeLiteralNewName(out, ":protocol", "connect-ip", neverIndexed = false)
-            // :scheme = https (static index 7 -> 0x87)
             out.write(0x87)
-            // :authority (static index 1)
             writeLiteralIndexedName(out, 1, authority, neverIndexed = false)
-            // :path (static index 4)
             writeLiteralIndexedName(out, 4, path, neverIndexed = false)
-            // capsule-protocol = ?1 (RFC 9297)
             writeLiteralNewName(out, "capsule-protocol", "?1", neverIndexed = false)
-            // user-agent (static index 58)
             writeLiteralIndexedName(out, 58, userAgent, neverIndexed = false)
-            // Credentials: never indexed (0x10 prefix)
             if (!proxyAuthorization.isNullOrBlank()) {
                 writeLiteralIndexedName(out, 49, proxyAuthorization, neverIndexed = true)
             }
@@ -612,11 +570,7 @@ class Http2MasqueTransport(
     }
 }
 
-/**
- * Minimal RFC 7541 HPACK decoder supporting static table, dynamic table, and RFC 7541 Appendix B
- * Huffman decoding so responses from Go/Xray/Nginx/Caddy HTTP/2 servers are decoded accurately.
- */
-internal class HpackDecoder(private var maxDynamicTableSize: Int = 4096) {
+class HpackDecoder(private var maxDynamicTableSize: Int = 4096) {
     private val dynamicTable = ArrayDeque<Pair<String, String>>()
     private var dynamicTableBytes = 0
 
@@ -626,14 +580,12 @@ internal class HpackDecoder(private var maxDynamicTableSize: Int = 4096) {
         while (pos < block.size) {
             val b = block[pos].toInt() and 0xFF
             when {
-                // Indexed Header Field (1xxxxxxx)
                 (b and 0x80) != 0 -> {
                     val (index, nextPos) = readInt(block, pos, 7)
                     pos = nextPos
                     val (name, value) = resolveEntry(index)
                     result[name] = value
                 }
-                // Literal Header Field with Incremental Indexing (01xxxxxx)
                 (b and 0xC0) == 0x40 -> {
                     val (nameIdx, afterIdx) = readInt(block, pos, 6)
                     val (name, afterName) = if (nameIdx == 0) {
@@ -646,14 +598,12 @@ internal class HpackDecoder(private var maxDynamicTableSize: Int = 4096) {
                     addDynamic(name, value)
                     result[name] = value
                 }
-                // Dynamic Table Size Update (001xxxxx)
                 (b and 0xE0) == 0x20 -> {
                     val (newMax, nextPos) = readInt(block, pos, 5)
                     pos = nextPos
                     maxDynamicTableSize = newMax
                     evictDynamic()
                 }
-                // Literal Header Field without Indexing (0000xxxx) or Never Indexed (0001xxxx)
                 else -> {
                     val (nameIdx, afterIdx) = readInt(block, pos, 4)
                     val (name, afterName) = if (nameIdx == 0) {
@@ -741,9 +691,6 @@ internal class HpackDecoder(private var maxDynamicTableSize: Int = 4096) {
     }
 }
 
-/**
- * RFC 7541 Appendix B Huffman decoder built as a compact binary trie.
- */
 internal object HpackHuffman {
     private class Node {
         var left: Node? = null

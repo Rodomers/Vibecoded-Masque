@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "MasqueVPN"
+rootProject.name = "VbPN"
 
-include(":app")
+include(":app", ":cores")

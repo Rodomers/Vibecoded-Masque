@@ -1,6 +1,6 @@
 {
-  "name": "MasqueVPN",
-  "description": "MASQUE (RFC 9484) VPN client with per-app split tunneling, subscription auto-updates, and modular updatable core architecture.",
+  "name": "VbPN",
+  "description": "Vibecoded Private Network — multi-protocol VPN client (MASQUE, AmneziaWG/WireGuard, VLESS/Reality, VMess, Trojan, Shadowsocks, Hysteria2, TUIC) with modular :cores engine, per-app split tunneling, and auto-recovery.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

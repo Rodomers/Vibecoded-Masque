@@ -312,7 +312,7 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
     fun probeProfileLatency(profile: MasqueProfileEntity) {
         viewModelScope.launch {
             pingingIds.value = pingingIds.value + profile.id
-            val latency = coreEngine.probeLatency(profile)
+            val latency = coreEngine.probeLatency(profile.toCoreProfile())
             repository.updateProfilePing(profile.id, latency)
             pingingIds.value = pingingIds.value - profile.id
             if (latency == null) {

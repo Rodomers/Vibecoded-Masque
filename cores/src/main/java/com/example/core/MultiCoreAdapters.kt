@@ -1,11 +1,10 @@
 package com.example.core
 
 import android.content.Context
-import com.example.data.local.MasqueProfileEntity
+import com.example.cores.BuildConfig
 import com.example.data.model.CoreEngineInfo
 import com.example.data.model.LogLevel
 import com.example.data.model.TunnelTrafficStats
-import com.example.data.model.VpnProtocol
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -19,8 +18,7 @@ import kotlin.coroutines.coroutineContext
 
 /**
  * Reflection-bridged adapter for official open-source Xray-core Android library:
- * `libv2ray.aar` (github.com/2dust/AndroidLibXrayLite).
- * Automatically activates when `app/libs/libv2ray.aar` is dropped into the project before building.
+ * `libv2ray.aar` (`2dust/AndroidLibXrayLite`, downloadable via `./gradlew :cores:downloadVpnCores`).
  */
 class XrayLibV2rayCoreEngine private constructor(
     private val appContext: Context,
@@ -33,7 +31,7 @@ class XrayLibV2rayCoreEngine private constructor(
 
     override val engineInfo: CoreEngineInfo = CoreEngineInfo(
         engineName = "Xray-core (libv2ray.aar)",
-        version = "AndroidLibXrayLite",
+        version = BuildConfig.XRAY_RELEASE_TAG.ifBlank { "AndroidLibXrayLite" },
         protocolSpec = "VLESS · Reality · VMess · Trojan · Shadowsocks · WireGuard · SOCKS5",
         isExternalGomobileAar = true,
         abi = "native",
@@ -144,7 +142,7 @@ class XrayLibV2rayCoreEngine private constructor(
         }
     }
 
-    override suspend fun probeLatency(profile: MasqueProfileEntity): Long? = tcpProbe(profile)
+    override suspend fun probeLatency(profile: VpnProfileSpec): Long? = tcpProbe(profile)
 
     companion object {
         const val AAR_FILE_NAME = "libv2ray.aar"
@@ -161,8 +159,7 @@ class XrayLibV2rayCoreEngine private constructor(
 
 /**
  * Reflection-bridged adapter for official open-source sing-box Android library:
- * `libbox.aar` (github.com/SagerNet/sing-box).
- * Powers Hysteria2, TUIC v5, VLESS/Reality, VMess, Trojan, Shadowsocks, WireGuard, SOCKS5, HTTP.
+ * `libbox.aar` (`SagerNet/sing-box`, placed in `cores/libs/libbox.aar` or configured via `vpn.core.singBoxAarUrl`).
  */
 class SingBoxLibboxCoreEngine private constructor(
     private val appContext: Context,
@@ -271,7 +268,7 @@ class SingBoxLibboxCoreEngine private constructor(
         }
     }
 
-    override suspend fun probeLatency(profile: MasqueProfileEntity): Long? = tcpProbe(profile)
+    override suspend fun probeLatency(profile: VpnProfileSpec): Long? = tcpProbe(profile)
 
     private fun defaultReturnValue(type: Class<*>): Any? = when (type) {
         Boolean::class.javaPrimitiveType -> false
@@ -294,8 +291,10 @@ class SingBoxLibboxCoreEngine private constructor(
 }
 
 /**
- * Reflection-bridged adapter for AmneziaWG / WireGuard Go userspace backend:
- * `amneziawg.aar` (github.com/amnezia-vpn/amneziawg-android) or `wireguard-android`.
+ * Lazy, reflection-safe adapter for AmneziaWG / WireGuard Go userspace backend:
+ * Pulled automatically from Maven Central (`com.zaneschepke:amneziawg-android:2.3.7`)
+ * or fallback `com.wireguard.android.backend.GoBackend`.
+ * Never initializes native JNI until `startTunnel()` is actually invoked.
  */
 class AmneziaWgCoreEngine private constructor(
     private val appContext: Context,
@@ -305,13 +304,11 @@ class AmneziaWgCoreEngine private constructor(
 
     private val running = AtomicBoolean(false)
     @Volatile
-    private var activeBackend: Any? = null
-    @Volatile
     private var activeTunnelHandle: Int = -1
 
     override val engineInfo: CoreEngineInfo = CoreEngineInfo(
-        engineName = if (isAmneziaFork) "AmneziaWG (amneziawg.aar)" else "WireGuard Go",
-        version = if (isAmneziaFork) "AmneziaWG-Go" else "wireguard-go",
+        engineName = if (isAmneziaFork) "AmneziaWG (Maven Central)" else "WireGuard Go",
+        version = if (isAmneziaFork) "amneziawg-android 2.3.7" else "wireguard-go",
         protocolSpec = if (isAmneziaFork) "AmneziaWG (Jc/Jmin/Jmax/S1/S2/H1-H4) · WireGuard" else "WireGuard",
         isExternalGomobileAar = true,
         abi = "native",
@@ -341,30 +338,77 @@ class AmneziaWgCoreEngine private constructor(
 
         running.set(true)
         try {
-            val turnOn = backendClass.declaredMethods.firstOrNull {
+            // Trigger class static init / JNI library load lazily right before dialing
+            val initializedClass = Class.forName(backendClass.name, true, appContext.classLoader)
+            val turnOn = initializedClass.declaredMethods.firstOrNull {
                 it.name == "wgTurnOn" && it.parameterTypes.size == 3
             }?.apply { isAccessible = true }
-                ?: throw IllegalStateException("Метод wgTurnOn не найден в ${backendClass.name}")
+                ?: throw IllegalStateException("Метод wgTurnOn не найден в ${initializedClass.name}")
+
+            // Convert INI to userspace UAPI format if the backend expects UAPI key=value lines
+            val wgSettings = runCatching { convertIniToUapiIfAvailable(initializedClass, iniConfig) }
+                .getOrDefault(iniConfig)
 
             callbacks.onLog(LogLevel.INFO, "Запуск ${engineInfo.engineName} (${profile.serverHost}:${profile.serverPort})…")
-            val handle = (turnOn.invoke(null, "awg0", tunPfd.fd, iniConfig) as? Number)?.toInt() ?: -1
+            val handle = (turnOn.invoke(null, "awg0", tunPfd.fd, wgSettings) as? Number)?.toInt() ?: -1
             if (handle < 0) {
                 throw IllegalStateException("wgTurnOn вернул код ошибки $handle")
             }
             activeTunnelHandle = handle
 
+            // Protect AmneziaWG/WireGuard outbound UDP sockets against VPN routing loops
+            runCatching {
+                val getSocketV4 = initializedClass.declaredMethods.firstOrNull { it.name == "wgGetSocketV4" }
+                    ?.apply { isAccessible = true }
+                val fd4 = (getSocketV4?.invoke(null, handle) as? Number)?.toInt() ?: -1
+                if (fd4 >= 0) protector.protectFd(fd4)
+
+                val getSocketV6 = initializedClass.declaredMethods.firstOrNull { it.name == "wgGetSocketV6" }
+                    ?.apply { isAccessible = true }
+                val fd6 = (getSocketV6?.invoke(null, handle) as? Number)?.toInt() ?: -1
+                if (fd6 >= 0) protector.protectFd(fd6)
+            }
+
             val connectedAt = System.currentTimeMillis()
             callbacks.onConnected(profile.vpnProtocol.shortBadge, profile.clientIpv4)
 
+            val getConfigMethod = initializedClass.declaredMethods.firstOrNull { it.name == "wgGetConfig" }
+                ?.apply { isAccessible = true }
+            var lastRx = 0L
+            var lastTx = 0L
+
             while (running.get() && coroutineContext.isActive) {
                 delay(1_000L)
+                var curRx = lastRx
+                var curTx = lastTx
+                runCatching {
+                    val uapiStatus = getConfigMethod?.invoke(null, handle) as? String
+                    if (!uapiStatus.isNullOrBlank()) {
+                        var sumRx = 0L
+                        var sumTx = 0L
+                        uapiStatus.lineSequence().forEach { line ->
+                            when {
+                                line.startsWith("rx_bytes=") -> sumRx += line.substringAfter("=").trim().toLongOrNull() ?: 0L
+                                line.startsWith("tx_bytes=") -> sumTx += line.substringAfter("=").trim().toLongOrNull() ?: 0L
+                            }
+                        }
+                        curRx = sumRx
+                        curTx = sumTx
+                    }
+                }
                 callbacks.onStatsUpdated(
                     TunnelTrafficStats(
+                        rxBytes = curRx,
+                        txBytes = curTx,
+                        rxBytesPerSec = (curRx - lastRx).coerceAtLeast(0L),
+                        txBytesPerSec = (curTx - lastTx).coerceAtLeast(0L),
                         connectedSinceMs = connectedAt,
                         activeTransport = profile.vpnProtocol.shortBadge,
                         assignedIp = profile.clientIpv4
                     )
                 )
+                lastRx = curRx
+                lastTx = curTx
             }
         } catch (t: Throwable) {
             callbacks.onError("Ошибка ядра ${engineInfo.engineName}: ${t.cause?.message ?: t.message ?: t.javaClass.simpleName}")
@@ -386,13 +430,26 @@ class AmneziaWgCoreEngine private constructor(
                 }
             }
         }
-        activeBackend = null
     }
 
-    override suspend fun probeLatency(profile: MasqueProfileEntity): Long? = tcpProbe(profile)
+    override suspend fun probeLatency(profile: VpnProfileSpec): Long? = tcpProbe(profile)
+
+    private fun convertIniToUapiIfAvailable(initializedClass: Class<*>, iniConfig: String): String {
+        val pkgPrefix = initializedClass.name.substringBefore(".backend.")
+        val configClass = Class.forName("$pkgPrefix.config.Config", true, appContext.classLoader)
+        val parseMethod = configClass.methods.firstOrNull {
+            it.name == "parse" && it.parameterTypes.size == 1 &&
+                it.parameterTypes[0].name == "java.io.BufferedReader"
+        } ?: return iniConfig
+        val parsedConfig = parseMethod.invoke(null, iniConfig.reader().buffered()) ?: return iniConfig
+        val toUapi = parsedConfig.javaClass.methods.firstOrNull {
+            it.name == "toWgUserspaceString" && it.parameterTypes.isEmpty()
+        } ?: return iniConfig
+        return (toUapi.invoke(parsedConfig) as? String)?.takeIf { it.isNotBlank() } ?: iniConfig
+    }
 
     companion object {
-        const val AAR_FILE_NAME = "amneziawg.aar"
+        const val MAVEN_ARTIFACT = "com.zaneschepke:amneziawg-android:2.3.7"
         const val REPO_URL = "https://github.com/amnezia-vpn/amneziawg-android"
 
         fun tryCreate(context: Context): AmneziaWgCoreEngine? {
@@ -411,7 +468,7 @@ class AmneziaWgCoreEngine private constructor(
     }
 }
 
-private suspend fun tcpProbe(profile: MasqueProfileEntity): Long? = withContext(Dispatchers.IO) {
+private suspend fun tcpProbe(profile: VpnProfileSpec): Long? = withContext(Dispatchers.IO) {
     runCatching {
         val start = System.nanoTime()
         Socket().use { socket ->

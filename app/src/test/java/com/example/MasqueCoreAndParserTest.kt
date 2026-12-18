@@ -435,7 +435,7 @@ class MasqueCoreAndParserTest {
         // Verify Xray JSON generation for VLESS Reality
         val settings = com.example.data.model.CoreSettings()
         val xrayJson = com.example.core.CoreConfigGenerators.buildXrayJson(
-            byProto.getValue(com.example.data.model.VpnProtocol.VLESS),
+            byProto.getValue(com.example.data.model.VpnProtocol.VLESS).toCoreProfile(),
             settings
         )
         assertTrue(xrayJson.contains("\"protocol\": \"vless\""))
@@ -444,14 +444,14 @@ class MasqueCoreAndParserTest {
 
         // Verify sing-box JSON generation for Hysteria2 and TUIC
         val hy2Json = com.example.core.CoreConfigGenerators.buildSingBoxJson(
-            byProto.getValue(com.example.data.model.VpnProtocol.HYSTERIA2),
+            byProto.getValue(com.example.data.model.VpnProtocol.HYSTERIA2).toCoreProfile(),
             settings
         )
         assertTrue(hy2Json.contains("\"type\": \"hysteria2\""))
         assertTrue(hy2Json.contains("\"salamander\""))
 
         val tuicJson = com.example.core.CoreConfigGenerators.buildSingBoxJson(
-            byProto.getValue(com.example.data.model.VpnProtocol.TUIC),
+            byProto.getValue(com.example.data.model.VpnProtocol.TUIC).toCoreProfile(),
             settings
         )
         assertTrue(tuicJson.contains("\"type\": \"tuic\""))
@@ -493,7 +493,7 @@ class MasqueCoreAndParserTest {
         assertEquals(51820, awg.serverPort)
 
         val generatedIni = com.example.core.CoreConfigGenerators.buildWireGuardIni(
-            awg,
+            awg.toCoreProfile(),
             com.example.data.model.CoreSettings()
         )
         assertTrue(generatedIni.contains("Jc = 4"))
@@ -516,6 +516,18 @@ class MasqueCoreAndParserTest {
             "https://panel.example.com:2096/json/token123",
             fetcher.buildSibling3xuiJsonUrl("https://panel.example.com:2096/sub/token123")
         )
+    }
+
+    @Test
+    fun `exposes all 5 modular cores with source metadata from isolated cores module`() {
+        val engine = com.example.core.HybridMasqueCoreEngine(gomobileEngine = null)
+        val byId = engine.supportedCores.associateBy { it.id }
+        assertEquals(5, byId.size)
+        assertEquals(com.example.data.model.CoreSourceType.BUILT_IN, byId.getValue("masque_builtin_h2").source)
+        assertEquals(com.example.data.model.CoreSourceType.MAVEN_CENTRAL, byId.getValue("amneziawg_go").source)
+        assertEquals(com.example.data.model.CoreSourceType.GITHUB_RELEASE, byId.getValue("xray_libv2ray").source)
+        assertEquals(com.example.data.model.CoreSourceType.LOCAL_AAR, byId.getValue("singbox_libbox").source)
+        assertTrue(byId.getValue("masque_builtin_h2").isBundled)
     }
 
     private data class RawH2Frame(val type: Int, val flags: Int, val streamId: Int, val payload: ByteArray)

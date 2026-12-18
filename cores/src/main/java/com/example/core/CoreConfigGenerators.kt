@@ -1,6 +1,5 @@
 package com.example.core
 
-import com.example.data.local.MasqueProfileEntity
 import com.example.data.model.CoreSettings
 import com.example.data.model.VpnProtocol
 import org.json.JSONArray
@@ -10,11 +9,11 @@ import org.json.JSONObject
  * Generates clean, specification-compliant runtime configs for open-source Android VPN cores:
  * - Xray-core (`libv2ray.aar` / 2dust/AndroidLibXrayLite)
  * - sing-box (`libbox.aar` / SagerNet/sing-box)
- * - AmneziaWG / WireGuard (`amneziawg.aar` / amnezia-vpn/amneziawg-android)
+ * - AmneziaWG / WireGuard (`com.zaneschepke:amneziawg-android` / Maven Central)
  */
 object CoreConfigGenerators {
 
-    fun buildXrayJson(profile: MasqueProfileEntity, settings: CoreSettings): String {
+    fun buildXrayJson(profile: VpnProfileSpec, settings: CoreSettings): String {
         val meta = runCatching {
             if (profile.protocolMetaJson.isNotBlank()) JSONObject(profile.protocolMetaJson) else JSONObject()
         }.getOrDefault(JSONObject())
@@ -50,7 +49,7 @@ object CoreConfigGenerators {
         return root.toString(2)
     }
 
-    fun buildSingBoxJson(profile: MasqueProfileEntity, settings: CoreSettings, tunFd: Int? = null): String {
+    fun buildSingBoxJson(profile: VpnProfileSpec, settings: CoreSettings, tunFd: Int? = null): String {
         val meta = runCatching {
             if (profile.protocolMetaJson.isNotBlank()) JSONObject(profile.protocolMetaJson) else JSONObject()
         }.getOrDefault(JSONObject())
@@ -102,7 +101,7 @@ object CoreConfigGenerators {
         return root.toString(2)
     }
 
-    fun buildWireGuardIni(profile: MasqueProfileEntity, settings: CoreSettings): String {
+    fun buildWireGuardIni(profile: VpnProfileSpec, settings: CoreSettings): String {
         val meta = runCatching {
             if (profile.protocolMetaJson.isNotBlank()) JSONObject(profile.protocolMetaJson) else JSONObject()
         }.getOrDefault(JSONObject())
@@ -131,7 +130,6 @@ object CoreConfigGenerators {
             appendLine("Address = $addresses")
             appendLine("DNS = $dns")
             appendLine("MTU = ${profile.mtu.coerceIn(1200, 1500)}")
-            // AmneziaWG obfuscation parameters (if present)
             listOf(
                 "jc" to "Jc",
                 "jmin" to "Jmin",
@@ -156,8 +154,7 @@ object CoreConfigGenerators {
         }.trim()
     }
 
-    private fun buildXrayOutbound(profile: MasqueProfileEntity, meta: JSONObject): JSONObject {
-        // Reuse original Xray outbound directly if it came from a 3x-ui / Xray JSON subscription
+    private fun buildXrayOutbound(profile: VpnProfileSpec, meta: JSONObject): JSONObject {
         if (meta.optString("sourceFormat") == "xray-outbound") {
             meta.optJSONObject("rawOutbound")?.let { raw ->
                 return JSONObject(raw.toString()).put("tag", "proxy")
@@ -261,7 +258,7 @@ object CoreConfigGenerators {
         }
     }
 
-    private fun buildXrayStreamSettings(profile: MasqueProfileEntity, meta: JSONObject): JSONObject {
+    private fun buildXrayStreamSettings(profile: VpnProfileSpec, meta: JSONObject): JSONObject {
         val network = meta.optString("network").ifBlank { "tcp" }.lowercase()
         val security = meta.optString("security").ifBlank {
             if (profile.vpnProtocol == VpnProtocol.TROJAN) "tls" else "none"
@@ -314,7 +311,7 @@ object CoreConfigGenerators {
         }
     }
 
-    private fun buildSingBoxOutbound(profile: MasqueProfileEntity, meta: JSONObject): JSONObject {
+    private fun buildSingBoxOutbound(profile: VpnProfileSpec, meta: JSONObject): JSONObject {
         if (meta.optString("sourceFormat") == "singbox-outbound") {
             meta.optJSONObject("rawOutbound")?.let { raw ->
                 return JSONObject(raw.toString()).put("tag", "proxy")

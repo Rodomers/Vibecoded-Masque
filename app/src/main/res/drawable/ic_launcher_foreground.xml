@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item
-        android:width="72dp"
-        android:height="72dp"
-        android:drawable="@drawable/masque_icon_fg"
+        android:width="66dp"
+        android:height="66dp"
+        android:drawable="@drawable/vbpn_ai_icon_1797621897949"
         android:gravity="center" />
 </layer-list>

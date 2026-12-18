@@ -25,6 +25,13 @@ android {
     // Версия ядра Next1971/masque-vpn, из которой собран app/libs/masque.aar (для предупреждения об устаревании).
     buildConfigField("String", "BUNDLED_CORE_VERSION", "\"v2.3.0\"")
 
+    val abiFilterProp = providers.gradleProperty("vpn.core.abiFilter").orElse("").get().trim()
+    if (abiFilterProp.isNotBlank()) {
+      ndk {
+        abiFilters += abiFilterProp.split(",").map { it.trim() }.filter { it.isNotBlank() }
+      }
+    }
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
@@ -62,8 +69,9 @@ android {
     }
   }
   compileOptions {
-    sourceCompatibility = JavaVersion.VERSION_11
-    targetCompatibility = JavaVersion.VERSION_11
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+    isCoreLibraryDesugaringEnabled = true
   }
   buildFeatures {
     compose = true
@@ -89,7 +97,10 @@ googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.W
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
 dependencies {
+  coreLibraryDesugaring(libs.desugar.jdk.libs)
+  implementation(project(":cores"))
   implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.jar", "*.aar"))))
+  implementation(fileTree(mapOf("dir" to "${rootDir}/cores/libs", "include" to listOf("*.jar", "*.aar"))))
   implementation(platform(libs.androidx.compose.bom))
   // implementation(platform(libs.firebase.bom))
   // implementation(libs.accompanist.permissions)

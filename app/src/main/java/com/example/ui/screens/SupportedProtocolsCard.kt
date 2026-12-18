@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -33,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.data.model.CoreSourceType
 import com.example.data.model.SupportedCoreEntry
 import com.example.data.model.VpnProtocol
 
@@ -69,7 +71,7 @@ internal fun SupportedProtocolsCard(
                     color = MaterialTheme.colorScheme.primaryContainer,
                     modifier = Modifier.size(40.dp)
                 ) {
-                    androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
+                    Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Filled.Hub,
                             contentDescription = null,
@@ -80,7 +82,7 @@ internal fun SupportedProtocolsCard(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Поддерживаемые протоколы и ядра",
+                        text = "Поддерживаемые протоколы и модуль :cores",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -92,7 +94,6 @@ internal fun SupportedProtocolsCard(
                 }
             }
 
-            // All 11 supported protocols overview chips
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -123,11 +124,18 @@ internal fun SupportedProtocolsCard(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-            Text(
-                text = "Open-source ядра (подключаются автоматически из app/libs/)",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Open-source ядра в модуле :cores",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "AmneziaWG/WG подтягивается из Maven Central автоматически; Xray-core скачивается командой `./gradlew :cores:downloadVpnCores`.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
             supportedCores.forEach { core ->
                 Surface(
@@ -154,17 +162,57 @@ internal fun SupportedProtocolsCard(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
                             Text(
                                 text = core.name,
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
-                            Text(
-                                text = core.protocols.joinToString(" · ") { it.shortBadge },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = when (core.source) {
+                                        CoreSourceType.BUILT_IN, CoreSourceType.MAVEN_CENTRAL ->
+                                            MaterialTheme.colorScheme.secondaryContainer
+                                        CoreSourceType.GITHUB_RELEASE ->
+                                            MaterialTheme.colorScheme.tertiaryContainer
+                                        CoreSourceType.LOCAL_AAR ->
+                                            MaterialTheme.colorScheme.surfaceVariant
+                                    }
+                                ) {
+                                    Text(
+                                        text = buildString {
+                                            append(core.source.badgeRu)
+                                            if (core.versionLabel.isNotBlank()) {
+                                                append(" · ")
+                                                append(core.versionLabel)
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = when (core.source) {
+                                            CoreSourceType.BUILT_IN, CoreSourceType.MAVEN_CENTRAL ->
+                                                MaterialTheme.colorScheme.onSecondaryContainer
+                                            CoreSourceType.GITHUB_RELEASE ->
+                                                MaterialTheme.colorScheme.onTertiaryContainer
+                                            CoreSourceType.LOCAL_AAR ->
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                                Text(
+                                    text = core.protocols.joinToString(" · ") { it.shortBadge },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(vertical = 2.dp)
+                                )
+                            }
                             Text(
                                 text = core.statusLabel,
                                 style = MaterialTheme.typography.bodySmall,

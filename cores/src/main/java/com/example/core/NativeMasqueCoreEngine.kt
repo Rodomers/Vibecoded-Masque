@@ -1,12 +1,9 @@
 package com.example.core
 
 import android.os.Build
-import android.os.ParcelFileDescriptor
 import android.util.Base64
-import com.example.data.local.MasqueProfileEntity
 import com.example.data.model.CoreEngineInfo
 import com.example.data.model.LogLevel
-import com.example.data.model.TransportMode
 import com.example.data.model.TunnelTrafficStats
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -43,11 +40,6 @@ import javax.net.ssl.X509TrustManager
 /**
  * RFC 9484 CONNECT-IP MASQUE engine over HTTP/2 Extended CONNECT (RFC 8441, ALPN "h2")
  * with HTTP/1.1 Upgrade fallback.
- *
- * Interoperates with Xray-core / 3x-ui MASQUE gateways using `user`/`pass` Basic Auth
- * or Bearer tokens, custom URI templates (`/.well-known/masque/ip/{target}/{ipproto}/`), SNI,
- * RFC 9484 ADDRESS_ASSIGN / ADDRESS_REQUEST / ROUTE_ADVERTISEMENT / DATAGRAM capsules,
- * and dynamic server-assigned TUN interface setup.
  */
 class NativeMasqueCoreEngine : MasqueCoreEngine {
 
@@ -116,7 +108,6 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
             return@withContext
         }
 
-        // Step 1: Protected TCP + TLS handshake negotiating ALPN "h2" (fallback "http/1.1")
         val sslSocket = try {
             connectTlsSocket(
                 candidates = resolvedCandidates,
@@ -186,7 +177,6 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
         )
         activeHttp2 = h2
 
-        // Step 2: HTTP/2 preface + SETTINGS + RFC 8441 Extended CONNECT (:protocol = connect-ip)
         val response = try {
             sslSocket.soTimeout = 15_000
             h2.performHandshake()
@@ -226,7 +216,6 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
             "HTTP/2 CONNECT-IP принят (HTTP ${response.statusCode} · capsule-protocol=${response.headers["capsule-protocol"] ?: "?1"})"
         )
 
-        // Step 3: Negotiate RFC 9484 ADDRESS_ASSIGN / ROUTE_ADVERTISEMENT before establishing TUN
         val capsuleDecoder = Rfc9484Codec.CapsuleStreamDecoder()
         var assignedIpv4: String? = null
         var assignedIpv6: String? = null
@@ -268,7 +257,6 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
             processNegotiationCapsules(capsuleDecoder.feed(chunk))
         }
 
-        // Wait briefly for server's proactive ADDRESS_ASSIGN (frame-safe first-byte timeout)
         if (assignedIpv4 == null) {
             try {
                 val chunk = h2.readNextTunnelData(firstByteTimeoutMs = 500)
@@ -276,9 +264,7 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
                     processNegotiationCapsules(capsuleDecoder.feed(chunk))
                 }
             } catch (_: SocketTimeoutException) {
-                // Server may wait for client ADDRESS_REQUEST
             } catch (_: IOException) {
-                // Will be caught below if connection actually closed
             }
         }
 
@@ -302,7 +288,6 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
         val finalIpv4 = assignedIpv4 ?: profile.clientIpv4.ifBlank { "10.8.0.2/24" }
         val finalIpv6 = assignedIpv6 ?: profile.clientIpv6.takeIf { it.isNotBlank() }
 
-        // Step 4: Create Android TUN with the actual negotiated IP address and blocking I/O
         val tunInterface = tunFactory.establishTun(
             TunParams(
                 ipv4Cidr = finalIpv4,
@@ -322,14 +307,12 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
         val transportLabel = "HTTP/2 · CONNECT-IP"
         callbacks.onConnected(transportLabel, finalIpv4)
 
-        // Step 5: Bidirectional TUN <-> HTTP/2 RFC 9484 Capsule data plane
         try {
             coroutineScope {
                 activeTunnelJob = launch {
                     val tunIn = FileInputStream(tunInterface.fileDescriptor)
                     val tunOut = FileOutputStream(tunInterface.fileDescriptor)
 
-                    // Flush any early IP packets received during negotiation
                     for (pkt in pendingDownlinkPackets) {
                         runCatching {
                             tunOut.write(pkt)
@@ -447,7 +430,6 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
                         }
                     }
 
-                    // Exit cleanly when either direction drops
                     downlinkJob.join()
                     uplinkJob.cancel()
                     keepaliveJob.cancel()
@@ -456,7 +438,6 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
                 activeTunnelJob?.join()
             }
         } catch (_: CancellationException) {
-            // Normal shutdown
         } finally {
             if (running.get()) {
                 h2.sendGoAway()
@@ -484,7 +465,7 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
                 .append("Upgrade: connect-ip\r\n")
                 .append("Connection: Upgrade\r\n")
                 .append("Capsule-Protocol: ?1\r\n")
-                .append("User-Agent: MasqueVPN/1.0\r\n")
+                .append("User-Agent: VbPN/1.0\r\n")
             if (!authHeaderValue.isNullOrBlank()) {
                 req.append("Proxy-Authorization: $authHeaderValue\r\n")
                 req.append("Authorization: $authHeaderValue\r\n")
@@ -616,7 +597,6 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
                 activeTunnelJob?.join()
             }
         } catch (_: CancellationException) {
-            // Normal shutdown
         } finally {
             closeActiveSocket()
             running.set(false)
@@ -626,13 +606,12 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
     override suspend fun stopTunnel() {
         running.set(false)
         activeHttp2 = null
-        // Close socket immediately without blocking on GOAWAY so disconnect is instant
         closeActiveSocket()
         activeTunnelJob?.cancel()
         activeTunnelJob = null
     }
 
-    override suspend fun probeLatency(profile: MasqueProfileEntity): Long? = withContext(Dispatchers.IO) {
+    override suspend fun probeLatency(profile: VpnProfileSpec): Long? = withContext(Dispatchers.IO) {
         runCatching {
             val start = System.nanoTime()
             Socket().use { socket ->
@@ -646,7 +625,7 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
         candidates: List<InetAddress>,
         port: Int,
         sniHost: String,
-        profile: MasqueProfileEntity,
+        profile: VpnProfileSpec,
         sslContext: SSLContext,
         protector: SocketProtector,
         callbacks: CoreEventCallbacks
@@ -684,7 +663,7 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
         throw lastError ?: IOException("Не удалось подключиться ни к одному IP-адресу")
     }
 
-    private fun buildAuthHeaderValue(profile: MasqueProfileEntity): String? = when {
+    private fun buildAuthHeaderValue(profile: VpnProfileSpec): String? = when {
         profile.hasBasicAuth -> {
             val creds = Base64.encodeToString(
                 "${profile.authUsername}:${profile.authToken}".toByteArray(Charsets.UTF_8),
@@ -715,7 +694,7 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
         return String(headerBytes, 0, count, Charsets.UTF_8).lineSequence().firstOrNull().orEmpty().trim()
     }
 
-    private fun buildSslContext(profile: MasqueProfileEntity): SSLContext {
+    private fun buildSslContext(profile: VpnProfileSpec): SSLContext {
         val sslContext = SSLContext.getInstance("TLS")
 
         val keyManagers = if (profile.hasMtlsCredentials) {
