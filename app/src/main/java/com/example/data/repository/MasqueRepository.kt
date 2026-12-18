@@ -190,11 +190,13 @@ class MasqueRepository(
         val parsed = MasqueConfigParser.parseProfiles(
             rawInput = rawConfig,
             subscriptionId = null,
-            fallbackNamePrefix = "MASQUE"
+            fallbackNamePrefix = "VPN"
         )
         if (parsed.isEmpty()) {
             return Result.failure(
-                IllegalArgumentException("Не удалось распознать профиль MASQUE. Проверьте формат masque://, JSON или YAML.")
+                IllegalArgumentException(
+                    "Не удалось распознать конфиг. Поддерживаются masque://, vless://, vmess://, trojan://, ss://, hy2://, tuic://, wireguard://, AmneziaWG INI, JSON и YAML."
+                )
             )
         }
         val ids = profileDao.insertAll(parsed)
@@ -258,6 +260,12 @@ class MasqueRepository(
     }
 
     suspend fun getCoreSettingsNow(): CoreSettings = preferences.getCoreSettingsNow()
+
+    suspend fun setShouldRestoreVpn(shouldRestore: Boolean) {
+        preferences.setShouldRestoreVpn(shouldRestore)
+    }
+
+    suspend fun getShouldRestoreVpnNow(): Boolean = preferences.getShouldRestoreVpnNow()
 
     suspend fun setThemeMode(mode: ThemeMode) {
         preferences.setThemeMode(mode)

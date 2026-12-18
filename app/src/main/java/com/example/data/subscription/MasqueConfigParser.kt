@@ -114,7 +114,14 @@ object MasqueConfigParser {
         val trimmed = tryDecodeBase64IfNeeded(rawInput.trim())
         if (trimmed.isBlank()) return emptyList()
 
-        // Try JSON object or array first
+        // Try WireGuard / AmneziaWG INI block
+        if (MultiProtocolConfigParser.isWireGuardIni(trimmed)) {
+            MultiProtocolConfigParser.parseWireGuardIni(trimmed, subscriptionId, fallbackNamePrefix)?.let {
+                return listOf(it)
+            }
+        }
+
+        // Try JSON object or array first (supports MASQUE + VLESS/VMess/Trojan/SS/Hy2/TUIC/WG/SOCKS)
         if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
             val jsonProfiles = parseJsonProfiles(trimmed, subscriptionId, fallbackNamePrefix)
             if (jsonProfiles.isNotEmpty()) return deduplicateProfiles(jsonProfiles)
@@ -126,7 +133,7 @@ object MasqueConfigParser {
             if (yamlProfiles.isNotEmpty()) return deduplicateProfiles(yamlProfiles)
         }
 
-        // Parse line-by-line URIs (masque://, connect-ip://, https:// with masque hints)
+        // Parse line-by-line URIs (MASQUE + VLESS, VMess, Trojan, SS, Hysteria2, TUIC, WireGuard, AmneziaWG, SOCKS)
         val uriProfiles = mutableListOf<MasqueProfileEntity>()
         val lines = trimmed.lineSequence()
             .map { it.trim() }
@@ -134,8 +141,10 @@ object MasqueConfigParser {
 
         var index = 1
         for (line in lines) {
-            parseSingleUri(line, subscriptionId, "$fallbackNamePrefix #$index")?.let {
-                uriProfiles.add(it)
+            val parsed = parseSingleUri(line, subscriptionId, "$fallbackNamePrefix #$index")
+                ?: MultiProtocolConfigParser.parseSingleUri(line, subscriptionId, "$fallbackNamePrefix #$index")
+            if (parsed != null) {
+                uriProfiles.add(parsed)
                 index++
             }
         }
@@ -221,10 +230,11 @@ object MasqueConfigParser {
     fun exportProfileToJson(profile: MasqueProfileEntity): String {
         val obj = JSONObject().apply {
             put("name", profile.name)
+            put("protocol", profile.protocol)
             put("server", profile.serverHost)
             put("port", profile.serverPort)
             put("sni", profile.sni.ifBlank { profile.serverHost })
-            put("connect_ip_path", profile.connectIpPath)
+            if (profile.connectIpPath.isNotBlank()) put("connect_ip_path", profile.connectIpPath)
             put("transport", profile.transport)
             if (profile.alpn.isNotBlank()) put("alpn", profile.alpn)
             put("client_ipv4", profile.clientIpv4)
@@ -241,6 +251,9 @@ object MasqueConfigParser {
             if (profile.caCertPem.isNotBlank()) put("ca_cert", profile.caCertPem)
             if (profile.serverPublicKey.isNotBlank()) put("public_key", profile.serverPublicKey)
             if (profile.echConfig.isNotBlank()) put("ech_config", profile.echConfig)
+            if (profile.protocolMetaJson.isNotBlank()) {
+                runCatching { put("protocol_meta", JSONObject(profile.protocolMetaJson)) }
+            }
             put("insecure", profile.insecureSkipVerify)
         }
         return obj.toString(2)
@@ -357,14 +370,18 @@ object MasqueConfigParser {
     }
 
     private fun decodeBase64Strict(input: String): String? {
-        return runCatching {
-            val normalized = input.replace('-', '+').replace('_', '/')
-            val padded = when (normalized.length % 4) {
-                2 -> "$normalized=="
-                3 -> "$normalized="
-                else -> normalized
-            }
+        val normalized = input.replace('-', '+').replace('_', '/')
+        val padded = when (normalized.length % 4) {
+            2 -> "$normalized=="
+            3 -> "$normalized="
+            else -> normalized
+        }
+        val androidDecoded = runCatching {
             String(Base64.decode(padded, Base64.DEFAULT), StandardCharsets.UTF_8)
+        }.getOrNull()
+        if (androidDecoded != null) return androidDecoded
+        return runCatching {
+            String(java.util.Base64.getDecoder().decode(padded), StandardCharsets.UTF_8)
         }.getOrNull()
     }
 
@@ -440,25 +457,46 @@ object MasqueConfigParser {
             }
             root.has("outbounds") && root.optJSONArray("outbounds") != null -> {
                 val arr = root.getJSONArray("outbounds")
-                var masqueIndex = 0
+                var nodeIndex = 0
                 for (i in 0 until arr.length()) {
                     val outbound = arr.optJSONObject(i) ?: continue
-                    if (!isMasqueOutbound(outbound)) continue
-                    masqueIndex++
-                    val nodeFallback = if (masqueIndex == 1) rootRemark else "$rootRemark #$masqueIndex"
-                    jsonObjectToProfile(
-                        obj = outbound,
-                        subscriptionId = subscriptionId,
-                        fallbackName = nodeFallback,
-                        inheritedRemarks = rootRemark,
-                        inheritedDns = rootDns
-                    )?.let(out::add)
+                    if (isMasqueOutbound(outbound)) {
+                        nodeIndex++
+                        val nodeFallback = if (nodeIndex == 1) rootRemark else "$rootRemark #$nodeIndex"
+                        jsonObjectToProfile(
+                            obj = outbound,
+                            subscriptionId = subscriptionId,
+                            fallbackName = nodeFallback,
+                            inheritedRemarks = rootRemark,
+                            inheritedDns = rootDns
+                        )?.let(out::add)
+                    } else {
+                        val candidateFallback = if (nodeIndex == 0) rootRemark else "$rootRemark #${nodeIndex + 1}"
+                        MultiProtocolConfigParser.parseJsonOutbound(
+                            outbound = outbound,
+                            subscriptionId = subscriptionId,
+                            fallbackName = candidateFallback,
+                            inheritedRemarks = rootRemark,
+                            inheritedDns = rootDns
+                        )?.let {
+                            nodeIndex++
+                            out.add(it)
+                        }
+                    }
                 }
             }
             else -> {
                 if (isFlatOrMasqueProfile(root)) {
                     jsonObjectToProfile(
                         obj = root,
+                        subscriptionId = subscriptionId,
+                        fallbackName = rootRemark,
+                        inheritedRemarks = null,
+                        inheritedDns = rootDns
+                    )?.let(out::add)
+                } else {
+                    MultiProtocolConfigParser.parseJsonOutbound(
+                        outbound = root,
                         subscriptionId = subscriptionId,
                         fallbackName = rootRemark,
                         inheritedRemarks = null,
@@ -740,7 +778,14 @@ object MasqueConfigParser {
 
         blocks.forEachIndexed { idx, map ->
             val type = map["type"]?.lowercase()
-            if (type != null && type != "masque" && type != "connect-ip") return@forEachIndexed
+            if (type != null && type != "masque" && type != "connect-ip") {
+                MultiProtocolConfigParser.parseYamlProxyBlock(
+                    map = map,
+                    subscriptionId = subscriptionId,
+                    fallbackName = "$fallbackPrefix #${idx + 1}"
+                )?.let(profiles::add)
+                return@forEachIndexed
+            }
             val server = map["server"] ?: map["host"] ?: return@forEachIndexed
             if (!isValidHost(server)) return@forEachIndexed
             val port = map["port"]?.toIntOrNull()?.takeIf { it in 1..65535 } ?: 443

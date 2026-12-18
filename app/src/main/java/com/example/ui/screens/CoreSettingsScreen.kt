@@ -102,6 +102,7 @@ fun CoreSettingsScreen(
     onEchChanged: (Boolean) -> Unit,
     onIpv6Changed: (Boolean) -> Unit,
     onAutoReconnectChanged: (Boolean) -> Unit,
+    onAutoStartOnBootChanged: (Boolean) -> Unit,
     onExportJsonConfig: () -> Unit,
     onImportJsonConfig: () -> Unit,
     modifier: Modifier = Modifier
@@ -498,9 +499,18 @@ fun CoreSettingsScreen(
                 }
             }
 
-            // Transport & Protocol Settings Card
+            // Supported Protocols & Open-Source VPN Cores Card
             item {
                 StaggeredReveal(index = 4) {
+                    SupportedProtocolsCard(
+                        supportedCores = uiState.supportedCores
+                    )
+                }
+            }
+
+            // Transport & Protocol Settings Card
+            item {
+                StaggeredReveal(index = 5) {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -618,10 +628,16 @@ fun CoreSettingsScreen(
                             onCheckedChange = onIpv6Changed
                         )
                         SettingToggleRow(
-                            title = stringResource(R.string.settings_reconnect_title),
-                            description = stringResource(R.string.settings_reconnect_desc),
+                            title = "Автовосстановление при обрыве и смене сети",
+                            description = "Переподключает VPN после пропажи интернета, переключения Wi-Fi ↔ LTE или перезапуска сервиса системой",
                             checked = uiState.coreSettings.autoReconnect,
                             onCheckedChange = onAutoReconnectChanged
+                        )
+                        SettingToggleRow(
+                            title = "Автозапуск после перезагрузки устройства",
+                            description = "Поднимает последний активный VPN-туннель сразу после загрузки Android (если системное разрешение VPN уже выдано)",
+                            checked = uiState.coreSettings.autoStartOnBoot,
+                            onCheckedChange = onAutoStartOnBootChanged
                         )
                     }
                 }

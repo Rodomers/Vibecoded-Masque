@@ -19,6 +19,7 @@ import com.example.data.model.CoreSettings
 import com.example.data.model.InstalledAppInfo
 import com.example.data.model.LogLevel
 import com.example.data.model.SplitTunnelMode
+import com.example.data.model.SupportedCoreEntry
 import com.example.data.model.ThemeMode
 import com.example.data.model.TransportMode
 import com.example.data.model.TunnelLogEntry
@@ -69,6 +70,7 @@ data class MasqueUiState(
         abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a",
         capabilities = emptyList()
     ),
+    val supportedCores: List<SupportedCoreEntry> = emptyList(),
     val isSyncingSubscriptionIds: Set<Long> = emptySet(),
     val isAddingSubscription: Boolean = false,
     val pingingProfileIds: Set<Long> = emptySet(),
@@ -154,6 +156,7 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
             selectedSplitApps = data.splitApps,
             coreSettings = flags.settings,
             coreEngineInfo = coreEngine.engineInfo,
+            supportedCores = coreEngine.supportedCores,
             isSyncingSubscriptionIds = flags.syncingIds,
             isAddingSubscription = flags.adding,
             pingingProfileIds = flags.pingingIds,
@@ -163,7 +166,10 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
-        initialValue = MasqueUiState(coreEngineInfo = coreEngine.engineInfo)
+        initialValue = MasqueUiState(
+            coreEngineInfo = coreEngine.engineInfo,
+            supportedCores = coreEngine.supportedCores
+        )
     )
 
     init {
@@ -286,7 +292,8 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
             val result = repository.importManualConfig(rawConfig)
             result.fold(
                 onSuccess = { imported ->
-                    emitMessage("Импортировано профилей MASQUE: ${imported.size}")
+                    val protos = imported.map { it.vpnProtocol.shortBadge }.distinct().joinToString(", ")
+                    emitMessage("Импортировано профилей: ${imported.size} ($protos)")
                 },
                 onFailure = { err ->
                     emitMessage(err.message ?: "Ошибка импорта профиля")
@@ -477,6 +484,16 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
     fun updateAutoReconnect(enabled: Boolean) {
         viewModelScope.launch {
             repository.updateCoreSettings { it.copy(autoReconnect = enabled) }
+        }
+    }
+
+    fun updateAutoStartOnBoot(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateCoreSettings { it.copy(autoStartOnBoot = enabled) }
+            emitMessage(
+                if (enabled) "Автозапуск VPN после перезагрузки включён"
+                else "Автозапуск после перезагрузки отключён"
+            )
         }
     }
 

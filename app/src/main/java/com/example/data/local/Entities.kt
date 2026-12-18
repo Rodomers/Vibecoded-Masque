@@ -76,9 +76,14 @@ data class MasqueProfileEntity(
     val echConfig: String = "",
     val insecureSkipVerify: Boolean = false,
     val rawConfigSource: String = "",
+    val protocol: String = "masque",
+    val protocolMetaJson: String = "",
     val lastPingMs: Long? = null,
     val updatedAtMs: Long = System.currentTimeMillis()
 ) {
+    val vpnProtocol: com.example.data.model.VpnProtocol
+        get() = com.example.data.model.VpnProtocol.fromCode(protocol)
+
     val hasMtlsCredentials: Boolean
         get() = clientCertPem.isNotBlank() && clientKeyPem.isNotBlank()
 

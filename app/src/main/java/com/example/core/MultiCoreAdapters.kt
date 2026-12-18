@@ -1,0 +1,422 @@
+package com.example.core
+
+import android.content.Context
+import com.example.data.local.MasqueProfileEntity
+import com.example.data.model.CoreEngineInfo
+import com.example.data.model.LogLevel
+import com.example.data.model.TunnelTrafficStats
+import com.example.data.model.VpnProtocol
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.lang.reflect.Proxy
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.coroutineContext
+
+/**
+ * Reflection-bridged adapter for official open-source Xray-core Android library:
+ * `libv2ray.aar` (github.com/2dust/AndroidLibXrayLite).
+ * Automatically activates when `app/libs/libv2ray.aar` is dropped into the project before building.
+ */
+class XrayLibV2rayCoreEngine private constructor(
+    private val appContext: Context,
+    private val libClass: Class<*>
+) : MasqueCoreEngine {
+
+    private val running = AtomicBoolean(false)
+    @Volatile
+    private var activeController: Any? = null
+
+    override val engineInfo: CoreEngineInfo = CoreEngineInfo(
+        engineName = "Xray-core (libv2ray.aar)",
+        version = "AndroidLibXrayLite",
+        protocolSpec = "VLESS · Reality · VMess · Trojan · Shadowsocks · WireGuard · SOCKS5",
+        isExternalGomobileAar = true,
+        abi = "native",
+        capabilities = listOf("VLESS/Reality", "XHTTP/gRPC/WS", "VMess", "Trojan", "Shadowsocks", "WireGuard")
+    )
+
+    override suspend fun startTunnel(
+        tunFactory: TunFactory,
+        config: MasqueTunnelConfig,
+        protector: SocketProtector,
+        callbacks: CoreEventCallbacks
+    ) = withContext(Dispatchers.IO) {
+        val profile = config.profile
+        val xrayJson = CoreConfigGenerators.buildXrayJson(profile, config.settings)
+        val tunPfd = tunFactory.establishTun(
+            TunParams(
+                ipv4Cidr = profile.clientIpv4.ifBlank { "10.10.0.2/24" },
+                ipv6Cidr = profile.clientIpv6.takeIf { it.isNotBlank() },
+                mtu = profile.mtu.coerceIn(1200, 1500),
+                blocking = false
+            )
+        )
+        if (tunPfd == null) {
+            callbacks.onError("Не удалось создать TUN-интерфейс для Xray-core")
+            return@withContext
+        }
+
+        running.set(true)
+        try {
+            val assetsDir = File(appContext.filesDir, "xray_assets").apply { mkdirs() }.absolutePath
+            runCatching {
+                libClass.methods.firstOrNull { it.name == "initCoreEnv" && it.parameterTypes.size == 2 }
+                    ?.invoke(null, assetsDir, "")
+            }
+
+            val callbackIface = Class.forName("libv2ray.CoreCallbackHandler")
+            val handlerProxy = Proxy.newProxyInstance(
+                callbackIface.classLoader,
+                arrayOf(callbackIface)
+            ) { _, method, args ->
+                when (method.name) {
+                    "startup" -> 0L
+                    "shutdown" -> 0L
+                    "onEmitStatus" -> {
+                        val msg = args?.getOrNull(1)?.toString().orEmpty()
+                        if (msg.isNotBlank()) callbacks.onLog(LogLevel.INFO, "[Xray] $msg")
+                        0L
+                    }
+                    else -> 0L
+                }
+            }
+
+            val newController = libClass.methods.firstOrNull { it.name == "newCoreController" }
+                ?: throw IllegalStateException("Метод newCoreController не найден в libv2ray.aar")
+            val controller = newController.invoke(null, handlerProxy)
+                ?: throw IllegalStateException("newCoreController вернул null")
+            activeController = controller
+
+            callbacks.onLog(LogLevel.INFO, "Запуск Xray-core (${profile.vpnProtocol.displayName} → ${profile.serverHost}:${profile.serverPort})…")
+            val startLoop = controller.javaClass.methods.firstOrNull { it.name == "startLoop" && it.parameterTypes.size == 2 }
+                ?: controller.javaClass.methods.firstOrNull { it.name == "startLoop" && it.parameterTypes.size == 1 }
+                ?: throw IllegalStateException("Метод startLoop не найден в CoreController")
+
+            if (startLoop.parameterTypes.size == 2) {
+                startLoop.invoke(controller, xrayJson, tunPfd.fd)
+            } else {
+                startLoop.invoke(controller, xrayJson)
+            }
+
+            val connectedAt = System.currentTimeMillis()
+            callbacks.onConnected("Xray · ${profile.vpnProtocol.shortBadge}", profile.clientIpv4)
+
+            val queryStatsMethod = controller.javaClass.methods.firstOrNull { it.name == "queryStats" }
+            var totalRx = 0L
+            var totalTx = 0L
+            while (running.get() && coroutineContext.isActive) {
+                delay(1_000L)
+                val rxDelta = runCatching { (queryStatsMethod?.invoke(controller, "proxy", "downlink") as? Number)?.toLong() ?: 0L }.getOrDefault(0L)
+                val txDelta = runCatching { (queryStatsMethod?.invoke(controller, "proxy", "uplink") as? Number)?.toLong() ?: 0L }.getOrDefault(0L)
+                totalRx += rxDelta.coerceAtLeast(0L)
+                totalTx += txDelta.coerceAtLeast(0L)
+                callbacks.onStatsUpdated(
+                    TunnelTrafficStats(
+                        rxBytes = totalRx,
+                        txBytes = totalTx,
+                        rxBytesPerSec = rxDelta.coerceAtLeast(0L),
+                        txBytesPerSec = txDelta.coerceAtLeast(0L),
+                        connectedSinceMs = connectedAt,
+                        activeTransport = "Xray · ${profile.vpnProtocol.shortBadge}",
+                        assignedIp = profile.clientIpv4
+                    )
+                )
+            }
+        } catch (t: Throwable) {
+            callbacks.onError("Ошибка ядра Xray-core: ${t.cause?.message ?: t.message ?: t.javaClass.simpleName}")
+        } finally {
+            stopTunnel()
+            runCatching { tunPfd.close() }
+        }
+    }
+
+    override suspend fun stopTunnel() {
+        running.set(false)
+        val controller = activeController
+        activeController = null
+        runCatching {
+            controller?.javaClass?.methods?.firstOrNull { it.name == "stopLoop" }?.invoke(controller)
+        }
+    }
+
+    override suspend fun probeLatency(profile: MasqueProfileEntity): Long? = tcpProbe(profile)
+
+    companion object {
+        const val AAR_FILE_NAME = "libv2ray.aar"
+        const val REPO_URL = "https://github.com/2dust/AndroidLibXrayLite"
+
+        fun tryCreate(context: Context): XrayLibV2rayCoreEngine? {
+            return runCatching {
+                val cls = Class.forName("libv2ray.Libv2ray", false, context.classLoader)
+                XrayLibV2rayCoreEngine(context.applicationContext, cls)
+            }.getOrNull()
+        }
+    }
+}
+
+/**
+ * Reflection-bridged adapter for official open-source sing-box Android library:
+ * `libbox.aar` (github.com/SagerNet/sing-box).
+ * Powers Hysteria2, TUIC v5, VLESS/Reality, VMess, Trojan, Shadowsocks, WireGuard, SOCKS5, HTTP.
+ */
+class SingBoxLibboxCoreEngine private constructor(
+    private val appContext: Context,
+    private val libboxClass: Class<*>
+) : MasqueCoreEngine {
+
+    private val running = AtomicBoolean(false)
+    @Volatile
+    private var activeService: Any? = null
+
+    override val engineInfo: CoreEngineInfo = CoreEngineInfo(
+        engineName = "sing-box (libbox.aar)",
+        version = "SagerNet/sing-box",
+        protocolSpec = "Hysteria2 · TUIC v5 · VLESS · VMess · Trojan · SS · WireGuard",
+        isExternalGomobileAar = true,
+        abi = "native",
+        capabilities = listOf("Hysteria2", "TUIC v5", "VLESS/Reality", "VMess", "Trojan", "Shadowsocks", "WireGuard")
+    )
+
+    override suspend fun startTunnel(
+        tunFactory: TunFactory,
+        config: MasqueTunnelConfig,
+        protector: SocketProtector,
+        callbacks: CoreEventCallbacks
+    ) = withContext(Dispatchers.IO) {
+        val profile = config.profile
+        val tunPfd = tunFactory.establishTun(
+            TunParams(
+                ipv4Cidr = profile.clientIpv4.ifBlank { "172.19.0.1/30" },
+                ipv6Cidr = profile.clientIpv6.takeIf { it.isNotBlank() },
+                mtu = profile.mtu.coerceIn(1200, 1500),
+                blocking = false
+            )
+        )
+        if (tunPfd == null) {
+            callbacks.onError("Не удалось создать TUN-интерфейс для sing-box")
+            return@withContext
+        }
+
+        running.set(true)
+        try {
+            val singBoxJson = CoreConfigGenerators.buildSingBoxJson(profile, config.settings, tunPfd.fd)
+            val platformIface = Class.forName("io.nekohasekai.libbox.PlatformInterface")
+            val platformProxy = Proxy.newProxyInstance(
+                platformIface.classLoader,
+                arrayOf(platformIface)
+            ) { _, method, args ->
+                when (method.name) {
+                    "openTun" -> tunPfd.fd
+                    "autoDetectInterfaceControl" -> {
+                        val fd = (args?.getOrNull(0) as? Number)?.toInt()
+                        if (fd != null) protector.protectFd(fd)
+                        null
+                    }
+                    "usePlatformAutoDetectInterfaceControl" -> true
+                    "useProcFS" -> false
+                    "writeLog" -> {
+                        val msg = args?.getOrNull(0)?.toString().orEmpty()
+                        if (msg.isNotBlank()) callbacks.onLog(LogLevel.INFO, "[sing-box] $msg")
+                        null
+                    }
+                    "underNetworkExtension" -> false
+                    "includeAllNetworks" -> false
+                    else -> defaultReturnValue(method.returnType)
+                }
+            }
+
+            val newService = libboxClass.methods.firstOrNull {
+                it.name == "newService" && it.parameterTypes.size == 2
+            } ?: throw IllegalStateException("Метод Libbox.newService не найден в libbox.aar")
+
+            val service = newService.invoke(null, singBoxJson, platformProxy)
+                ?: throw IllegalStateException("Libbox.newService вернул null")
+            activeService = service
+
+            callbacks.onLog(LogLevel.INFO, "Запуск sing-box (${profile.vpnProtocol.displayName} → ${profile.serverHost}:${profile.serverPort})…")
+            service.javaClass.methods.firstOrNull { it.name == "start" && it.parameterTypes.isEmpty() }?.invoke(service)
+
+            val connectedAt = System.currentTimeMillis()
+            callbacks.onConnected("sing-box · ${profile.vpnProtocol.shortBadge}", profile.clientIpv4)
+
+            while (running.get() && coroutineContext.isActive) {
+                delay(1_000L)
+                callbacks.onStatsUpdated(
+                    TunnelTrafficStats(
+                        connectedSinceMs = connectedAt,
+                        activeTransport = "sing-box · ${profile.vpnProtocol.shortBadge}",
+                        assignedIp = profile.clientIpv4
+                    )
+                )
+            }
+        } catch (t: Throwable) {
+            callbacks.onError("Ошибка ядра sing-box: ${t.cause?.message ?: t.message ?: t.javaClass.simpleName}")
+        } finally {
+            stopTunnel()
+            runCatching { tunPfd.close() }
+        }
+    }
+
+    override suspend fun stopTunnel() {
+        running.set(false)
+        val svc = activeService
+        activeService = null
+        runCatching {
+            svc?.javaClass?.methods?.firstOrNull { it.name == "close" && it.parameterTypes.isEmpty() }?.invoke(svc)
+        }
+    }
+
+    override suspend fun probeLatency(profile: MasqueProfileEntity): Long? = tcpProbe(profile)
+
+    private fun defaultReturnValue(type: Class<*>): Any? = when (type) {
+        Boolean::class.javaPrimitiveType -> false
+        Int::class.javaPrimitiveType -> 0
+        Long::class.javaPrimitiveType -> 0L
+        else -> null
+    }
+
+    companion object {
+        const val AAR_FILE_NAME = "libbox.aar"
+        const val REPO_URL = "https://github.com/SagerNet/sing-box"
+
+        fun tryCreate(context: Context): SingBoxLibboxCoreEngine? {
+            return runCatching {
+                val cls = Class.forName("io.nekohasekai.libbox.Libbox", false, context.classLoader)
+                SingBoxLibboxCoreEngine(context.applicationContext, cls)
+            }.getOrNull()
+        }
+    }
+}
+
+/**
+ * Reflection-bridged adapter for AmneziaWG / WireGuard Go userspace backend:
+ * `amneziawg.aar` (github.com/amnezia-vpn/amneziawg-android) or `wireguard-android`.
+ */
+class AmneziaWgCoreEngine private constructor(
+    private val appContext: Context,
+    private val backendClass: Class<*>,
+    private val isAmneziaFork: Boolean
+) : MasqueCoreEngine {
+
+    private val running = AtomicBoolean(false)
+    @Volatile
+    private var activeBackend: Any? = null
+    @Volatile
+    private var activeTunnelHandle: Int = -1
+
+    override val engineInfo: CoreEngineInfo = CoreEngineInfo(
+        engineName = if (isAmneziaFork) "AmneziaWG (amneziawg.aar)" else "WireGuard Go",
+        version = if (isAmneziaFork) "AmneziaWG-Go" else "wireguard-go",
+        protocolSpec = if (isAmneziaFork) "AmneziaWG (Jc/Jmin/Jmax/S1/S2/H1-H4) · WireGuard" else "WireGuard",
+        isExternalGomobileAar = true,
+        abi = "native",
+        capabilities = if (isAmneziaFork) listOf("AmneziaWG", "WireGuard") else listOf("WireGuard")
+    )
+
+    override suspend fun startTunnel(
+        tunFactory: TunFactory,
+        config: MasqueTunnelConfig,
+        protector: SocketProtector,
+        callbacks: CoreEventCallbacks
+    ) = withContext(Dispatchers.IO) {
+        val profile = config.profile
+        val iniConfig = CoreConfigGenerators.buildWireGuardIni(profile, config.settings)
+        val tunPfd = tunFactory.establishTun(
+            TunParams(
+                ipv4Cidr = profile.clientIpv4.ifBlank { "10.66.66.2/32" },
+                ipv6Cidr = profile.clientIpv6.takeIf { it.isNotBlank() },
+                mtu = profile.mtu.coerceIn(1200, 1500),
+                blocking = false
+            )
+        )
+        if (tunPfd == null) {
+            callbacks.onError("Не удалось создать TUN-интерфейс для ${profile.vpnProtocol.displayName}")
+            return@withContext
+        }
+
+        running.set(true)
+        try {
+            val turnOn = backendClass.declaredMethods.firstOrNull {
+                it.name == "wgTurnOn" && it.parameterTypes.size == 3
+            }?.apply { isAccessible = true }
+                ?: throw IllegalStateException("Метод wgTurnOn не найден в ${backendClass.name}")
+
+            callbacks.onLog(LogLevel.INFO, "Запуск ${engineInfo.engineName} (${profile.serverHost}:${profile.serverPort})…")
+            val handle = (turnOn.invoke(null, "awg0", tunPfd.fd, iniConfig) as? Number)?.toInt() ?: -1
+            if (handle < 0) {
+                throw IllegalStateException("wgTurnOn вернул код ошибки $handle")
+            }
+            activeTunnelHandle = handle
+
+            val connectedAt = System.currentTimeMillis()
+            callbacks.onConnected(profile.vpnProtocol.shortBadge, profile.clientIpv4)
+
+            while (running.get() && coroutineContext.isActive) {
+                delay(1_000L)
+                callbacks.onStatsUpdated(
+                    TunnelTrafficStats(
+                        connectedSinceMs = connectedAt,
+                        activeTransport = profile.vpnProtocol.shortBadge,
+                        assignedIp = profile.clientIpv4
+                    )
+                )
+            }
+        } catch (t: Throwable) {
+            callbacks.onError("Ошибка ядра ${engineInfo.engineName}: ${t.cause?.message ?: t.message ?: t.javaClass.simpleName}")
+        } finally {
+            stopTunnel()
+            runCatching { tunPfd.close() }
+        }
+    }
+
+    override suspend fun stopTunnel() {
+        running.set(false)
+        val handle = activeTunnelHandle
+        activeTunnelHandle = -1
+        if (handle >= 0) {
+            runCatching {
+                backendClass.declaredMethods.firstOrNull { it.name == "wgTurnOff" }?.apply {
+                    isAccessible = true
+                    invoke(null, handle)
+                }
+            }
+        }
+        activeBackend = null
+    }
+
+    override suspend fun probeLatency(profile: MasqueProfileEntity): Long? = tcpProbe(profile)
+
+    companion object {
+        const val AAR_FILE_NAME = "amneziawg.aar"
+        const val REPO_URL = "https://github.com/amnezia-vpn/amneziawg-android"
+
+        fun tryCreate(context: Context): AmneziaWgCoreEngine? {
+            val awg = runCatching {
+                Class.forName("org.amnezia.awg.backend.GoBackend", false, context.classLoader)
+            }.getOrNull()
+            if (awg != null) return AmneziaWgCoreEngine(context.applicationContext, awg, isAmneziaFork = true)
+
+            val wg = runCatching {
+                Class.forName("com.wireguard.android.backend.GoBackend", false, context.classLoader)
+            }.getOrNull()
+            if (wg != null) return AmneziaWgCoreEngine(context.applicationContext, wg, isAmneziaFork = false)
+
+            return null
+        }
+    }
+}
+
+private suspend fun tcpProbe(profile: MasqueProfileEntity): Long? = withContext(Dispatchers.IO) {
+    runCatching {
+        val start = System.nanoTime()
+        Socket().use { socket ->
+            socket.connect(InetSocketAddress(profile.serverHost, profile.serverPort), 2_500)
+        }
+        ((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(1L)
+    }.getOrNull()
+}

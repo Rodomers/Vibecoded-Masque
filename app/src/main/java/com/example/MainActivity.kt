@@ -442,6 +442,7 @@ private fun MasqueVpnRoot(
                                 onEchChanged = viewModel::updateEnableEch,
                                 onIpv6Changed = viewModel::updateEnableIpv6,
                                 onAutoReconnectChanged = viewModel::updateAutoReconnect,
+                                onAutoStartOnBootChanged = viewModel::updateAutoStartOnBoot,
                                 onExportJsonConfig = {
                                     val fileName = "masque_${uiState.activeProfile?.name?.replace(Regex("[^a-zA-Z0-9_-]"), "_") ?: "profile"}.json"
                                     exportConfigLauncher.launch(fileName)

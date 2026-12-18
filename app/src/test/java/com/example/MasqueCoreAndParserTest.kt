@@ -185,9 +185,14 @@ class MasqueCoreAndParserTest {
 
         assertEquals(720, parsed.intervalMinutes)
         assertEquals(IntervalSource.HTTP_HEADER, parsed.intervalSource)
-        assertEquals(1, parsed.profiles.size)
+        assertEquals(2, parsed.profiles.size)
 
-        val node = parsed.profiles.first()
+        val vlessNode = parsed.profiles.first { it.vpnProtocol == com.example.data.model.VpnProtocol.VLESS }
+        assertEquals("websocket-test", vlessNode.name)
+        assertEquals("vpn.example.com", vlessNode.serverHost)
+        assertEquals(8443, vlessNode.serverPort)
+
+        val node = parsed.profiles.first { it.vpnProtocol == com.example.data.model.VpnProtocol.MASQUE }
         assertEquals("masque", node.name)
         assertEquals("vpn.example.com", node.serverHost)
         assertEquals(25538, node.serverPort)
@@ -387,6 +392,130 @@ class MasqueCoreAndParserTest {
         val updater = com.example.updater.GitHubAppUpdater()
         assertEquals("Next1971/masque-vpn", updater.normalizeRepo("https://github.com/Next1971/masque-vpn/"))
         assertEquals("owner/my-app", updater.normalizeRepo("owner/my-app.git"))
+    }
+
+    @Test
+    fun `parses base64 3x-ui sub bundle with all open-source protocols and builds runtime configs`() {
+        val vmessJson = """
+            {"v":"2","ps":"NL VMess","add":"vmess.example.com","port":"443","id":"11111111-2222-3333-4444-555555555555","aid":"0","scy":"auto","net":"ws","type":"none","host":"cdn.example.com","path":"/ws","tls":"tls","sni":"cdn.example.com"}
+        """.trimIndent()
+        val vmessUri = "vmess://" + Base64.getEncoder().encodeToString(vmessJson.toByteArray(Charsets.UTF_8))
+        val ssCreds = Base64.getEncoder().encodeToString("chacha20-ietf-poly1305:secretpass".toByteArray(Charsets.UTF_8))
+
+        val subText = listOf(
+            "vless://aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee@vless.example.com:443?type=tcp&security=reality&pbk=PUBKEY123&fp=chrome&sni=www.microsoft.com&sid=abcd12&flow=xtls-rprx-vision#DE%20Reality",
+            vmessUri,
+            "trojan://trojanPass99@tr.example.com:443?security=tls&sni=tr.example.com&type=grpc&serviceName=trsvc#FI%20Trojan",
+            "ss://$ssCreds@ss.example.com:8388#SG%20Shadowsocks",
+            "hy2://hy2pass@hy2.example.com:8443?sni=hy2.example.com&obfs=salamander&obfs-password=obfspw#US%20Hysteria2",
+            "tuic://12345678-1234-1234-1234-1234567890ab:tuicpass@tuic.example.com:443?sni=tuic.example.com&alpn=h3&congestion_control=bbr#JP%20TUIC",
+            "wireguard://privKeyBase64@wg.example.com:51820?publickey=pubKeyBase64&address=10.66.0.2/32&mtu=1280#SE%20WireGuard",
+            "masque://u1:p1@mq.example.com:443?sni=mq.example.com#NL%20MASQUE"
+        ).joinToString("\n")
+
+        val b64Payload = Base64.getEncoder().encodeToString(subText.toByteArray(Charsets.UTF_8))
+        val parsed = MasqueConfigParser.parseSubscriptionResponse(
+            sourceUrl = "https://panel.example.com:2096/sub/demoToken",
+            headers = mapOf("profile-update-interval" to "6"),
+            rawBody = b64Payload,
+            subscriptionId = 10L
+        )
+
+        assertEquals(8, parsed.profiles.size)
+        val byProto = parsed.profiles.associateBy { it.vpnProtocol }
+        assertTrue(byProto.containsKey(com.example.data.model.VpnProtocol.VLESS))
+        assertTrue(byProto.containsKey(com.example.data.model.VpnProtocol.VMESS))
+        assertTrue(byProto.containsKey(com.example.data.model.VpnProtocol.TROJAN))
+        assertTrue(byProto.containsKey(com.example.data.model.VpnProtocol.SHADOWSOCKS))
+        assertTrue(byProto.containsKey(com.example.data.model.VpnProtocol.HYSTERIA2))
+        assertTrue(byProto.containsKey(com.example.data.model.VpnProtocol.TUIC))
+        assertTrue(byProto.containsKey(com.example.data.model.VpnProtocol.WIREGUARD))
+        assertTrue(byProto.containsKey(com.example.data.model.VpnProtocol.MASQUE))
+
+        // Verify Xray JSON generation for VLESS Reality
+        val settings = com.example.data.model.CoreSettings()
+        val xrayJson = com.example.core.CoreConfigGenerators.buildXrayJson(
+            byProto.getValue(com.example.data.model.VpnProtocol.VLESS),
+            settings
+        )
+        assertTrue(xrayJson.contains("\"protocol\": \"vless\""))
+        assertTrue(xrayJson.contains("\"publicKey\": \"PUBKEY123\""))
+        assertTrue(xrayJson.contains("\"flow\": \"xtls-rprx-vision\""))
+
+        // Verify sing-box JSON generation for Hysteria2 and TUIC
+        val hy2Json = com.example.core.CoreConfigGenerators.buildSingBoxJson(
+            byProto.getValue(com.example.data.model.VpnProtocol.HYSTERIA2),
+            settings
+        )
+        assertTrue(hy2Json.contains("\"type\": \"hysteria2\""))
+        assertTrue(hy2Json.contains("\"salamander\""))
+
+        val tuicJson = com.example.core.CoreConfigGenerators.buildSingBoxJson(
+            byProto.getValue(com.example.data.model.VpnProtocol.TUIC),
+            settings
+        )
+        assertTrue(tuicJson.contains("\"type\": \"tuic\""))
+        assertTrue(tuicJson.contains("\"congestion_control\": \"bbr\""))
+    }
+
+    @Test
+    fun `parses AmneziaWG INI config and detects unified subscription vs config inputs`() {
+        val awgIni = """
+            # Home AmneziaWG
+            [Interface]
+            PrivateKey = cHJpdmF0ZWtleQ==
+            Address = 10.8.1.2/32
+            DNS = 1.1.1.1
+            MTU = 1280
+            Jc = 4
+            Jmin = 40
+            Jmax = 70
+            S1 = 15
+            S2 = 25
+            H1 = 111111
+            H2 = 222222
+            H3 = 333333
+            H4 = 444444
+
+            [Peer]
+            PublicKey = cHVibGlja2V5
+            Endpoint = awg.example.com:51820
+            AllowedIPs = 0.0.0.0/0, ::/0
+            PersistentKeepalive = 25
+        """.trimIndent()
+
+        val profiles = MasqueConfigParser.parseProfiles(awgIni, subscriptionId = null)
+        assertEquals(1, profiles.size)
+        val awg = profiles.first()
+        assertEquals(com.example.data.model.VpnProtocol.AMNEZIA_WG, awg.vpnProtocol)
+        assertEquals("Home AmneziaWG", awg.name)
+        assertEquals("awg.example.com", awg.serverHost)
+        assertEquals(51820, awg.serverPort)
+
+        val generatedIni = com.example.core.CoreConfigGenerators.buildWireGuardIni(
+            awg,
+            com.example.data.model.CoreSettings()
+        )
+        assertTrue(generatedIni.contains("Jc = 4"))
+        assertTrue(generatedIni.contains("H4 = 444444"))
+
+        // UnifiedImportDetector: /sub/ URL vs direct config
+        val subDetected = com.example.data.subscription.UnifiedImportDetector.detect(
+            "https://panel.example.com:2096/sub/token123"
+        )
+        assertTrue(subDetected is com.example.data.subscription.DetectedInput.SubscriptionUrl)
+        assertTrue((subDetected as com.example.data.subscription.DetectedInput.SubscriptionUrl).is3xuiSubEndpoint)
+
+        val cfgDetected = com.example.data.subscription.UnifiedImportDetector.detect(awgIni)
+        assertTrue(cfgDetected is com.example.data.subscription.DetectedInput.DirectConfig)
+        assertEquals(1, (cfgDetected as com.example.data.subscription.DetectedInput.DirectConfig).nodeCount)
+
+        // 3x-ui sibling /sub/ -> /json/ URL derivation
+        val fetcher = com.example.data.subscription.SubscriptionFetcher()
+        assertEquals(
+            "https://panel.example.com:2096/json/token123",
+            fetcher.buildSibling3xuiJsonUrl("https://panel.example.com:2096/sub/token123")
+        )
     }
 
     private data class RawH2Frame(val type: Int, val flags: Int, val streamId: Int, val payload: ByteArray)

@@ -1,7 +1,5 @@
 package com.example.ui.screens
 
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
@@ -14,6 +12,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,33 +31,23 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudSync
-import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -66,7 +56,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,6 +65,7 @@ import com.example.data.local.MasqueProfileEntity
 import com.example.data.local.SubscriptionEntity
 import com.example.data.model.IntervalSource
 import com.example.data.model.TransportMode
+import com.example.data.model.VpnProtocol
 import com.example.ui.MasqueUiState
 import com.example.ui.components.AnimatedIconSwap
 import com.example.ui.components.StaggeredReveal
@@ -100,8 +90,7 @@ fun SubscriptionsScreen(
     onDeleteProfile: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var showAddSubDialog by remember { mutableStateOf(false) }
-    var showManualImportDialog by remember { mutableStateOf(false) }
+    var showUnifiedAddDialog by remember { mutableStateOf(false) }
     var editingSubscription by remember { mutableStateOf<SubscriptionEntity?>(null) }
     var inspectingProfile by remember { mutableStateOf<MasqueProfileEntity?>(null) }
 
@@ -145,46 +134,24 @@ fun SubscriptionsScreen(
                 }
             }
 
-            // Action Buttons Row
+            // Unified Smart Add Button (Subscription URL or Direct Config/Key)
             item {
                 StaggeredReveal(index = 1) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    Button(
+                        onClick = { showUnifiedAddDialog = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("add_unified_button"),
+                        shape = MaterialTheme.shapes.medium
                     ) {
-                        Button(
-                            onClick = { showAddSubDialog = true },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(50.dp)
-                                .testTag("add_subscription_button"),
-                            shape = MaterialTheme.shapes.medium
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Link,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.action_add_subscription))
-                        }
-
-                        FilledTonalButton(
-                            onClick = { showManualImportDialog = true },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(50.dp)
-                                .testTag("add_manual_profile_button"),
-                            shape = MaterialTheme.shapes.medium
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Add,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.action_add_manual_profile))
-                        }
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Добавить подписку или конфиг")
                     }
                 }
             }
@@ -229,7 +196,7 @@ fun SubscriptionsScreen(
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    text = stringResource(R.string.empty_subscriptions_body),
+                                    text = "Вставьте ссылку подписки (/sub/ или /json/) либо отдельный ключ MASQUE, VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC, WireGuard или AmneziaWG — приложение само распознает формат.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -253,7 +220,7 @@ fun SubscriptionsScreen(
                 }
             }
 
-            // MASQUE Server Nodes Section
+            // Server Nodes Section
             if (uiState.profiles.isNotEmpty()) {
                 item {
                     StaggeredReveal(index = 2) {
@@ -286,23 +253,17 @@ fun SubscriptionsScreen(
         }
     }
 
-    if (showAddSubDialog) {
-        AddSubscriptionDialog(
+    if (showUnifiedAddDialog) {
+        UnifiedAddDialog(
             isLoading = uiState.isAddingSubscription,
-            onDismiss = { showAddSubDialog = false },
-            onConfirm = { url, name, fallbackMin ->
+            onDismiss = { showUnifiedAddDialog = false },
+            onAddSubscription = { url, name, fallbackMin ->
                 onAddSubscription(url, name, fallbackMin)
-                showAddSubDialog = false
-            }
-        )
-    }
-
-    if (showManualImportDialog) {
-        ManualProfileImportDialog(
-            onDismiss = { showManualImportDialog = false },
-            onImport = { raw ->
+                showUnifiedAddDialog = false
+            },
+            onImportConfig = { raw ->
                 onImportManualConfig(raw)
-                showManualImportDialog = false
+                showUnifiedAddDialog = false
             }
         )
     }
@@ -321,6 +282,7 @@ fun SubscriptionsScreen(
     inspectingProfile?.let { profile ->
         ProfileDetailsDialog(
             profile = profile,
+            supportedCores = uiState.supportedCores,
             onDismiss = { inspectingProfile = null }
         )
     }
@@ -414,7 +376,6 @@ private fun SubscriptionCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Interval metadata chip row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -472,7 +433,6 @@ private fun SubscriptionCard(
                 }
             }
 
-            // Traffic quota progress bar from subscription-userinfo header if provided
             val total = subscription.totalBytes
             if (total != null && total > 0L) {
                 val used = (subscription.uploadBytes ?: 0L) + (subscription.downloadBytes ?: 0L)
@@ -538,6 +498,7 @@ private fun SubscriptionCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProfileNodeCard(
     profile: MasqueProfileEntity,
@@ -591,7 +552,7 @@ private fun ProfileNodeCard(
             AnimatedIconSwap(targetState = isSelected, label = "node_select_icon") { selected ->
                 Icon(
                     imageVector = if (selected) Icons.Filled.CheckCircle else Icons.Filled.Key,
-                    contentDescription = if (selected) "Выбранный узел" else "Узел MASQUE",
+                    contentDescription = if (selected) "Выбранный узел" else "VPN-узел",
                     tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(22.dp)
                 )
@@ -605,21 +566,28 @@ private fun ProfileNodeCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val subtitleTransport = if (profile.vpnProtocol == VpnProtocol.MASQUE) {
+                    TransportMode.fromCode(profile.transport).shortLabel
+                } else {
+                    profile.transport.ifBlank { profile.vpnProtocol.shortBadge }
+                }
                 Text(
-                    text = "${profile.serverHost}:${profile.serverPort} · ${TransportMode.fromCode(profile.transport).shortLabel}",
+                    text = "${profile.serverHost}:${profile.serverPort} · $subtitleTransport",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Row(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.padding(top = 4.dp)
                 ) {
+                    ProtocolBadge(profile.vpnProtocol.shortBadge)
                     if (profile.alpn.isNotBlank()) {
                         MiniBadge("ALPN ${profile.alpn}")
                     }
-                    if (profile.hasBasicAuth) {
+                    if (profile.hasBasicAuth && profile.vpnProtocol == VpnProtocol.MASQUE) {
                         MiniBadge("Auth")
                     }
                     if (profile.hasMtlsCredentials) {
@@ -676,6 +644,21 @@ private fun ProfileNodeCard(
 }
 
 @Composable
+private fun ProtocolBadge(label: String) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = MaterialTheme.colorScheme.primaryContainer
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+        )
+    }
+}
+
+@Composable
 private fun MiniBadge(label: String) {
     Surface(
         shape = RoundedCornerShape(6.dp),
@@ -686,271 +669,6 @@ private fun MiniBadge(label: String) {
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-        )
-    }
-}
-
-@Composable
-private fun AddSubscriptionDialog(
-    isLoading: Boolean,
-    onDismiss: () -> Unit,
-    onConfirm: (url: String, name: String, fallbackMinutes: Int) -> Unit
-) {
-    val context = LocalContext.current
-    var url by remember { mutableStateOf("") }
-    var name by remember { mutableStateOf("") }
-    var fallbackMinutesText by remember { mutableStateOf("360") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.subscription_dialog_title)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = stringResource(R.string.subscription_interval_info),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    label = { Text(stringResource(R.string.subscription_url_label)) },
-                    singleLine = true,
-                    trailingIcon = {
-                        IconButton(
-                            onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                val clip = cm?.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
-                                if (clip.isNotBlank()) url = clip.trim()
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.ContentPaste,
-                                contentDescription = stringResource(R.string.action_paste_clipboard)
-                            )
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("subscription_url_input")
-                )
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text(stringResource(R.string.subscription_name_label)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = fallbackMinutesText,
-                    onValueChange = { fallbackMinutesText = it.filter(Char::isDigit) },
-                    label = { Text(stringResource(R.string.subscription_fallback_interval_label)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val fallbackMin = (fallbackMinutesText.toIntOrNull() ?: 360).coerceIn(15, 10080)
-                    onConfirm(url.trim(), name.trim(), fallbackMin)
-                },
-                enabled = url.isNotBlank() && !isLoading,
-                modifier = Modifier.testTag("confirm_add_subscription_button")
-            ) {
-                Text(stringResource(R.string.action_save))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel))
-            }
-        }
-    )
-}
-
-@Composable
-private fun ManualProfileImportDialog(
-    onDismiss: () -> Unit,
-    onImport: (String) -> Unit
-) {
-    val context = LocalContext.current
-    var rawText by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.manual_profile_dialog_title)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = rawText,
-                    onValueChange = { rawText = it },
-                    label = { Text(stringResource(R.string.manual_profile_input_label)) },
-                    minLines = 4,
-                    maxLines = 8,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("manual_profile_input")
-                )
-                OutlinedButton(
-                    onClick = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        val clip = cm?.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
-                        if (clip.isNotBlank()) rawText = clip.trim()
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(R.string.action_paste_clipboard))
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onImport(rawText) },
-                enabled = rawText.isNotBlank(),
-                modifier = Modifier.testTag("confirm_manual_import_button")
-            ) {
-                Text(stringResource(R.string.action_save))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel))
-            }
-        }
-    )
-}
-
-@Composable
-private fun SubscriptionScheduleDialog(
-    subscription: SubscriptionEntity,
-    onDismiss: () -> Unit,
-    onSave: (autoEnabled: Boolean, overrideServer: Boolean, fallbackMinutes: Int) -> Unit
-) {
-    var autoEnabled by remember { mutableStateOf(subscription.autoUpdateEnabled) }
-    var overrideServer by remember { mutableStateOf(subscription.overrideServerInterval) }
-    var minutesText by remember { mutableStateOf(subscription.fallbackIntervalMinutes.toString()) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Расписание подписки") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                val serverInt = subscription.serverIntervalMinutes
-                Text(
-                    text = if (serverInt != null) {
-                        "Интервал из самой подписки: ${formatInterval(serverInt)}"
-                    } else {
-                        "Сервер подписки не передал заголовок интервала — используется запасной интервал."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Автообновление в фоне", style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = autoEnabled, onCheckedChange = { autoEnabled = it })
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Переопределить интервал сервера", style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = overrideServer, onCheckedChange = { overrideServer = it })
-                }
-
-                OutlinedTextField(
-                    value = minutesText,
-                    onValueChange = { minutesText = it.filter(Char::isDigit) },
-                    label = { Text("Интервал (мин, от 15)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val mins = (minutesText.toIntOrNull() ?: 360).coerceIn(15, 10080)
-                    onSave(autoEnabled, overrideServer, mins)
-                }
-            ) {
-                Text(stringResource(R.string.action_save))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel))
-            }
-        }
-    )
-}
-
-@Composable
-private fun ProfileDetailsDialog(
-    profile: MasqueProfileEntity,
-    onDismiss: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Filled.Lock, contentDescription = null) },
-        title = { Text(profile.name) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                DetailRow("Сервер", "${profile.serverHost}:${profile.serverPort}")
-                DetailRow("SNI", profile.sni.ifBlank { profile.serverHost })
-                DetailRow("CONNECT-IP путь", profile.connectIpPath)
-                DetailRow("Транспорт", TransportMode.fromCode(profile.transport).labelRu)
-                if (profile.alpn.isNotBlank()) DetailRow("ALPN", profile.alpn)
-                DetailRow("IPv4 туннеля", profile.clientIpv4)
-                if (profile.clientIpv6.isNotBlank()) DetailRow("IPv6", profile.clientIpv6)
-                DetailRow("MTU", profile.mtu.toString())
-                DetailRow("DNS", profile.dnsServers)
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                if (profile.hasBasicAuth) {
-                    DetailRow("Авторизация", "${profile.authUsername} · пароль скрыт")
-                } else {
-                    DetailRow("Токен / ключ", if (profile.hasKeyMaterial) "Задан (защищён)" else "Нет")
-                }
-                DetailRow("mTLS сертификат", if (profile.hasMtlsCredentials) "Загружен (скрыт)" else "Нет")
-                DetailRow("ECH", if (profile.hasEchConfig) "Настроен" else "Нет")
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Закрыть")
-            }
-        }
-    )
-}
-
-@Composable
-private fun DetailRow(label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.width(12.dp))
-        Text(
-            text = value,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
         )
     }
 }

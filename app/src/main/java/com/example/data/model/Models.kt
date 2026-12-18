@@ -93,6 +93,53 @@ enum class CoreBackendMode(val code: String, val labelRu: String, val descriptio
     }
 }
 
+enum class VpnProtocol(
+    val code: String,
+    val label: String,
+    val shortBadge: String,
+    val coreHint: String
+) {
+    MASQUE("masque", "MASQUE (RFC 9484)", "MASQUE", "Встроенное HTTP/2 + masque.aar"),
+    VLESS("vless", "VLESS (XTLS / Reality)", "VLESS", "libv2ray.aar (Xray) / libbox.aar"),
+    VMESS("vmess", "VMess", "VMess", "libv2ray.aar (Xray) / libbox.aar"),
+    TROJAN("trojan", "Trojan", "Trojan", "libv2ray.aar (Xray) / libbox.aar"),
+    SHADOWSOCKS("shadowsocks", "Shadowsocks (SS)", "SS", "libv2ray.aar (Xray) / libbox.aar"),
+    HYSTERIA2("hysteria2", "Hysteria2", "Hy2", "libbox.aar (sing-box)"),
+    TUIC("tuic", "TUIC v5", "TUIC", "libbox.aar (sing-box)"),
+    WIREGUARD("wireguard", "WireGuard", "WG", "amneziawg.aar / libbox.aar / libv2ray.aar"),
+    AMNEZIA_WG("amneziawg", "AmneziaWG (AWG)", "AWG", "amneziawg.aar"),
+    SOCKS("socks", "SOCKS5", "SOCKS5", "libv2ray.aar (Xray) / libbox.aar"),
+    HTTP("http", "HTTP / HTTPS Proxy", "HTTP", "libv2ray.aar (Xray) / libbox.aar");
+
+    val displayName: String
+        get() = label
+
+    companion object {
+        fun fromCode(code: String?): VpnProtocol =
+            entries.firstOrNull { it.code.equals(code?.trim(), ignoreCase = true) }
+                ?: when (code?.trim()?.lowercase()) {
+                    "ss" -> SHADOWSOCKS
+                    "hy2", "hysteria" -> HYSTERIA2
+                    "wg" -> WIREGUARD
+                    "awg" -> AMNEZIA_WG
+                    "socks5" -> SOCKS
+                    "https" -> HTTP
+                    "connect-ip" -> MASQUE
+                    else -> MASQUE
+                }
+    }
+}
+
+data class SupportedCoreEntry(
+    val id: String,
+    val name: String,
+    val repoUrl: String,
+    val aarFileName: String?,
+    val isBundled: Boolean,
+    val protocols: List<VpnProtocol>,
+    val statusLabel: String = ""
+)
+
 data class CoreSettings(
     val coreBackendMode: CoreBackendMode = CoreBackendMode.AUTO,
     val transportMode: TransportMode = TransportMode.AUTO,
@@ -102,6 +149,7 @@ data class CoreSettings(
     val enableEch: Boolean = true,
     val enableIpv6: Boolean = false,
     val autoReconnect: Boolean = true,
+    val autoStartOnBoot: Boolean = false,
     val upstreamCoreRepo: String = "Next1971/masque-vpn"
 )
 
