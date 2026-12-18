@@ -1,18 +1,22 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,8 +38,10 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -43,7 +49,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -54,6 +59,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,6 +70,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -84,6 +91,11 @@ import com.example.data.model.SplitTunnelMode
 import com.example.data.model.TransportMode
 import com.example.data.model.VpnConnectionState
 import com.example.ui.MasqueUiState
+import com.example.ui.components.AnimatedIconSwap
+import com.example.ui.components.AnimatedStatusText
+import com.example.ui.components.SmoothExpandVisibility
+import com.example.ui.components.StaggeredReveal
+import com.example.ui.components.pressScale
 import com.example.ui.formatInterval
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -93,6 +105,8 @@ import java.util.Locale
 @Composable
 fun TunnelScreen(
     uiState: MasqueUiState,
+    isDarkTheme: Boolean,
+    onToggleTheme: () -> Unit,
     onToggleConnection: () -> Unit,
     onOpenSubscriptions: () -> Unit,
     onOpenSplitTunnel: () -> Unit,
@@ -119,6 +133,7 @@ fun TunnelScreen(
             VpnConnectionState.ERROR -> MaterialTheme.colorScheme.error
             VpnConnectionState.DISCONNECTED -> MaterialTheme.colorScheme.outline
         },
+        animationSpec = tween(320),
         label = "tunnel_accent"
     )
 
@@ -130,13 +145,19 @@ fun TunnelScreen(
         VpnConnectionState.ERROR -> stringResource(R.string.status_error)
     }
 
+    val haloStrength by animateFloatAsState(
+        targetValue = if (isDarkTheme) 0.14f else 0.10f,
+        animationSpec = tween(300),
+        label = "bg_halo"
+    )
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(
                 Brush.radialGradient(
                     colors = listOf(
-                        accentColor.copy(alpha = 0.14f),
+                        accentColor.copy(alpha = haloStrength),
                         MaterialTheme.colorScheme.background
                     ),
                     center = Offset(500f, 360f),
@@ -152,53 +173,73 @@ fun TunnelScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Top Brand & Engine Pill
+            // Top Brand, Theme Toggle & Engine Pill
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            text = stringResource(R.string.app_name),
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        Text(
-                            text = "RFC 9484 · CONNECT-IP",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-
-                    Surface(
-                        onClick = onOpenCoreSettings,
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.testTag("core_status_pill")
+                StaggeredReveal(index = 0) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Column {
+                            Text(
+                                text = stringResource(R.string.app_name),
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Text(
+                                text = "RFC 9484 · CONNECT-IP",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Memory,
-                                contentDescription = "Ядро MASQUE",
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = if (uiState.coreEngineInfo.isExternalGomobileAar) {
-                                    "masque.aar"
-                                } else {
-                                    uiState.coreEngineInfo.version
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
+                            IconButton(
+                                onClick = onToggleTheme,
+                                modifier = Modifier.testTag("quick_theme_toggle_button")
+                            ) {
+                                AnimatedIconSwap(targetState = isDarkTheme, label = "theme_toggle_icon") { dark ->
+                                    Icon(
+                                        imageVector = if (dark) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                                        contentDescription = stringResource(R.string.action_toggle_theme),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                onClick = onOpenCoreSettings,
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.testTag("core_status_pill")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Memory,
+                                        contentDescription = "Ядро MASQUE",
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = if (uiState.coreEngineInfo.isExternalGomobileAar) {
+                                            "masque.aar"
+                                        } else {
+                                            uiState.coreEngineInfo.version
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -206,209 +247,231 @@ fun TunnelScreen(
 
             // Central Optic Power Orb
             item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    OpticPowerOrb(
-                        state = uiState.connectionState,
-                        accentColor = accentColor,
-                        onClick = onToggleConnection
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = if (uiState.connectionState == VpnConnectionState.DISCONNECTED) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            accentColor
+                StaggeredReveal(index = 1) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        OpticPowerOrb(
+                            state = uiState.connectionState,
+                            accentColor = accentColor,
+                            onClick = onToggleConnection
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        AnimatedStatusText(targetState = statusText, label = "vpn_status_label") { label ->
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.titleLarge,
+                                color = if (uiState.connectionState == VpnConnectionState.DISCONNECTED) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    accentColor
+                                }
+                            )
                         }
-                    )
-                    if (uiState.connectionState == VpnConnectionState.CONNECTED) {
-                        Text(
-                            text = "${uiState.trafficStats.activeTransport} · ${uiState.trafficStats.assignedIp}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
-                    } else if (!uiState.lastError.isNullOrBlank()) {
-                        Text(
-                            text = uiState.lastError,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(top = 6.dp, start = 16.dp, end = 16.dp)
-                        )
+                        SmoothExpandVisibility(
+                            visible = uiState.connectionState == VpnConnectionState.CONNECTED ||
+                                !uiState.lastError.isNullOrBlank()
+                        ) {
+                            if (uiState.connectionState == VpnConnectionState.CONNECTED) {
+                                Text(
+                                    text = "${uiState.trafficStats.activeTransport} · ${uiState.trafficStats.assignedIp}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                            } else if (!uiState.lastError.isNullOrBlank()) {
+                                Text(
+                                    text = uiState.lastError,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.padding(top = 6.dp, start = 16.dp, end = 16.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
 
             // Active MASQUE Profile Card
             item {
-                val activeProfile = uiState.activeProfile
-                val isPinging = activeProfile != null && uiState.pingingProfileIds.contains(activeProfile.id)
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("active_profile_card"),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(
-                        1.dp,
-                        if (uiState.connectionState == VpnConnectionState.CONNECTED) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                StaggeredReveal(index = 2) {
+                    val activeProfile = uiState.activeProfile
+                    val isPinging = activeProfile != null && uiState.pingingProfileIds.contains(activeProfile.id)
+                    val cardInteraction = remember { MutableInteractionSource() }
+                    val borderColor by animateColorAsState(
+                        targetValue = if (uiState.connectionState == VpnConnectionState.CONNECTED) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
                         } else {
                             MaterialTheme.colorScheme.outlineVariant
-                        }
-                    ),
-                    shape = MaterialTheme.shapes.large
-                ) {
-                    Row(
+                        },
+                        animationSpec = tween(260),
+                        label = "profile_card_border"
+                    )
+
+                    Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(onClick = onOpenSubscriptions)
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .pressScale(cardInteraction)
+                            .testTag("active_profile_card"),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, borderColor),
+                        shape = MaterialTheme.shapes.large
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.size(46.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(
+                                    interactionSource = cardInteraction,
+                                    indication = ripple(),
+                                    onClick = onOpenSubscriptions
+                                )
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (activeProfile?.hasMtlsCredentials == true) {
-                                        Icons.Filled.Lock
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.size(46.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (activeProfile?.hasMtlsCredentials == true) {
+                                            Icons.Filled.Lock
+                                        } else {
+                                            Icons.Filled.Dns
+                                        },
+                                        contentDescription = "Активный узел",
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.width(14.dp))
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = activeProfile?.name ?: stringResource(R.string.no_profile_selected),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = if (activeProfile != null) {
+                                        "${activeProfile.serverHost}:${activeProfile.serverPort} · ${TransportMode.fromCode(activeProfile.transport).shortLabel}"
                                     } else {
-                                        Icons.Filled.Dns
+                                        stringResource(R.string.add_subscription_hint)
                                     },
-                                    contentDescription = "Активный узел",
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(22.dp)
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                        }
 
-                        Spacer(modifier = Modifier.width(14.dp))
-
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = activeProfile?.name ?: stringResource(R.string.no_profile_selected),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = if (activeProfile != null) {
-                                    "${activeProfile.serverHost}:${activeProfile.serverPort} · ${TransportMode.fromCode(activeProfile.transport).shortLabel}"
-                                } else {
-                                    stringResource(R.string.add_subscription_hint)
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        if (activeProfile != null) {
-                            IconButton(
-                                onClick = onProbeActiveProfile,
-                                modifier = Modifier.testTag("probe_active_ping_button")
-                            ) {
-                                if (isPinging) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp
-                                    )
-                                } else {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Speed,
-                                            contentDescription = stringResource(R.string.action_ping),
-                                            tint = MaterialTheme.colorScheme.secondary,
-                                            modifier = Modifier.size(18.dp)
+                            if (activeProfile != null) {
+                                IconButton(
+                                    onClick = onProbeActiveProfile,
+                                    modifier = Modifier.testTag("probe_active_ping_button")
+                                ) {
+                                    if (isPinging) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp
                                         )
-                                        Text(
-                                            text = activeProfile.lastPingMs?.let { "${it}ms" } ?: "—",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.secondary
-                                        )
+                                    } else {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Speed,
+                                                contentDescription = stringResource(R.string.action_ping),
+                                                tint = MaterialTheme.colorScheme.secondary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = activeProfile.lastPingMs?.let { "${it}ms" } ?: "—",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.secondary
+                                            )
+                                        }
                                     }
                                 }
                             }
-                        }
 
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = "Выбрать сервер",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = "Выбрать сервер",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
 
             // Telemetry Grid (2x2)
             item {
-                val stats = uiState.trafficStats
-                val elapsedSec = if (uiState.connectionState == VpnConnectionState.CONNECTED && stats.connectedSinceMs > 0L) {
-                    ((nowMs - stats.connectedSinceMs) / 1000L).coerceAtLeast(0L)
-                } else 0L
+                StaggeredReveal(index = 3) {
+                    val stats = uiState.trafficStats
+                    val elapsedSec = if (uiState.connectionState == VpnConnectionState.CONNECTED && stats.connectedSinceMs > 0L) {
+                        ((nowMs - stats.connectedSinceMs) / 1000L).coerceAtLeast(0L)
+                    } else 0L
 
-                val splitSummary = when (uiState.splitTunnelMode) {
-                    SplitTunnelMode.ALL -> stringResource(R.string.split_summary_all)
-                    SplitTunnelMode.BYPASS -> stringResource(R.string.split_summary_bypass, uiState.selectedSplitApps.size)
-                    SplitTunnelMode.INCLUDE -> stringResource(R.string.split_summary_include, uiState.selectedSplitApps.size)
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        TelemetryCard(
-                            icon = Icons.Filled.ArrowDownward,
-                            iconTint = MaterialTheme.colorScheme.primary,
-                            label = stringResource(R.string.metric_download),
-                            primaryValue = formatRateCompact(stats.rxBytesPerSec),
-                            secondaryValue = formatBytesCompact(stats.rxBytes),
-                            modifier = Modifier.weight(1f)
-                        )
-                        TelemetryCard(
-                            icon = Icons.Filled.ArrowUpward,
-                            iconTint = MaterialTheme.colorScheme.secondary,
-                            label = stringResource(R.string.metric_upload),
-                            primaryValue = formatRateCompact(stats.txBytesPerSec),
-                            secondaryValue = formatBytesCompact(stats.txBytes),
-                            modifier = Modifier.weight(1f)
-                        )
+                    val splitSummary = when (uiState.splitTunnelMode) {
+                        SplitTunnelMode.ALL -> stringResource(R.string.split_summary_all)
+                        SplitTunnelMode.BYPASS -> stringResource(R.string.split_summary_bypass, uiState.selectedSplitApps.size)
+                        SplitTunnelMode.INCLUDE -> stringResource(R.string.split_summary_include, uiState.selectedSplitApps.size)
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        TelemetryCard(
-                            icon = Icons.Filled.Schedule,
-                            iconTint = MaterialTheme.colorScheme.tertiary,
-                            label = stringResource(R.string.metric_session),
-                            primaryValue = formatElapsed(elapsedSec),
-                            secondaryValue = "MTU ${uiState.coreSettings.mtu}",
-                            modifier = Modifier.weight(1f)
-                        )
-                        TelemetryCard(
-                            icon = Icons.Filled.Apps,
-                            iconTint = MaterialTheme.colorScheme.primary,
-                            label = stringResource(R.string.nav_split_tunnel),
-                            primaryValue = splitSummary,
-                            secondaryValue = if (uiState.coreSettings.enableEch) "ECH · Вкл" else "ECH · Выкл",
-                            onClick = onOpenSplitTunnel,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("telemetry_split_card")
-                        )
+
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            TelemetryCard(
+                                icon = Icons.Filled.ArrowDownward,
+                                iconTint = MaterialTheme.colorScheme.primary,
+                                label = stringResource(R.string.metric_download),
+                                primaryValue = formatRateCompact(stats.rxBytesPerSec),
+                                secondaryValue = formatBytesCompact(stats.rxBytes),
+                                modifier = Modifier.weight(1f)
+                            )
+                            TelemetryCard(
+                                icon = Icons.Filled.ArrowUpward,
+                                iconTint = MaterialTheme.colorScheme.secondary,
+                                label = stringResource(R.string.metric_upload),
+                                primaryValue = formatRateCompact(stats.txBytesPerSec),
+                                secondaryValue = formatBytesCompact(stats.txBytes),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            TelemetryCard(
+                                icon = Icons.Filled.Schedule,
+                                iconTint = MaterialTheme.colorScheme.tertiary,
+                                label = stringResource(R.string.metric_session),
+                                primaryValue = formatElapsed(elapsedSec),
+                                secondaryValue = "MTU ${uiState.coreSettings.mtu}",
+                                modifier = Modifier.weight(1f)
+                            )
+                            TelemetryCard(
+                                icon = Icons.Filled.Apps,
+                                iconTint = MaterialTheme.colorScheme.primary,
+                                label = stringResource(R.string.nav_split_tunnel),
+                                primaryValue = splitSummary,
+                                secondaryValue = if (uiState.coreSettings.enableEch) "ECH · Вкл" else "ECH · Выкл",
+                                onClick = onOpenSplitTunnel,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("telemetry_split_card")
+                            )
+                        }
                     }
                 }
             }
@@ -416,59 +479,63 @@ fun TunnelScreen(
             // Subscription Auto-Update Status Strip
             if (uiState.subscriptions.isNotEmpty()) {
                 item {
-                    val primarySub = uiState.subscriptions.first()
-                    val isSyncing = uiState.isSyncingSubscriptionIds.isNotEmpty()
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
+                    StaggeredReveal(index = 4) {
+                        val primarySub = uiState.subscriptions.first()
+                        val isSyncing = uiState.isSyncingSubscriptionIds.isNotEmpty()
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Refresh,
-                                contentDescription = "Автообновление подписки",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Подписка: ${primarySub.name}",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "Автообновление: каждые ${formatInterval(primarySub.effectiveIntervalMinutes())} · ${primarySub.lastSyncStatus}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            IconButton(
-                                onClick = onSyncAllSubscriptions,
-                                enabled = !isSyncing,
-                                modifier = Modifier.testTag("home_sync_subs_button")
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                if (isSyncing) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp
+                                Icon(
+                                    imageVector = Icons.Filled.Refresh,
+                                    contentDescription = "Автообновление подписки",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Подписка: ${primarySub.name}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Filled.Refresh,
-                                        contentDescription = stringResource(R.string.action_sync_all),
-                                        tint = MaterialTheme.colorScheme.primary
+                                    Text(
+                                        text = "Автообновление: каждые ${formatInterval(primarySub.effectiveIntervalMinutes())} · ${primarySub.lastSyncStatus}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
+                                }
+                                IconButton(
+                                    onClick = onSyncAllSubscriptions,
+                                    enabled = !isSyncing,
+                                    modifier = Modifier.testTag("home_sync_subs_button")
+                                ) {
+                                    if (isSyncing) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Filled.Refresh,
+                                            contentDescription = stringResource(R.string.action_sync_all),
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -478,78 +545,88 @@ fun TunnelScreen(
 
             // Collapsible Tunnel Diagnostics Log
             item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = MaterialTheme.shapes.medium
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { logsExpanded = !logsExpanded }
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Terminal,
-                                contentDescription = stringResource(R.string.logs_title),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = "${stringResource(R.string.logs_title)} (${uiState.logs.size})",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (uiState.logs.isNotEmpty() && logsExpanded) {
-                                IconButton(onClick = onClearLogs) {
-                                    Icon(
-                                        imageVector = Icons.Filled.DeleteSweep,
-                                        contentDescription = stringResource(R.string.action_clear_logs),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                            Icon(
-                                imageVector = if (logsExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                                contentDescription = if (logsExpanded) "Свернуть журнал" else "Развернуть журнал",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        AnimatedVisibility(visible = logsExpanded) {
-                            Column(
+                StaggeredReveal(index = 5) {
+                    val chevronRotation by animateFloatAsState(
+                        targetValue = if (logsExpanded) 180f else 0f,
+                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                        label = "log_chevron"
+                    )
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = MaterialTheme.shapes.medium
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                                    .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    .clickable { logsExpanded = !logsExpanded }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                if (uiState.logs.isEmpty()) {
-                                    Text(
-                                        text = stringResource(R.string.logs_empty),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                } else {
-                                    val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
-                                    uiState.logs.takeLast(14).reversed().forEach { entry ->
-                                        val entryColor = when (entry.level) {
-                                            LogLevel.SUCCESS -> MaterialTheme.colorScheme.primary
-                                            LogLevel.WARN -> MaterialTheme.colorScheme.tertiary
-                                            LogLevel.ERROR -> MaterialTheme.colorScheme.error
-                                            LogLevel.INFO -> MaterialTheme.colorScheme.onSurfaceVariant
-                                        }
-                                        Text(
-                                            text = "[${timeFmt.format(Date(entry.timestampMs))}] ${entry.message}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = entryColor
+                                Icon(
+                                    imageVector = Icons.Filled.Terminal,
+                                    contentDescription = stringResource(R.string.logs_title),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = "${stringResource(R.string.logs_title)} (${uiState.logs.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (uiState.logs.isNotEmpty() && logsExpanded) {
+                                    IconButton(onClick = onClearLogs) {
+                                        Icon(
+                                            imageVector = Icons.Filled.DeleteSweep,
+                                            contentDescription = stringResource(R.string.action_clear_logs),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
                                         )
+                                    }
+                                }
+                                Icon(
+                                    imageVector = Icons.Outlined.ExpandMore,
+                                    contentDescription = if (logsExpanded) "Свернуть журнал" else "Развернуть журнал",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.rotate(chevronRotation)
+                                )
+                            }
+
+                            SmoothExpandVisibility(visible = logsExpanded) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (uiState.logs.isEmpty()) {
+                                        Text(
+                                            text = stringResource(R.string.logs_empty),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    } else {
+                                        val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+                                        uiState.logs.takeLast(14).reversed().forEach { entry ->
+                                            val entryColor = when (entry.level) {
+                                                LogLevel.SUCCESS -> MaterialTheme.colorScheme.primary
+                                                LogLevel.WARN -> MaterialTheme.colorScheme.tertiary
+                                                LogLevel.ERROR -> MaterialTheme.colorScheme.error
+                                                LogLevel.INFO -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                            Text(
+                                                text = "[${timeFmt.format(Date(entry.timestampMs))}] ${entry.message}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = entryColor
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -560,15 +637,17 @@ fun TunnelScreen(
 
             if (uiState.profiles.isEmpty()) {
                 item {
-                    OutlinedButton(
-                        onClick = onOpenSubscriptions,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("empty_home_add_sub_button"),
-                        shape = MaterialTheme.shapes.medium
-                    ) {
-                        Text("Добавить подписку или профиль MASQUE")
+                    StaggeredReveal(index = 6) {
+                        OutlinedButton(
+                            onClick = onOpenSubscriptions,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .testTag("empty_home_add_sub_button"),
+                            shape = MaterialTheme.shapes.medium
+                        ) {
+                            Text("Добавить подписку или профиль MASQUE")
+                        }
                     }
                 }
             }
@@ -582,6 +661,7 @@ private fun OpticPowerOrb(
     accentColor: Color,
     onClick: () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     val infiniteTransition = rememberInfiniteTransition(label = "orb_transition")
     val pulseScale by infiniteTransition.animateFloat(
         initialValue = 0.88f,
@@ -601,6 +681,20 @@ private fun OpticPowerOrb(
         ),
         label = "orbit"
     )
+    val ringAlpha by animateFloatAsState(
+        targetValue = if (state == VpnConnectionState.CONNECTED) 0.9f else 0.38f,
+        animationSpec = tween(280),
+        label = "ring_alpha"
+    )
+    val haloAlpha by animateFloatAsState(
+        targetValue = when (state) {
+            VpnConnectionState.CONNECTED -> 0.28f
+            VpnConnectionState.CONNECTING, VpnConnectionState.DISCONNECTING -> 0.22f
+            else -> 0.12f
+        },
+        animationSpec = tween(300),
+        label = "halo_alpha"
+    )
 
     val actionDesc = if (state == VpnConnectionState.CONNECTED || state == VpnConnectionState.CONNECTING) {
         stringResource(R.string.action_disconnect)
@@ -610,14 +704,25 @@ private fun OpticPowerOrb(
 
     val surfaceBg = MaterialTheme.colorScheme.surface
     val surfaceVariant = MaterialTheme.colorScheme.surfaceVariant
+    val orbLabel = when (state) {
+        VpnConnectionState.CONNECTED -> "ОТКЛ"
+        VpnConnectionState.CONNECTING, VpnConnectionState.DISCONNECTING -> "…"
+        else -> "СТАРТ"
+    }
 
     Box(
         modifier = Modifier
             .size(216.dp)
+            .pressScale(interactionSource, pressedScale = 0.94f)
             .semantics { contentDescription = actionDesc }
             .testTag("vpn_power_orb_button")
             .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(bounded = true),
+                role = Role.Button,
+                onClick = onClick
+            ),
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -625,7 +730,6 @@ private fun OpticPowerOrb(
             val maxRadius = size.minDimension / 2f
 
             // Ambient halo
-            val haloAlpha = if (state == VpnConnectionState.CONNECTED) 0.24f else 0.12f
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(accentColor.copy(alpha = haloAlpha), Color.Transparent),
@@ -678,7 +782,7 @@ private fun OpticPowerOrb(
                 center = center
             )
             drawCircle(
-                color = accentColor.copy(alpha = if (state == VpnConnectionState.CONNECTED) 0.85f else 0.35f),
+                color = accentColor.copy(alpha = ringAlpha),
                 radius = maxRadius * 0.66f,
                 center = center,
                 style = Stroke(width = 2.dp.toPx())
@@ -697,20 +801,17 @@ private fun OpticPowerOrb(
                 modifier = Modifier.size(44.dp)
             )
             Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = when (state) {
-                    VpnConnectionState.CONNECTED -> "ОТКЛ"
-                    VpnConnectionState.CONNECTING -> "…"
-                    VpnConnectionState.DISCONNECTING -> "…"
-                    else -> "СТАРТ"
-                },
-                style = MaterialTheme.typography.labelLarge,
-                color = if (state == VpnConnectionState.DISCONNECTED) {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                } else {
-                    accentColor
-                }
-            )
+            AnimatedStatusText(targetState = orbLabel, label = "orb_action_label") { text ->
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (state == VpnConnectionState.DISCONNECTED) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        accentColor
+                    }
+                )
+            }
         }
     }
 }
@@ -725,8 +826,13 @@ private fun TelemetryCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val cardModifier = if (onClick != null) {
+        modifier.pressScale(interactionSource, pressedScale = 0.96f)
+    } else modifier
+
     Card(
-        modifier = modifier,
+        modifier = cardModifier,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         shape = MaterialTheme.shapes.medium
@@ -734,7 +840,11 @@ private fun TelemetryCard(
         val innerModifier = if (onClick != null) {
             Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onClick)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(),
+                    onClick = onClick
+                )
                 .padding(14.dp)
         } else {
             Modifier

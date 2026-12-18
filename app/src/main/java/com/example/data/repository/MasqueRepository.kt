@@ -8,6 +8,7 @@ import com.example.data.local.SubscriptionEntity
 import com.example.data.model.CoreReleaseInfo
 import com.example.data.model.CoreSettings
 import com.example.data.model.SplitTunnelMode
+import com.example.data.model.ThemeMode
 import com.example.data.subscription.MasqueConfigParser
 import com.example.data.subscription.SubscriptionFetcher
 import com.example.data.subscription.SubscriptionScheduler
@@ -31,6 +32,7 @@ class MasqueRepository(
     val activeProfileId: Flow<Long?> = preferences.activeProfileId
     val splitTunnelMode: Flow<SplitTunnelMode> = preferences.splitTunnelMode
     val coreSettings: Flow<CoreSettings> = preferences.coreSettings
+    val themeMode: Flow<ThemeMode> = preferences.themeMode
 
     suspend fun getProfileById(id: Long): MasqueProfileEntity? = profileDao.getById(id)
 
@@ -241,6 +243,10 @@ class MasqueRepository(
     }
 
     suspend fun getCoreSettingsNow(): CoreSettings = preferences.getCoreSettingsNow()
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        preferences.setThemeMode(mode)
+    }
 
     suspend fun checkUpstreamCoreRelease(repoOverride: String? = null): Result<CoreReleaseInfo> {
         val repo = repoOverride ?: preferences.getCoreSettingsNow().upstreamCoreRepo

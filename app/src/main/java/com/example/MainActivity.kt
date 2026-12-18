@@ -4,16 +4,20 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -41,6 +45,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,8 +60,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.ThemeMode
 import com.example.data.model.VpnConnectionState
 import com.example.ui.MasqueViewModel
+import com.example.ui.components.AnimatedIconSwap
+import com.example.ui.components.directionalTabTransition
 import com.example.ui.screens.CoreSettingsScreen
 import com.example.ui.screens.SplitTunnelScreen
 import com.example.ui.screens.SubscriptionsScreen
@@ -85,8 +93,35 @@ class MainActivity : ComponentActivity() {
         handleIncomingDeepLink(intent)
 
         setContent {
-            MasqueVpnTheme(darkTheme = true) {
-                MasqueVpnRoot(viewModel = viewModel)
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val systemDark = isSystemInDarkTheme()
+            val isDarkTheme = when (uiState.themeMode) {
+                ThemeMode.SYSTEM -> systemDark
+                ThemeMode.DARK -> true
+                ThemeMode.LIGHT -> false
+            }
+
+            DisposableEffect(isDarkTheme) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (isDarkTheme) {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (isDarkTheme) {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    }
+                )
+                onDispose {}
+            }
+
+            MasqueVpnTheme(darkTheme = isDarkTheme) {
+                MasqueVpnRoot(
+                    viewModel = viewModel,
+                    isDarkTheme = isDarkTheme
+                )
             }
         }
     }
@@ -105,7 +140,10 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun MasqueVpnRoot(viewModel: MasqueViewModel) {
+private fun MasqueVpnRoot(
+    viewModel: MasqueViewModel,
+    isDarkTheme: Boolean
+) {
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
@@ -142,7 +180,6 @@ private fun MasqueVpnRoot(viewModel: MasqueViewModel) {
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
-        // Proceed with VPN preparation regardless; foreground notification gracefully falls back
         val prepareIntent = VpnService.prepare(context)
         if (prepareIntent != null) {
             vpnPermissionLauncher.launch(prepareIntent)
@@ -228,10 +265,12 @@ private fun MasqueVpnRoot(viewModel: MasqueViewModel) {
                                 selected = selected,
                                 onClick = { currentTab = tab },
                                 icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = stringResource(tab.labelRes)
-                                    )
+                                    AnimatedIconSwap(targetState = selected, label = "nav_icon_${tab.route}") { isSelected ->
+                                        Icon(
+                                            imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = stringResource(tab.labelRes)
+                                        )
+                                    }
                                 },
                                 label = { Text(stringResource(tab.labelRes)) },
                                 modifier = Modifier.testTag("nav_tab_${tab.route}")
@@ -254,10 +293,12 @@ private fun MasqueVpnRoot(viewModel: MasqueViewModel) {
                                 selected = selected,
                                 onClick = { currentTab = tab },
                                 icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = stringResource(tab.labelRes)
-                                    )
+                                    AnimatedIconSwap(targetState = selected, label = "rail_icon_${tab.route}") { isSelected ->
+                                        Icon(
+                                            imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = stringResource(tab.labelRes)
+                                        )
+                                    }
                                 },
                                 label = { Text(stringResource(tab.labelRes)) },
                                 modifier = Modifier.testTag("nav_rail_${tab.route}")
@@ -267,65 +308,76 @@ private fun MasqueVpnRoot(viewModel: MasqueViewModel) {
                 }
 
                 Box(modifier = Modifier.weight(1f)) {
-                    when (currentTab) {
-                        MainTab.TUNNEL -> TunnelScreen(
-                            uiState = uiState,
-                            onToggleConnection = ::requestStartOrStopVpn,
-                            onOpenSubscriptions = { currentTab = MainTab.SUBSCRIPTIONS },
-                            onOpenSplitTunnel = { currentTab = MainTab.SPLIT_TUNNEL },
-                            onOpenCoreSettings = { currentTab = MainTab.CORE },
-                            onProbeActiveProfile = {
-                                uiState.activeProfile?.let(viewModel::probeProfileLatency)
-                            },
-                            onSyncAllSubscriptions = viewModel::syncAllSubscriptions,
-                            onClearLogs = viewModel::clearLogs
-                        )
+                    AnimatedContent(
+                        targetState = currentTab,
+                        transitionSpec = {
+                            directionalTabTransition(forward = targetState.ordinal >= initialState.ordinal)
+                        },
+                        label = "main_tab_transition"
+                    ) { tab ->
+                        when (tab) {
+                            MainTab.TUNNEL -> TunnelScreen(
+                                uiState = uiState,
+                                isDarkTheme = isDarkTheme,
+                                onToggleTheme = { viewModel.cycleThemeMode(isDarkTheme) },
+                                onToggleConnection = ::requestStartOrStopVpn,
+                                onOpenSubscriptions = { currentTab = MainTab.SUBSCRIPTIONS },
+                                onOpenSplitTunnel = { currentTab = MainTab.SPLIT_TUNNEL },
+                                onOpenCoreSettings = { currentTab = MainTab.CORE },
+                                onProbeActiveProfile = {
+                                    uiState.activeProfile?.let(viewModel::probeProfileLatency)
+                                },
+                                onSyncAllSubscriptions = viewModel::syncAllSubscriptions,
+                                onClearLogs = viewModel::clearLogs
+                            )
 
-                        MainTab.SUBSCRIPTIONS -> SubscriptionsScreen(
-                            uiState = uiState,
-                            onAddSubscription = viewModel::addSubscription,
-                            onSyncSubscription = viewModel::syncSubscription,
-                            onSyncAll = viewModel::syncAllSubscriptions,
-                            onUpdateSubscriptionSchedule = viewModel::updateSubscriptionSettings,
-                            onDeleteSubscription = viewModel::deleteSubscription,
-                            onImportManualConfig = viewModel::importManualConfig,
-                            onSelectProfile = viewModel::selectProfile,
-                            onProbeLatency = viewModel::probeProfileLatency,
-                            onDeleteProfile = viewModel::deleteProfile
-                        )
+                            MainTab.SUBSCRIPTIONS -> SubscriptionsScreen(
+                                uiState = uiState,
+                                onAddSubscription = viewModel::addSubscription,
+                                onSyncSubscription = viewModel::syncSubscription,
+                                onSyncAll = viewModel::syncAllSubscriptions,
+                                onUpdateSubscriptionSchedule = viewModel::updateSubscriptionSettings,
+                                onDeleteSubscription = viewModel::deleteSubscription,
+                                onImportManualConfig = viewModel::importManualConfig,
+                                onSelectProfile = viewModel::selectProfile,
+                                onProbeLatency = viewModel::probeProfileLatency,
+                                onDeleteProfile = viewModel::deleteProfile
+                            )
 
-                        MainTab.SPLIT_TUNNEL -> SplitTunnelScreen(
-                            uiState = uiState,
-                            installedApps = installedApps,
-                            isLoadingApps = isLoadingApps,
-                            onModeChanged = viewModel::setSplitTunnelMode,
-                            onToggleApp = viewModel::toggleSplitApp,
-                            onAddCustomPackage = viewModel::addCustomSplitPackage,
-                            onClearSelection = viewModel::clearSplitApps,
-                            onReconnectVpn = viewModel::reconnectVpn,
-                            onReloadApps = viewModel::loadInstalledApps
-                        )
+                            MainTab.SPLIT_TUNNEL -> SplitTunnelScreen(
+                                uiState = uiState,
+                                installedApps = installedApps,
+                                isLoadingApps = isLoadingApps,
+                                onModeChanged = viewModel::setSplitTunnelMode,
+                                onToggleApp = viewModel::toggleSplitApp,
+                                onAddCustomPackage = viewModel::addCustomSplitPackage,
+                                onClearSelection = viewModel::clearSplitApps,
+                                onReconnectVpn = viewModel::reconnectVpn,
+                                onReloadApps = viewModel::loadInstalledApps
+                            )
 
-                        MainTab.CORE -> CoreSettingsScreen(
-                            uiState = uiState,
-                            coreReleaseState = coreReleaseState,
-                            onCheckCoreUpdates = viewModel::checkCoreUpdates,
-                            onUpdateUpstreamRepo = viewModel::updateUpstreamCoreRepo,
-                            onTransportChanged = viewModel::updateTransportMode,
-                            onMtuChanged = viewModel::updateMtu,
-                            onCongestionChanged = viewModel::updateCongestionControl,
-                            onDnsSaved = viewModel::updateDnsServers,
-                            onEchChanged = viewModel::updateEnableEch,
-                            onIpv6Changed = viewModel::updateEnableIpv6,
-                            onAutoReconnectChanged = viewModel::updateAutoReconnect,
-                            onExportJsonConfig = {
-                                val fileName = "masque_${uiState.activeProfile?.name?.replace(Regex("[^a-zA-Z0-9_-]"), "_") ?: "profile"}.json"
-                                exportConfigLauncher.launch(fileName)
-                            },
-                            onImportJsonConfig = {
-                                importConfigLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                            }
-                        )
+                            MainTab.CORE -> CoreSettingsScreen(
+                                uiState = uiState,
+                                coreReleaseState = coreReleaseState,
+                                onThemeModeChanged = viewModel::setThemeMode,
+                                onCheckCoreUpdates = viewModel::checkCoreUpdates,
+                                onUpdateUpstreamRepo = viewModel::updateUpstreamCoreRepo,
+                                onTransportChanged = viewModel::updateTransportMode,
+                                onMtuChanged = viewModel::updateMtu,
+                                onCongestionChanged = viewModel::updateCongestionControl,
+                                onDnsSaved = viewModel::updateDnsServers,
+                                onEchChanged = viewModel::updateEnableEch,
+                                onIpv6Changed = viewModel::updateEnableIpv6,
+                                onAutoReconnectChanged = viewModel::updateAutoReconnect,
+                                onExportJsonConfig = {
+                                    val fileName = "masque_${uiState.activeProfile?.name?.replace(Regex("[^a-zA-Z0-9_-]"), "_") ?: "profile"}.json"
+                                    exportConfigLauncher.launch(fileName)
+                                },
+                                onImportJsonConfig = {
+                                    importConfigLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                }
+                            )
+                        }
                     }
                 }
             }

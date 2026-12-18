@@ -2,8 +2,15 @@ package com.example.ui.screens
 
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,6 +58,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,6 +77,9 @@ import com.example.data.local.SubscriptionEntity
 import com.example.data.model.IntervalSource
 import com.example.data.model.TransportMode
 import com.example.ui.MasqueUiState
+import com.example.ui.components.AnimatedIconSwap
+import com.example.ui.components.StaggeredReveal
+import com.example.ui.components.pressScale
 import com.example.ui.formatInterval
 import java.net.URI
 import java.text.SimpleDateFormat
@@ -107,26 +118,28 @@ fun SubscriptionsScreen(
         ) {
             // Header
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = stringResource(R.string.subscriptions_title),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    if (uiState.subscriptions.isNotEmpty()) {
-                        IconButton(
-                            onClick = onSyncAll,
-                            modifier = Modifier.testTag("sync_all_subscriptions_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Refresh,
-                                contentDescription = stringResource(R.string.action_sync_all),
-                                tint = MaterialTheme.colorScheme.primary
-                            )
+                StaggeredReveal(index = 0) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.subscriptions_title),
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        if (uiState.subscriptions.isNotEmpty()) {
+                            IconButton(
+                                onClick = onSyncAll,
+                                modifier = Modifier.testTag("sync_all_subscriptions_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Refresh,
+                                    contentDescription = stringResource(R.string.action_sync_all),
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
                         }
                     }
                 }
@@ -134,42 +147,44 @@ fun SubscriptionsScreen(
 
             // Action Buttons Row
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Button(
-                        onClick = { showAddSubDialog = true },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(50.dp)
-                            .testTag("add_subscription_button"),
-                        shape = MaterialTheme.shapes.medium
+                StaggeredReveal(index = 1) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Link,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(R.string.action_add_subscription))
-                    }
+                        Button(
+                            onClick = { showAddSubDialog = true },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                                .testTag("add_subscription_button"),
+                            shape = MaterialTheme.shapes.medium
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Link,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.action_add_subscription))
+                        }
 
-                    FilledTonalButton(
-                        onClick = { showManualImportDialog = true },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(50.dp)
-                            .testTag("add_manual_profile_button"),
-                        shape = MaterialTheme.shapes.medium
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(R.string.action_add_manual_profile))
+                        FilledTonalButton(
+                            onClick = { showManualImportDialog = true },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                                .testTag("add_manual_profile_button"),
+                            shape = MaterialTheme.shapes.medium
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.action_add_manual_profile))
+                        }
                     }
                 }
             }
@@ -177,46 +192,48 @@ fun SubscriptionsScreen(
             // Empty State
             if (uiState.subscriptions.isEmpty() && uiState.profiles.isEmpty()) {
                 item {
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 12.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        shape = MaterialTheme.shapes.large
-                    ) {
-                        Column(
+                    StaggeredReveal(index = 2) {
+                        Card(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                                .padding(top = 12.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            shape = MaterialTheme.shapes.large
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier.size(60.dp)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Filled.CloudSync,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.size(30.dp)
-                                    )
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    modifier = Modifier.size(60.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Filled.CloudSync,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(30.dp)
+                                        )
+                                    }
                                 }
+                                Spacer(modifier = Modifier.height(14.dp))
+                                Text(
+                                    text = stringResource(R.string.empty_subscriptions_title),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = stringResource(R.string.empty_subscriptions_body),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Text(
-                                text = stringResource(R.string.empty_subscriptions_title),
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = stringResource(R.string.empty_subscriptions_body),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
                         }
                     }
                 }
@@ -230,7 +247,8 @@ fun SubscriptionsScreen(
                         isSyncing = uiState.isSyncingSubscriptionIds.contains(sub.id),
                         onSync = { onSyncSubscription(sub.id) },
                         onEditSchedule = { editingSubscription = sub },
-                        onDelete = { onDeleteSubscription(sub.id) }
+                        onDelete = { onDeleteSubscription(sub.id) },
+                        modifier = Modifier.animateItem()
                     )
                 }
             }
@@ -238,12 +256,14 @@ fun SubscriptionsScreen(
             // MASQUE Server Nodes Section
             if (uiState.profiles.isNotEmpty()) {
                 item {
-                    Text(
-                        text = stringResource(R.string.nodes_section_title, uiState.profiles.size),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.padding(top = 6.dp)
-                    )
+                    StaggeredReveal(index = 2) {
+                        Text(
+                            text = stringResource(R.string.nodes_section_title, uiState.profiles.size),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                    }
                 }
 
                 items(uiState.profiles, key = { "prof_${it.id}" }) { profile ->
@@ -258,7 +278,8 @@ fun SubscriptionsScreen(
                         onInspect = { inspectingProfile = profile },
                         onDelete = if (profile.subscriptionId == null) {
                             { onDeleteProfile(profile.id) }
-                        } else null
+                        } else null,
+                        modifier = Modifier.animateItem()
                     )
                 }
             }
@@ -311,7 +332,8 @@ private fun SubscriptionCard(
     isSyncing: Boolean,
     onSync: () -> Unit,
     onEditSchedule: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val hostMasked = remember(subscription.url) {
         runCatching {
@@ -329,8 +351,9 @@ private fun SubscriptionCard(
     val dateFmt = remember { SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()) }
 
     Card(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
             .testTag("subscription_card_${subscription.id}"),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -453,10 +476,15 @@ private fun SubscriptionCard(
             val total = subscription.totalBytes
             if (total != null && total > 0L) {
                 val used = (subscription.uploadBytes ?: 0L) + (subscription.downloadBytes ?: 0L)
-                val progress = (used.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                val targetProgress = (used.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                val animatedProgress by animateFloatAsState(
+                    targetValue = targetProgress,
+                    animationSpec = tween(420),
+                    label = "quota_progress"
+                )
                 Spacer(modifier = Modifier.height(10.dp))
                 LinearProgressIndicator(
-                    progress = { progress },
+                    progress = { animatedProgress },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(6.dp),
@@ -518,38 +546,56 @@ private fun ProfileNodeCard(
     onSelect: () -> Unit,
     onPing: () -> Unit,
     onInspect: () -> Unit,
-    onDelete: (() -> Unit)?
+    onDelete: (() -> Unit)?,
+    modifier: Modifier = Modifier
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val bgColor by animateColorAsState(
+        targetValue = if (isSelected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.30f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        animationSpec = tween(220),
+        label = "node_bg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        animationSpec = tween(220),
+        label = "node_border"
+    )
+
     Card(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .pressScale(interactionSource, pressedScale = 0.98f)
             .testTag("profile_node_${profile.id}"),
-        colors = CardDefaults.cardColors(
-            containerColor = if (isSelected) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
-            } else {
-                MaterialTheme.colorScheme.surface
-            }
-        ),
+        colors = CardDefaults.cardColors(containerColor = bgColor),
         border = BorderStroke(
             width = if (isSelected) 1.5.dp else 1.dp,
-            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+            color = borderColor
         ),
         shape = MaterialTheme.shapes.medium
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onSelect)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(),
+                    onClick = onSelect
+                )
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                imageVector = if (isSelected) Icons.Filled.CheckCircle else Icons.Filled.Key,
-                contentDescription = if (isSelected) "Выбранный узел" else "Узел MASQUE",
-                tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(22.dp)
-            )
+            AnimatedIconSwap(targetState = isSelected, label = "node_select_icon") { selected ->
+                Icon(
+                    imageVector = if (selected) Icons.Filled.CheckCircle else Icons.Filled.Key,
+                    contentDescription = if (selected) "Выбранный узел" else "Узел MASQUE",
+                    tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(

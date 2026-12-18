@@ -51,6 +51,17 @@ enum class IntervalSource(val code: String) {
     }
 }
 
+enum class ThemeMode(val code: String, val labelRu: String) {
+    SYSTEM("system", "Системная"),
+    LIGHT("light", "Светлая"),
+    DARK("dark", "Тёмная");
+
+    companion object {
+        fun fromCode(code: String?): ThemeMode =
+            entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: SYSTEM
+    }
+}
+
 enum class VpnConnectionState {
     DISCONNECTED,
     CONNECTING,

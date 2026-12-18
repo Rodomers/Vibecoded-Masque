@@ -18,6 +18,7 @@ import com.example.data.model.CoreSettings
 import com.example.data.model.InstalledAppInfo
 import com.example.data.model.LogLevel
 import com.example.data.model.SplitTunnelMode
+import com.example.data.model.ThemeMode
 import com.example.data.model.TransportMode
 import com.example.data.model.TunnelLogEntry
 import com.example.data.model.TunnelTrafficStats
@@ -67,7 +68,8 @@ data class MasqueUiState(
     val isSyncingSubscriptionIds: Set<Long> = emptySet(),
     val isAddingSubscription: Boolean = false,
     val pingingProfileIds: Set<Long> = emptySet(),
-    val splitDirtyWhileConnected: Boolean = false
+    val splitDirtyWhileConnected: Boolean = false,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM
 )
 
 class MasqueViewModel(application: Application) : AndroidViewModel(application) {
@@ -125,8 +127,9 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
     val uiState: StateFlow<MasqueUiState> = combine(
         vpnStateFlow,
         dataStateFlow,
-        uiFlagsFlow
-    ) { vpn, data, flags ->
+        uiFlagsFlow,
+        repository.themeMode
+    ) { vpn, data, flags, themeMode ->
         val activeProfile = data.profiles.firstOrNull { it.id == data.activeProfileId }
             ?: data.profiles.firstOrNull()
         MasqueUiState(
@@ -144,7 +147,8 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
             isSyncingSubscriptionIds = flags.syncingIds,
             isAddingSubscription = flags.adding,
             pingingProfileIds = flags.pingingIds,
-            splitDirtyWhileConnected = flags.splitDirty && vpn.state == VpnConnectionState.CONNECTED
+            splitDirtyWhileConnected = flags.splitDirty && vpn.state == VpnConnectionState.CONNECTED,
+            themeMode = themeMode
         )
     }.stateIn(
         scope = viewModelScope,
@@ -417,6 +421,17 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             repository.updateCoreSettings { it.copy(upstreamCoreRepo = repo.trim()) }
         }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch {
+            repository.setThemeMode(mode)
+        }
+    }
+
+    fun cycleThemeMode(currentlyDark: Boolean) {
+        val next = if (currentlyDark) ThemeMode.LIGHT else ThemeMode.DARK
+        setThemeMode(next)
     }
 
     fun checkCoreUpdates(repoOverride: String? = null) {

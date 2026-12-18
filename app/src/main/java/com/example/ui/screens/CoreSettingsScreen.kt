@@ -2,6 +2,13 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,7 +29,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.BrightnessAuto
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.SystemUpdateAlt
 import androidx.compose.material.icons.filled.Upload
@@ -60,9 +70,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.CongestionControl
+import com.example.data.model.ThemeMode
 import com.example.data.model.TransportMode
 import com.example.ui.CoreReleaseState
 import com.example.ui.MasqueUiState
+import com.example.ui.components.AnimatedIconSwap
+import com.example.ui.components.StaggeredReveal
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -70,6 +83,7 @@ import kotlin.math.roundToInt
 fun CoreSettingsScreen(
     uiState: MasqueUiState,
     coreReleaseState: CoreReleaseState,
+    onThemeModeChanged: (ThemeMode) -> Unit,
     onCheckCoreUpdates: (String) -> Unit,
     onUpdateUpstreamRepo: (String) -> Unit,
     onTransportChanged: (TransportMode) -> Unit,
@@ -107,22 +121,99 @@ fun CoreSettingsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
-                Text(
-                    text = stringResource(R.string.core_title),
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
+                StaggeredReveal(index = 0) {
+                    Text(
+                        text = stringResource(R.string.core_title),
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+            }
+
+            // Appearance / Light & Dark Theme Card
+            item {
+                StaggeredReveal(index = 1) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = MaterialTheme.shapes.large
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        AnimatedIconSwap(targetState = uiState.themeMode, label = "appearance_icon") { mode ->
+                                            Icon(
+                                                imageVector = when (mode) {
+                                                    ThemeMode.SYSTEM -> Icons.Filled.BrightnessAuto
+                                                    ThemeMode.LIGHT -> Icons.Filled.LightMode
+                                                    ThemeMode.DARK -> Icons.Filled.DarkMode
+                                                },
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Column {
+                                    Text(
+                                        text = stringResource(R.string.settings_appearance_title),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.settings_appearance_desc),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            SingleChoiceSegmentedButtonRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("theme_mode_selector")
+                            ) {
+                                ThemeMode.entries.forEachIndexed { idx, mode ->
+                                    SegmentedButton(
+                                        selected = uiState.themeMode == mode,
+                                        onClick = { onThemeModeChanged(mode) },
+                                        shape = SegmentedButtonDefaults.itemShape(idx, ThemeMode.entries.size),
+                                        modifier = Modifier.testTag("theme_mode_${mode.code}")
+                                    ) {
+                                        Text(mode.labelRu, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             // Updatable MASQUE Core Engine Card
             item {
-                val info = uiState.coreEngineInfo
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
-                    shape = MaterialTheme.shapes.large
-                ) {
+                StaggeredReveal(index = 2) {
+                    val info = uiState.coreEngineInfo
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                        shape = MaterialTheme.shapes.large
+                    ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -244,76 +335,84 @@ fun CoreSettingsScreen(
                         }
 
                         // Upstream GitHub Release Status
-                        when (coreReleaseState) {
-                            is CoreReleaseState.Loaded -> {
-                                val rel = coreReleaseState.info
-                                Surface(
-                                    shape = MaterialTheme.shapes.medium,
-                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        AnimatedContent(
+                            targetState = coreReleaseState,
+                            transitionSpec = { fadeIn() togetherWith fadeOut() },
+                            label = "core_release_state"
+                        ) { state ->
+                            when (state) {
+                                is CoreReleaseState.Loaded -> {
+                                    val rel = state.info
+                                    Surface(
+                                        shape = MaterialTheme.shapes.medium,
+                                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Text(
-                                            text = "${rel.repo} · ${rel.tagName}",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                                        )
-                                        Text(
-                                            text = rel.changelogSummary,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                                        )
-                                        rel.aarAssetName?.let { asset ->
-                                            Text(
-                                                text = "Артефакт ядра: $asset",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-                                        TextButton(
-                                            onClick = {
-                                                runCatching {
-                                                    context.startActivity(
-                                                        Intent(Intent.ACTION_VIEW, Uri.parse(rel.htmlUrl))
-                                                    )
-                                                }
-                                            }
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
+                                            Text(
+                                                text = "${rel.repo} · ${rel.tagName}",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer
                                             )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(stringResource(R.string.core_open_release))
+                                            Text(
+                                                text = rel.changelogSummary,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                                            )
+                                            rel.aarAssetName?.let { asset ->
+                                                Text(
+                                                    text = "Артефакт ядра: $asset",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    runCatching {
+                                                        context.startActivity(
+                                                            Intent(Intent.ACTION_VIEW, Uri.parse(rel.htmlUrl))
+                                                        )
+                                                    }
+                                                }
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(stringResource(R.string.core_open_release))
+                                            }
                                         }
                                     }
                                 }
+                                is CoreReleaseState.Error -> {
+                                    Text(
+                                        text = state.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                                else -> Unit
                             }
-                            is CoreReleaseState.Error -> {
-                                Text(
-                                    text = coreReleaseState.message,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            }
-                            else -> Unit
                         }
                     }
                 }
             }
+            }
 
             // Transport & Protocol Settings Card
             item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = MaterialTheme.shapes.large
-                ) {
+                StaggeredReveal(index = 3) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = MaterialTheme.shapes.large
+                    ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -432,39 +531,42 @@ fun CoreSettingsScreen(
                         )
                     }
                 }
+                }
             }
 
             // Config JSON Import / Export Card
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onImportJsonConfig,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(50.dp)
-                            .testTag("import_json_file_button"),
-                        shape = MaterialTheme.shapes.medium
+                StaggeredReveal(index = 4) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(stringResource(R.string.action_import_config))
-                    }
+                        OutlinedButton(
+                            onClick = onImportJsonConfig,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                                .testTag("import_json_file_button"),
+                            shape = MaterialTheme.shapes.medium
+                        ) {
+                            Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.action_import_config))
+                        }
 
-                    OutlinedButton(
-                        onClick = onExportJsonConfig,
-                        enabled = uiState.activeProfile != null,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(50.dp)
-                            .testTag("export_json_file_button"),
-                        shape = MaterialTheme.shapes.medium
-                    ) {
-                        Icon(Icons.Filled.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(stringResource(R.string.action_export_config))
+                        OutlinedButton(
+                            onClick = onExportJsonConfig,
+                            enabled = uiState.activeProfile != null,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                                .testTag("export_json_file_button"),
+                            shape = MaterialTheme.shapes.medium
+                        ) {
+                            Icon(Icons.Filled.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.action_export_config))
+                        }
                     }
                 }
             }

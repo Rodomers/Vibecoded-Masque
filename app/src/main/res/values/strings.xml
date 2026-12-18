@@ -94,4 +94,7 @@
     <string name="settings_reconnect_desc">Восстанавливать туннель при смене сети</string>
     <string name="action_export_config">Экспорт JSON</string>
     <string name="action_import_config">Импорт JSON</string>
+    <string name="settings_appearance_title">Оформление</string>
+    <string name="settings_appearance_desc">Выберите светлую, тёмную или системную тему</string>
+    <string name="action_toggle_theme">Переключить тему</string>
 </resources>

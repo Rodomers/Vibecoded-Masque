@@ -12,6 +12,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.CongestionControl
 import com.example.data.model.CoreSettings
 import com.example.data.model.SplitTunnelMode
+import com.example.data.model.ThemeMode
 import com.example.data.model.TransportMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -32,6 +33,11 @@ class MasquePreferences(private val context: Context) {
         val ENABLE_IPV6 = booleanPreferencesKey("enable_ipv6")
         val AUTO_RECONNECT = booleanPreferencesKey("auto_reconnect")
         val UPSTREAM_CORE_REPO = stringPreferencesKey("upstream_core_repo")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+    }
+
+    val themeMode: Flow<ThemeMode> = context.masqueDataStore.data.map { prefs ->
+        ThemeMode.fromCode(prefs[Keys.THEME_MODE])
     }
 
     val activeProfileId: Flow<Long?> = context.masqueDataStore.data.map { prefs ->
@@ -90,4 +96,8 @@ class MasquePreferences(private val context: Context) {
     }
 
     suspend fun getCoreSettingsNow(): CoreSettings = coreSettings.first()
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        context.masqueDataStore.edit { it[Keys.THEME_MODE] = mode.code }
+    }
 }

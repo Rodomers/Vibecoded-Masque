@@ -1,10 +1,12 @@
 package com.example.ui.screens
 
 import android.graphics.drawable.Drawable
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,6 +46,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -62,6 +65,10 @@ import com.example.R
 import com.example.data.model.InstalledAppInfo
 import com.example.data.model.SplitTunnelMode
 import com.example.ui.MasqueUiState
+import com.example.ui.components.AnimatedStatusText
+import com.example.ui.components.SmoothExpandVisibility
+import com.example.ui.components.StaggeredReveal
+import com.example.ui.components.pressScale
 
 @Composable
 fun SplitTunnelScreen(
@@ -124,39 +131,41 @@ fun SplitTunnelScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = stringResource(R.string.split_title),
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Row {
-                    IconButton(
-                        onClick = { showCustomPkgDialog = true },
-                        modifier = Modifier.testTag("add_custom_package_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Add,
-                            contentDescription = stringResource(R.string.split_add_custom_pkg),
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    IconButton(onClick = onReloadApps) {
-                        Icon(
-                            imageVector = Icons.Filled.Refresh,
-                            contentDescription = "Обновить список приложений",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+            StaggeredReveal(index = 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.split_title),
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Row {
+                        IconButton(
+                            onClick = { showCustomPkgDialog = true },
+                            modifier = Modifier.testTag("add_custom_package_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = stringResource(R.string.split_add_custom_pkg),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        IconButton(onClick = onReloadApps) {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = "Обновить список приложений",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
 
             // Reconnect Banner when rules changed during active VPN session
-            AnimatedVisibility(visible = uiState.splitDirtyWhileConnected) {
+            SmoothExpandVisibility(visible = uiState.splitDirtyWhileConnected) {
                 Surface(
                     shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.tertiaryContainer,
@@ -188,24 +197,26 @@ fun SplitTunnelScreen(
             }
 
             // Split Tunnel Mode Segmented Control
-            val modes = listOf(
-                SplitTunnelMode.ALL to stringResource(R.string.split_mode_all),
-                SplitTunnelMode.BYPASS to stringResource(R.string.split_mode_bypass),
-                SplitTunnelMode.INCLUDE to stringResource(R.string.split_mode_include)
-            )
-            SingleChoiceSegmentedButtonRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("split_mode_selector")
-            ) {
-                modes.forEachIndexed { index, (mode, label) ->
-                    SegmentedButton(
-                        selected = uiState.splitTunnelMode == mode,
-                        onClick = { onModeChanged(mode) },
-                        shape = SegmentedButtonDefaults.itemShape(index = index, count = modes.size),
-                        modifier = Modifier.testTag("split_mode_${mode.code}")
-                    ) {
-                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            StaggeredReveal(index = 1) {
+                val modes = listOf(
+                    SplitTunnelMode.ALL to stringResource(R.string.split_mode_all),
+                    SplitTunnelMode.BYPASS to stringResource(R.string.split_mode_bypass),
+                    SplitTunnelMode.INCLUDE to stringResource(R.string.split_mode_include)
+                )
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("split_mode_selector")
+                ) {
+                    modes.forEachIndexed { index, (mode, label) ->
+                        SegmentedButton(
+                            selected = uiState.splitTunnelMode == mode,
+                            onClick = { onModeChanged(mode) },
+                            shape = SegmentedButtonDefaults.itemShape(index = index, count = modes.size),
+                            modifier = Modifier.testTag("split_mode_${mode.code}")
+                        ) {
+                            Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }
@@ -216,51 +227,57 @@ fun SplitTunnelScreen(
                 SplitTunnelMode.BYPASS -> "Отмеченные приложения (${selectedSet.size}) пойдут напрямую в обход VPN."
                 SplitTunnelMode.INCLUDE -> "Только отмеченные приложения (${selectedSet.size}) будут использовать VPN."
             }
-            Text(
-                text = modeHelp,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            AnimatedStatusText(targetState = modeHelp, label = "split_mode_help") { help ->
+                Text(
+                    text = help,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
             // Search & Filter Row
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text(stringResource(R.string.split_search_hint)) },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Filled.Clear, contentDescription = "Очистить поиск")
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = MaterialTheme.shapes.medium,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("split_search_input")
-            )
+            StaggeredReveal(index = 2) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text(stringResource(R.string.split_search_hint)) },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Filled.Clear, contentDescription = "Очистить поиск")
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("split_search_input")
+                    )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FilterChip(
-                    selected = !showSelectedOnly,
-                    onClick = { showSelectedOnly = false },
-                    label = { Text("${stringResource(R.string.split_filter_all)} (${installedApps.size})") }
-                )
-                FilterChip(
-                    selected = showSelectedOnly,
-                    onClick = { showSelectedOnly = true },
-                    label = { Text("${stringResource(R.string.split_filter_selected)} (${selectedSet.size})") }
-                )
-                Spacer(modifier = Modifier.weight(1f))
-                if (selectedSet.isNotEmpty()) {
-                    TextButton(onClick = onClearSelection) {
-                        Text(stringResource(R.string.split_reset))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilterChip(
+                            selected = !showSelectedOnly,
+                            onClick = { showSelectedOnly = false },
+                            label = { Text("${stringResource(R.string.split_filter_all)} (${installedApps.size})") }
+                        )
+                        FilterChip(
+                            selected = showSelectedOnly,
+                            onClick = { showSelectedOnly = true },
+                            label = { Text("${stringResource(R.string.split_filter_selected)} (${selectedSet.size})") }
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        if (selectedSet.isNotEmpty()) {
+                            TextButton(onClick = onClearSelection) {
+                                Text(stringResource(R.string.split_reset))
+                            }
+                        }
                     }
                 }
             }
@@ -292,7 +309,8 @@ fun SplitTunnelScreen(
                             selectionActive = enabled,
                             onToggle = { checked ->
                                 onToggleApp(app.packageName, app.appName, checked)
-                            }
+                            },
+                            modifier = Modifier.animateItem()
                         )
                     }
                 }
@@ -316,31 +334,45 @@ private fun SplitAppRow(
     app: InstalledAppInfo,
     isSelected: Boolean,
     selectionActive: Boolean,
-    onToggle: (Boolean) -> Unit
+    onToggle: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val bgColor by animateColorAsState(
+        targetValue = if (isSelected && selectionActive) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        animationSpec = tween(200),
+        label = "split_row_bg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isSelected && selectionActive) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+        } else {
+            MaterialTheme.colorScheme.outlineVariant
+        },
+        animationSpec = tween(200),
+        label = "split_row_border"
+    )
+
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = if (isSelected && selectionActive) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f)
-            } else {
-                MaterialTheme.colorScheme.surface
-            }
-        ),
-        border = BorderStroke(
-            1.dp,
-            if (isSelected && selectionActive) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-            } else {
-                MaterialTheme.colorScheme.outlineVariant
-            }
-        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .pressScale(interactionSource, pressedScale = 0.985f),
+        colors = CardDefaults.cardColors(containerColor = bgColor),
+        border = BorderStroke(1.dp, borderColor),
         shape = MaterialTheme.shapes.medium
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(enabled = selectionActive) { onToggle(!isSelected) }
+                .clickable(
+                    enabled = selectionActive,
+                    interactionSource = interactionSource,
+                    indication = ripple()
+                ) { onToggle(!isSelected) }
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
