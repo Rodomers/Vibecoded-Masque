@@ -1,6 +1,8 @@
 package com.example.data.repository
 
+import com.example.BuildConfig
 import com.example.data.model.CoreReleaseInfo
+import com.example.updater.SemVerComparator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -54,16 +56,20 @@ class CoreUpdateChecker {
                     }
                 }
 
+                val remoteTag = json.optString("tag_name").ifBlank { "latest" }
+                val bundled = BuildConfig.BUNDLED_CORE_VERSION
                 CoreReleaseInfo(
                     repo = normalizedRepo,
-                    tagName = json.optString("tag_name").ifBlank { "latest" },
-                    releaseName = json.optString("name").ifBlank { json.optString("tag_name") },
+                    tagName = remoteTag,
+                    releaseName = json.optString("name").ifBlank { remoteTag },
                     publishedAt = json.optString("published_at").take(10),
                     htmlUrl = json.optString("html_url").ifBlank { "https://github.com/$normalizedRepo/releases" },
                     changelogSummary = json.optString("body").trim().take(280).ifBlank {
                         "Обновление ядра MASQUE CONNECT-IP."
                     },
-                    aarAssetName = aarAsset
+                    aarAssetName = aarAsset,
+                    bundledVersion = bundled,
+                    isOutdated = SemVerComparator.isNewer(remoteTag, bundled)
                 )
             }
         }
@@ -84,6 +90,7 @@ class CoreUpdateChecker {
             val json = JSONObject(resp.body?.string().orEmpty())
             val defaultBranch = json.optString("default_branch").ifBlank { "main" }
             val pushedAt = json.optString("pushed_at").take(10)
+            val bundled = BuildConfig.BUNDLED_CORE_VERSION
             return CoreReleaseInfo(
                 repo = normalizedRepo,
                 tagName = "branch:$defaultBranch",
@@ -93,7 +100,9 @@ class CoreUpdateChecker {
                 changelogSummary = json.optString("description").ifBlank {
                     "Соберите masque.aar из исходного кода ветки $defaultBranch с помощью gomobile bind."
                 },
-                aarAssetName = null
+                aarAssetName = null,
+                bundledVersion = bundled,
+                isOutdated = false
             )
         }
     }
@@ -103,10 +112,11 @@ class CoreUpdateChecker {
             .removePrefix("https://github.com/")
             .removePrefix("http://github.com/")
             .removePrefix("github.com/")
+            .removeSuffix(".git")
             .trim('/')
         val parts = cleaned.split("/")
         if (parts.size < 2 || !parts[0].matches(Regex("^[A-Za-z0-9_.-]+$")) || !parts[1].matches(Regex("^[A-Za-z0-9_.-]+$"))) {
-            throw IllegalArgumentException("Укажите репозиторий в формате owner/repo (например, tianfie/masque-vpn-mvp)")
+            throw IllegalArgumentException("Укажите репозиторий в формате owner/repo (например, Next1971/masque-vpn)")
         }
         return "${parts[0]}/${parts[1]}"
     }

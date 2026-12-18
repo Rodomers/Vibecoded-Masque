@@ -36,8 +36,8 @@ class GomobileMasqueCoreEngine private constructor(
 ) : MasqueCoreEngine {
 
     override val engineInfo: CoreEngineInfo = CoreEngineInfo(
-        engineName = "masque.aar (Next1971 Go / gomobile)",
-        version = "gomobile-v1",
+        engineName = "masque.aar (Next1971/masque-vpn)",
+        version = com.example.BuildConfig.BUNDLED_CORE_VERSION,
         protocolSpec = "RFC 9484 CONNECT-IP · QUIC H3 + H2 (mTLS)",
         isExternalGomobileAar = true,
         abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a",

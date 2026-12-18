@@ -25,6 +25,9 @@ import com.example.data.model.TunnelLogEntry
 import com.example.data.model.TunnelTrafficStats
 import com.example.data.model.VpnConnectionState
 import com.example.data.subscription.MasqueConfigParser
+import com.example.updater.AppUpdateConfig
+import com.example.updater.AppUpdateState
+import com.example.updater.GitHubAppUpdater
 import com.example.vpn.MasqueVpnService
 import com.example.vpn.VpnRuntimeState
 import kotlinx.coroutines.Dispatchers
@@ -93,6 +96,12 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
     private val _coreReleaseState = MutableStateFlow<CoreReleaseState>(CoreReleaseState.Idle)
     val coreReleaseState: StateFlow<CoreReleaseState> = _coreReleaseState.asStateFlow()
 
+    private val appUpdater = GitHubAppUpdater()
+    private val _appUpdateState = MutableStateFlow<AppUpdateState>(
+        if (AppUpdateConfig.isConfigured) AppUpdateState.Idle else AppUpdateState.Disabled
+    )
+    val appUpdateState: StateFlow<AppUpdateState> = _appUpdateState.asStateFlow()
+
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
@@ -159,6 +168,11 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         loadInstalledApps()
+        // Automatically check if bundled Next1971/masque-vpn core is outdated and if a newer app APK is published
+        checkCoreUpdates()
+        if (AppUpdateConfig.isConfigured) {
+            checkAppUpdates()
+        }
     }
 
     fun startVpnConnection() {
@@ -490,6 +504,21 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
             _coreReleaseState.value = result.fold(
                 onSuccess = { CoreReleaseState.Loaded(it) },
                 onFailure = { CoreReleaseState.Error(it.message ?: "Не удалось проверить релизы GitHub") }
+            )
+        }
+    }
+
+    fun checkAppUpdates() {
+        if (!AppUpdateConfig.isConfigured) {
+            _appUpdateState.value = AppUpdateState.Disabled
+            return
+        }
+        viewModelScope.launch {
+            _appUpdateState.value = AppUpdateState.Checking
+            val result = appUpdater.checkLatestAppRelease()
+            _appUpdateState.value = result.fold(
+                onSuccess = { AppUpdateState.Loaded(it) },
+                onFailure = { AppUpdateState.Error(it.message ?: "Не удалось проверить обновления приложения") }
             )
         }
     }

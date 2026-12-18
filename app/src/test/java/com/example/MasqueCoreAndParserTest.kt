@@ -375,6 +375,20 @@ class MasqueCoreAndParserTest {
         assertEquals(com.example.data.model.SplitTunnelMode.INCLUDE, reparsedJson.detectedMode)
     }
 
+    @Test
+    fun `detects outdated core and app releases via SemVerComparator and normalizes GitHub repo`() {
+        assertTrue(com.example.updater.SemVerComparator.isNewer("v2.4.0", "v2.3.0"))
+        assertTrue(com.example.updater.SemVerComparator.isNewer("v1.0.1", "1.0"))
+        assertTrue(com.example.updater.SemVerComparator.isNewer("v2.3.0", "v2.3.0-beta1"))
+        assertEquals(false, com.example.updater.SemVerComparator.isNewer("v2.3.0", "v2.3.0"))
+        assertEquals(false, com.example.updater.SemVerComparator.isNewer("v2.2.9", "v2.3.0"))
+        assertEquals(false, com.example.updater.SemVerComparator.isNewer("branch:main", "v2.3.0"))
+
+        val updater = com.example.updater.GitHubAppUpdater()
+        assertEquals("Next1971/masque-vpn", updater.normalizeRepo("https://github.com/Next1971/masque-vpn/"))
+        assertEquals("owner/my-app", updater.normalizeRepo("owner/my-app.git"))
+    }
+
     private data class RawH2Frame(val type: Int, val flags: Int, val streamId: Int, val payload: ByteArray)
 
     private fun readRawH2Frame(input: DataInputStream): RawH2Frame {

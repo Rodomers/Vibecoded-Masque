@@ -60,8 +60,10 @@ class MasquePreferences(private val context: Context) {
             enableEch = prefs[Keys.ENABLE_ECH] ?: true,
             enableIpv6 = prefs[Keys.ENABLE_IPV6] ?: false,
             autoReconnect = prefs[Keys.AUTO_RECONNECT] ?: true,
-            upstreamCoreRepo = prefs[Keys.UPSTREAM_CORE_REPO]?.ifBlank { "tianfie/masque-vpn-mvp" }
-                ?: "tianfie/masque-vpn-mvp"
+            upstreamCoreRepo = prefs[Keys.UPSTREAM_CORE_REPO]
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && !it.equals("tianfie/masque-vpn-mvp", ignoreCase = true) }
+                ?: "Next1971/masque-vpn"
         )
     }
 
@@ -95,7 +97,7 @@ class MasquePreferences(private val context: Context) {
             prefs[Keys.ENABLE_ECH] = updated.enableEch
             prefs[Keys.ENABLE_IPV6] = updated.enableIpv6
             prefs[Keys.AUTO_RECONNECT] = updated.autoReconnect
-            prefs[Keys.UPSTREAM_CORE_REPO] = updated.upstreamCoreRepo.trim().ifBlank { "tianfie/masque-vpn-mvp" }
+            prefs[Keys.UPSTREAM_CORE_REPO] = updated.upstreamCoreRepo.trim().ifBlank { "Next1971/masque-vpn" }
         }
     }
 

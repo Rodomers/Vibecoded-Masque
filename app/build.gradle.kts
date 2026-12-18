@@ -19,6 +19,12 @@ android {
     versionCode = 1
     versionName = "1.0"
 
+    // Адрес GitHub-репозитория приложения для проверки новых релизов APK (формат "owner/repo" или URL).
+    // Оставьте пустым "", чтобы отключить обновление приложения (например, при сборке для Google Play).
+    buildConfigField("String", "APP_UPDATE_GITHUB_REPO", "\"\"")
+    // Версия ядра Next1971/masque-vpn, из которой собран app/libs/masque.aar (для предупреждения об устаревании).
+    buildConfigField("String", "BUNDLED_CORE_VERSION", "\"v2.3.0\"")
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 

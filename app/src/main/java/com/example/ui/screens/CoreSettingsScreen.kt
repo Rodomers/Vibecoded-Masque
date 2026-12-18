@@ -30,12 +30,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.BrightnessAuto
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.SystemUpdateAlt
 import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -78,6 +80,8 @@ import com.example.ui.CoreReleaseState
 import com.example.ui.MasqueUiState
 import com.example.ui.components.AnimatedIconSwap
 import com.example.ui.components.StaggeredReveal
+import com.example.updater.AppUpdateSectionCard
+import com.example.updater.AppUpdateState
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -85,9 +89,11 @@ import kotlin.math.roundToInt
 fun CoreSettingsScreen(
     uiState: MasqueUiState,
     coreReleaseState: CoreReleaseState,
+    appUpdateState: AppUpdateState,
     onThemeModeChanged: (ThemeMode) -> Unit,
     onCoreBackendChanged: (CoreBackendMode) -> Unit,
     onCheckCoreUpdates: (String) -> Unit,
+    onCheckAppUpdates: () -> Unit,
     onUpdateUpstreamRepo: (String) -> Unit,
     onTransportChanged: (TransportMode) -> Unit,
     onMtuChanged: (Int) -> Unit,
@@ -386,24 +392,59 @@ fun CoreSettingsScreen(
                             when (state) {
                                 is CoreReleaseState.Loaded -> {
                                     val rel = state.info
+                                    val containerColor = if (rel.isOutdated) {
+                                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f)
+                                    } else {
+                                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                                    }
+                                    val contentColor = if (rel.isOutdated) {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    }
                                     Surface(
                                         shape = MaterialTheme.shapes.medium,
-                                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                                        modifier = Modifier.fillMaxWidth()
+                                        color = containerColor,
+                                        border = if (rel.isOutdated) {
+                                            BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f))
+                                        } else null,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("core_release_status_card")
                                     ) {
                                         Column(
                                             modifier = Modifier.padding(12.dp),
                                             verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (rel.isOutdated) Icons.Filled.WarningAmber else Icons.Filled.CheckCircle,
+                                                    contentDescription = null,
+                                                    tint = if (rel.isOutdated) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Text(
+                                                    text = if (rel.isOutdated) {
+                                                        "Ядро masque.aar устарело (${rel.bundledVersion} → ${rel.tagName})"
+                                                    } else {
+                                                        "Ядро актуально (${rel.bundledVersion} · релиз ${rel.tagName})"
+                                                    },
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = contentColor
+                                                )
+                                            }
                                             Text(
-                                                text = "${rel.repo} · ${rel.tagName}",
-                                                style = MaterialTheme.typography.titleSmall,
-                                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                                                text = "${rel.repo}${if (rel.publishedAt.isNotBlank()) " · ${rel.publishedAt}" else ""}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = contentColor.copy(alpha = 0.8f)
                                             )
                                             Text(
                                                 text = rel.changelogSummary,
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                                                color = contentColor
                                             )
                                             rel.aarAssetName?.let { asset ->
                                                 Text(
@@ -447,9 +488,19 @@ fun CoreSettingsScreen(
             }
             }
 
-            // Transport & Protocol Settings Card
+            // Isolated App Update Card (com.example.updater)
             item {
                 StaggeredReveal(index = 3) {
+                    AppUpdateSectionCard(
+                        updateState = appUpdateState,
+                        onCheckAppUpdate = onCheckAppUpdates
+                    )
+                }
+            }
+
+            // Transport & Protocol Settings Card
+            item {
+                StaggeredReveal(index = 4) {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -628,14 +679,14 @@ fun CoreSettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = "Чтобы обновить встроенный masque.aar из репозитория:",
+                        text = "Чтобы обновить встроенный masque.aar из github.com/Next1971/masque-vpn:",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = "1. Соберите новый masque.aar командой:\n   gomobile bind -target=android -o masque.aar ./mobile\n" +
-                            "2. Поместите файл masque.aar в каталог app/libs/ проекта.\n" +
-                            "3. Пересоберите APK/AAB — GomobileMasqueCoreEngine автоматически подключит обновлённое ядро без изменения кода приложения.",
+                        text = "1. Соберите новый masque.aar из репозитория Next1971/masque-vpn:\n   gomobile bind -target=android -o masque.aar ./mobile\n" +
+                            "2. Поместите masque.aar в app/libs/ и обновите BUNDLED_CORE_VERSION в app/build.gradle.kts.\n" +
+                            "3. Пересоберите APK — приложение автоматически снимет предупреждение об устаревании ядра.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

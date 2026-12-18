@@ -102,7 +102,7 @@ data class CoreSettings(
     val enableEch: Boolean = true,
     val enableIpv6: Boolean = false,
     val autoReconnect: Boolean = true,
-    val upstreamCoreRepo: String = "tianfie/masque-vpn-mvp"
+    val upstreamCoreRepo: String = "Next1971/masque-vpn"
 )
 
 data class TunnelTrafficStats(
@@ -141,7 +141,9 @@ data class CoreReleaseInfo(
     val publishedAt: String,
     val htmlUrl: String,
     val changelogSummary: String,
-    val aarAssetName: String? = null
+    val aarAssetName: String? = null,
+    val bundledVersion: String = "v2.3.0",
+    val isOutdated: Boolean = false
 )
 
 data class SubscriptionUserInfo(

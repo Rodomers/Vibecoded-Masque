@@ -62,6 +62,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.ThemeMode
 import com.example.data.model.VpnConnectionState
+import com.example.ui.CoreReleaseState
 import com.example.ui.MasqueViewModel
 import com.example.ui.components.AnimatedIconSwap
 import com.example.ui.components.directionalTabTransition
@@ -70,6 +71,7 @@ import com.example.ui.screens.SplitTunnelScreen
 import com.example.ui.screens.SubscriptionsScreen
 import com.example.ui.screens.TunnelScreen
 import com.example.ui.theme.MasqueVpnTheme
+import com.example.updater.AppUpdateState
 
 private enum class MainTab(
     val route: String,
@@ -149,6 +151,14 @@ private fun MasqueVpnRoot(
     val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
     val isLoadingApps by viewModel.isLoadingApps.collectAsStateWithLifecycle()
     val coreReleaseState by viewModel.coreReleaseState.collectAsStateWithLifecycle()
+    val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
+
+    val outdatedCoreBanner = (coreReleaseState as? CoreReleaseState.Loaded)?.info?.takeIf { it.isOutdated }?.let {
+        "Ядро masque.aar устарело (${it.bundledVersion} → ${it.tagName}). Нажмите для подробностей."
+    }
+    val appUpdateBanner = (appUpdateState as? AppUpdateState.Loaded)?.info?.takeIf { it.isUpdateAvailable }?.let {
+        "Доступно обновление приложения ${it.latestTag} (текущая v${it.currentVersion})."
+    }
 
     var currentTab by rememberSaveable { mutableStateOf(MainTab.TUNNEL) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -372,7 +382,9 @@ private fun MasqueVpnRoot(
                                     uiState.activeProfile?.let(viewModel::probeProfileLatency)
                                 },
                                 onSyncAllSubscriptions = viewModel::syncAllSubscriptions,
-                                onClearLogs = viewModel::clearLogs
+                                onClearLogs = viewModel::clearLogs,
+                                outdatedCoreBanner = outdatedCoreBanner,
+                                appUpdateBanner = appUpdateBanner
                             )
 
                             MainTab.SUBSCRIPTIONS -> SubscriptionsScreen(
@@ -417,9 +429,11 @@ private fun MasqueVpnRoot(
                             MainTab.CORE -> CoreSettingsScreen(
                                 uiState = uiState,
                                 coreReleaseState = coreReleaseState,
+                                appUpdateState = appUpdateState,
                                 onThemeModeChanged = viewModel::setThemeMode,
                                 onCoreBackendChanged = viewModel::updateCoreBackendMode,
                                 onCheckCoreUpdates = viewModel::checkCoreUpdates,
+                                onCheckAppUpdates = viewModel::checkAppUpdates,
                                 onUpdateUpstreamRepo = viewModel::updateUpstreamCoreRepo,
                                 onTransportChanged = viewModel::updateTransportMode,
                                 onMtuChanged = viewModel::updateMtu,
