@@ -168,12 +168,15 @@ class XrayLibV2rayCoreEngine private constructor(
 }
 
 /**
- * Reflection-bridged adapter for sing-box Android library `libbox.aar`
- * (`singbox-android/libbox` 1.12–1.14+ CommandServer API AND legacy `SagerNet/sing-box` 1.10–1.11 `Libbox.newService`).
+ * Reflection-bridged adapter for unified sing-box Android library `libbox*.aar`
+ * (`Leadaxe/sing-box-lx` CommandServer API — supports VLESS mlkem768x25519plus, XHTTP,
+ * AmneziaWG 2.0/3.x, Hysteria2, TUIC v5, MASQUE — plus legacy `SagerNet/sing-box` 1.10–1.11).
  */
 class SingBoxLibboxCoreEngine private constructor(
     private val appContext: Context,
-    private val libboxClass: Class<*>
+    private val libboxClass: Class<*>,
+    val bundledAarName: String = AAR_FILE_NAME,
+    val bundledVersionLabel: String = ""
 ) : MasqueCoreEngine {
 
     private val running = AtomicBoolean(false)
@@ -186,14 +189,23 @@ class SingBoxLibboxCoreEngine private constructor(
     private var activeDetachedTunFd: Int = -1
 
     override val engineInfo: CoreEngineInfo = CoreEngineInfo(
-        engineName = "sing-box (libbox.aar)",
+        engineName = "sing-box-lx (${bundledAarName.ifBlank { AAR_FILE_NAME }})",
         // Do NOT call Libbox.version() eagerly here — it initializes libgojni.so at app startup,
-        // which collides with libam-go.so if the user connects to AmneziaWG first!
-        version = "libbox",
-        protocolSpec = "Hysteria2 · TUIC v5 · VLESS · VMess · Trojan · SS · WireGuard",
+        // which collides with libam-go.so if the user connects to AmneziaWG fallback first!
+        version = bundledVersionLabel.ifBlank { "libbox" },
+        protocolSpec = "VLESS/mlkem/XHTTP · Hysteria2 · TUIC v5 · AmneziaWG 2.0/3.x · WG · MASQUE · VMess · Trojan · SS",
         isExternalGomobileAar = true,
         abi = "native",
-        capabilities = listOf("Hysteria2", "TUIC v5", "VLESS/Reality", "WS/gRPC", "VMess", "Trojan", "Shadowsocks", "WireGuard")
+        capabilities = listOf(
+            "VLESS/Reality/mlkem",
+            "XHTTP/WS/gRPC",
+            "Hysteria2",
+            "TUIC v5",
+            "AmneziaWG 2.0/3.x",
+            "WireGuard",
+            "MASQUE",
+            "VMess/Trojan/SS"
+        )
     )
 
     override suspend fun startTunnel(
@@ -224,13 +236,10 @@ class SingBoxLibboxCoreEngine private constructor(
 
         val useModernApi = newCommandServerMethod != null
 
-        // Fail fast with a clear message if a VLESS link uses Xray-only post-quantum encryption (mlkem768x25519plus)
+        // Leadaxe/sing-box-lx natively supports VLESS encryption (including mlkem768x25519plus).
         val vlessEnc = HybridMasqueCoreEngine.extractVlessEncryption(profile)
         if (vlessEnc.isNotBlank()) {
-            callbacks.onError(
-                "VLESS использует Xray-шифрование ($vlessEnc). sing-box поддерживает только encryption=none — для постквантового VLESS (mlkem768x25519plus) переключитесь на Xray-core (libv2ray.aar)."
-            )
-            return@withContext
+            callbacks.onLog(LogLevel.INFO, "VLESS с шифрованием $vlessEnc → sing-box-lx")
         }
 
         running.set(true)
@@ -497,12 +506,21 @@ class SingBoxLibboxCoreEngine private constructor(
 
     companion object {
         const val AAR_FILE_NAME = "libbox.aar"
-        const val REPO_URL = "https://github.com/singbox-android/libbox"
+        const val REPO_URL = "https://github.com/Leadaxe/sing-box-lx"
 
-        fun tryCreate(context: Context): SingBoxLibboxCoreEngine? {
+        fun tryCreate(
+            context: Context,
+            bundledAarName: String = AAR_FILE_NAME,
+            bundledVersionLabel: String = ""
+        ): SingBoxLibboxCoreEngine? {
             return runCatching {
                 val cls = Class.forName("io.nekohasekai.libbox.Libbox", false, context.classLoader)
-                SingBoxLibboxCoreEngine(context.applicationContext, cls)
+                SingBoxLibboxCoreEngine(
+                    appContext = context.applicationContext,
+                    libboxClass = cls,
+                    bundledAarName = bundledAarName.ifBlank { AAR_FILE_NAME },
+                    bundledVersionLabel = bundledVersionLabel.trim()
+                )
             }.getOrNull()
         }
     }

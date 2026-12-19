@@ -401,7 +401,7 @@ fun CoreSettingsScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                if (!hasXray) {
+                                if (!hasSingBox) {
                                     Surface(
                                         shape = MaterialTheme.shapes.small,
                                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
@@ -419,7 +419,31 @@ fun CoreSettingsScreen(
                                                 modifier = Modifier.size(16.dp)
                                             )
                                             Text(
-                                                text = "Ключи VLESS mlkem768x25519plus поддерживаются только в Xray-core (libv2ray.aar). В одном APK можно связать либо libv2ray.aar, либо libbox.aar.",
+                                                text = "Единое ядро Leadaxe/sing-box-lx (libbox*.aar) не найдено в cores/libs/ или app/libs/. Оно объединяет VLESS (включая mlkem768x25519plus и XHTTP), Hysteria2, TUIC v5 и AmneziaWG 2.0/3.x в одном файле.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Surface(
+                                        shape = MaterialTheme.shapes.small,
+                                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.CheckCircle,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "Активно единое ядро Leadaxe/sing-box-lx — поддержка VLESS mlkem768x25519plus, XHTTP, Hysteria2, TUIC v5 и AmneziaWG 2.0/3.x без дублирования Xray.",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -667,7 +691,7 @@ private fun CoreVersionsStatusCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "AmneziaWG, Xray-core и sing-box (только статус актуальности)",
+                        text = "sing-box-lx, AmneziaWG и Xray-core (только статус актуальности)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

@@ -45,7 +45,11 @@ class MasqueVpnApp : Application() {
         CrashReportStore.installUncaughtHandler(this, processName)
 
         // Core registry never triggers native JNI static initializers (Class.forName(..., false, ...))
-        coreEngine = MasqueCoreRegistry.createActiveEngine(this)
+        coreEngine = MasqueCoreRegistry.createActiveEngine(
+            context = this,
+            singBoxAarName = BuildConfig.SINGBOX_AAR_NAME,
+            singBoxBundledVersion = BuildConfig.SINGBOX_BUNDLED_VERSION
+        )
 
         // Isolated `:vpn` process: NEVER open Room DB, DataStore, WorkManager, or UI widgets here!
         if (VpnProcessIpc.isVpnProcess(this)) {

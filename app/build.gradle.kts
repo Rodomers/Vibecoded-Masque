@@ -106,43 +106,72 @@ dependencies {
   coreLibraryDesugaring(libs.desugar.jdk.libs)
   implementation(project(":cores"))
 
-  // Gomobile AARs (libv2ray.aar, libbox.aar) each bundle their own `go.Seq` + `libgojni.so`,
-  // so Android/Gradle can link at most ONE gomobile AAR per APK.
-  // Built-in MASQUE HTTP/2 and Maven AmneziaWG/WireGuard ALWAYS remain active alongside it.
+  // Gomobile AARs (libbox.aar from Leadaxe/sing-box-lx, or optional libv2ray.aar from Xray-core)
+  // each bundle their own `go.Seq` + `libgojni.so`, so Android/Gradle can link at most ONE per APK.
+  // Leadaxe/sing-box-lx already unifies VLESS (incl. mlkem768x25519plus & XHTTP), Hysteria2, TUIC v5,
+  // AmneziaWG 2.0/3.x, WireGuard, VMess, Trojan, Shadowsocks, and MASQUE inside a single AAR.
   val gomobileChoice = providers.gradleProperty("vpn.core.gomobileCore").orElse("auto").get().trim().lowercase()
-  val gomobilePrefixes = listOf("libbox", "libv2ray")
+  val gomobilePrefixes = listOf("libbox", "sing-box-lx", "singbox-lx", "libv2ray")
   fun isKnownGomobileAar(file: File): Boolean {
     val lower = file.name.lowercase()
-    return file.isFile && lower.endsWith(".aar") && gomobilePrefixes.any { lower == "$it.aar" || lower.startsWith("$it-") || lower.startsWith("${it}_") }
+    return file.isFile && lower.endsWith(".aar") && gomobilePrefixes.any {
+      lower == "$it.aar" || lower.startsWith("$it-") || lower.startsWith("${it}_")
+    }
   }
   val coreSearchDirs = listOf(file("${rootDir}/cores/libs"), file("libs"))
-  fun findCoreAar(prefix: String): File? {
+  fun findCoreAar(vararg prefixes: String): File? {
     for (dir in coreSearchDirs) {
-      val exact = File(dir, "$prefix.aar")
-      if (exact.isFile) return exact
-      val versioned = dir.listFiles { f ->
-        val lower = f.name.lowercase()
-        f.isFile && lower.endsWith(".aar") && (lower.startsWith("$prefix-") || lower.startsWith("${prefix}_"))
-      }?.sortedByDescending { it.name }?.firstOrNull()
-      if (versioned != null) return versioned
+      if (!dir.isDirectory) continue
+      for (prefix in prefixes) {
+        val exact = File(dir, "$prefix.aar")
+        if (exact.isFile) return exact
+        val versioned = dir.listFiles { f ->
+          val lower = f.name.lowercase()
+          f.isFile && lower.endsWith(".aar") && (lower.startsWith("$prefix-") || lower.startsWith("${prefix}_"))
+        }?.sortedByDescending { it.name }?.firstOrNull()
+        if (versioned != null) return versioned
+      }
     }
     return null
   }
+  fun extractSingBoxVersion(file: File?): String {
+    if (file == null) return ""
+    val base = file.name.removeSuffix(".aar").removeSuffix(".AAR")
+    return base
+      .removePrefix("libbox-legacy-").removePrefix("libbox-legacy_")
+      .removePrefix("libbox-").removePrefix("libbox_")
+      .removePrefix("sing-box-lx-").removePrefix("singbox-lx-")
+      .removePrefix("libbox")
+      .trim('-', '_', ' ')
+  }
 
-  val singBoxAar = findCoreAar("libbox")
+  val singBoxAar = findCoreAar("libbox", "sing-box-lx", "singbox-lx")
   val xrayAar = findCoreAar("libv2ray")
 
   val selectedGomobileAar = when (gomobileChoice) {
     "singbox", "libbox" -> singBoxAar ?: xrayAar
     "xray", "libv2ray" -> xrayAar ?: singBoxAar
     "none" -> null
-    else -> xrayAar ?: singBoxAar // auto: prefer Xray-core (supports VLESS mlkem768x25519plus) or sing-box
+    else -> singBoxAar ?: xrayAar // auto: prefer unified sing-box-lx (VLESS/mlkem/XHTTP/Hy2/TUIC/AWG/MASQUE)
+  }
+
+  val selectedIsSingBox = selectedGomobileAar != null &&
+    (selectedGomobileAar.name.lowercase().startsWith("libbox") ||
+      selectedGomobileAar.name.lowercase().startsWith("sing-box-lx") ||
+      selectedGomobileAar.name.lowercase().startsWith("singbox-lx"))
+  val detectedSingBoxVersion = if (selectedIsSingBox) extractSingBoxVersion(selectedGomobileAar) else ""
+
+  android.defaultConfig.apply {
+    buildConfigField("boolean", "SINGBOX_BUNDLED", selectedIsSingBox.toString())
+    buildConfigField("String", "SINGBOX_AAR_NAME", "\"${selectedGomobileAar?.name?.takeIf { selectedIsSingBox }.orEmpty()}\"")
+    buildConfigField("String", "SINGBOX_BUNDLED_VERSION", "\"$detectedSingBoxVersion\"")
+    buildConfigField("String", "ACTIVE_GOMOBILE_AAR_NAME", "\"${selectedGomobileAar?.name.orEmpty()}\"")
   }
 
   if (selectedGomobileAar != null) {
     logger.lifecycle(
-      "[VbPN :app] Active gomobile core: ${selectedGomobileAar.name} (vpn.core.gomobileCore=$gomobileChoice). " +
-        "Built-in MASQUE HTTP/2 + Maven AmneziaWG remain active."
+      "[VbPN :app] Active gomobile core: ${selectedGomobileAar.name} " +
+        "(version='${detectedSingBoxVersion.ifBlank { "unknown" }}', vpn.core.gomobileCore=$gomobileChoice)."
     )
     implementation(files(selectedGomobileAar))
   }

@@ -82,23 +82,61 @@ interface MasqueCoreEngine {
 
 /**
  * Multi-protocol open-source VPN engine dispatcher hosted in `:cores`:
- * - MASQUE (RFC 9484): Built-in HTTP/2 Extended CONNECT-IP
- * - AmneziaWG / WireGuard: Maven Central `com.zaneschepke:amneziawg-android:2.3.7`
- * - VLESS (incl. mlkem768x25519plus) / Reality / VMess / Trojan / SS / SOCKS5 / HTTP:
- *   `libv2ray.aar` (Xray-core) or `libbox.aar` (sing-box) with manual selector
- * - Hysteria2 / TUIC v5: `libbox.aar` (sing-box)
+ * - Unified primary core: `Leadaxe/sing-box-lx` (`libbox*.aar`) — VLESS (incl. mlkem768x25519plus),
+ *   XHTTP/WS/gRPC, Hysteria2, TUIC v5, AmneziaWG 2.0/3.x, WireGuard, VMess, Trojan, SS, MASQUE.
+ * - MASQUE (RFC 9484): Built-in HTTP/2 Extended CONNECT-IP (zero-weight fallback for Basic Auth / no libbox).
+ * - AmneziaWG / WireGuard fallback: Maven Central `com.zaneschepke:amneziawg-android:2.3.7` (third-party fork).
+ * - Optional fallback: Xray-core `libv2ray.aar` (disabled by default to avoid core duplication).
  */
 class HybridMasqueCoreEngine(
     private val http2Engine: NativeMasqueCoreEngine = NativeMasqueCoreEngine(),
     private val xrayEngine: XrayLibV2rayCoreEngine? = null,
     private val singBoxEngine: SingBoxLibboxCoreEngine? = null,
-    private val amneziaWgEngine: AmneziaWgCoreEngine? = null
+    private val amneziaWgEngine: AmneziaWgCoreEngine? = null,
+    private val singBoxAarName: String = "",
+    private val singBoxBundledVersion: String = ""
 ) : MasqueCoreEngine {
 
     @Volatile
     private var activeDelegate: MasqueCoreEngine? = null
 
+    private val effectiveSingBoxAarName: String =
+        singBoxAarName.ifBlank { singBoxEngine?.bundledAarName.orEmpty() }.ifBlank { SingBoxLibboxCoreEngine.AAR_FILE_NAME }
+
+    private val effectiveSingBoxVersion: String =
+        singBoxBundledVersion.ifBlank { singBoxEngine?.bundledVersionLabel.orEmpty() }
+
     override val supportedCores: List<SupportedCoreEntry> = listOf(
+        SupportedCoreEntry(
+            id = "singbox_libbox",
+            name = "sing-box-lx (единое ядро)",
+            protocols = listOf(
+                VpnProtocol.VLESS,
+                VpnProtocol.HYSTERIA2,
+                VpnProtocol.TUIC,
+                VpnProtocol.AMNEZIA_WG,
+                VpnProtocol.WIREGUARD,
+                VpnProtocol.VMESS,
+                VpnProtocol.TROJAN,
+                VpnProtocol.SHADOWSOCKS,
+                VpnProtocol.SOCKS,
+                VpnProtocol.HTTP
+            ),
+            isBundled = singBoxEngine != null,
+            aarFileName = effectiveSingBoxAarName,
+            repoUrl = SingBoxLibboxCoreEngine.REPO_URL,
+            statusLabel = if (singBoxEngine != null) {
+                buildString {
+                    append("Подключено (")
+                    append(effectiveSingBoxAarName)
+                    append(") · VLESS/mlkem/XHTTP, Hy2, TUIC v5, AmneziaWG 2.0/3.x")
+                }
+            } else {
+                "Файл libbox*.aar не найден в cores/libs/ или app/libs/ (Leadaxe/sing-box-lx)"
+            },
+            source = CoreSourceType.LOCAL_AAR,
+            versionLabel = effectiveSingBoxVersion.ifBlank { if (singBoxEngine != null) "libbox" else "" }
+        ),
         SupportedCoreEntry(
             id = "masque_builtin_h2",
             name = "Встроенное ядро MASQUE (HTTP/2 CONNECT-IP)",
@@ -112,22 +150,24 @@ class HybridMasqueCoreEngine(
         ),
         SupportedCoreEntry(
             id = "amneziawg_go",
-            name = "AmneziaWG / WireGuard Go",
+            name = "AmneziaWG / WireGuard Go (резерв)",
             protocols = listOf(VpnProtocol.AMNEZIA_WG, VpnProtocol.WIREGUARD),
             isBundled = amneziaWgEngine != null,
             aarFileName = AmneziaWgCoreEngine.MAVEN_ARTIFACT,
             repoUrl = AmneziaWgCoreEngine.REPO_URL,
-            statusLabel = if (amneziaWgEngine != null) {
-                "Подключено из Maven Central · активно"
-            } else {
-                "Включите vpn.core.enableAmneziaWg=true в gradle.properties"
+            statusLabel = when {
+                amneziaWgEngine != null && singBoxEngine != null ->
+                    "Резервный форк Maven 2.3.7; при наличии sing-box-lx используется libbox"
+                amneziaWgEngine != null ->
+                    "Форк Maven Central 2.3.7 (официального amnezia-vpn в Maven нет)"
+                else -> "Отключено (vpn.core.enableAmneziaWg=false)"
             },
             source = CoreSourceType.MAVEN_CENTRAL,
             versionLabel = BuildConfig.AMNEZIAWG_VERSION
         ),
         SupportedCoreEntry(
             id = "xray_libv2ray",
-            name = "Xray-core (AndroidLibXrayLite)",
+            name = "Xray-core (опциональный резерв)",
             protocols = listOf(
                 VpnProtocol.VLESS,
                 VpnProtocol.VMESS,
@@ -141,58 +181,37 @@ class HybridMasqueCoreEngine(
             aarFileName = XrayLibV2rayCoreEngine.AAR_FILE_NAME,
             repoUrl = XrayLibV2rayCoreEngine.REPO_URL,
             statusLabel = when {
-                xrayEngine != null -> "Подключено из cores/libs/ · поддерживает mlkem768x25519plus"
-                singBoxEngine != null -> "Не подключено (1 gomobile .aar на APK); для mlkem768x25519plus нужен libv2ray.aar"
-                else -> "Скачайте командой: ./gradlew :cores:downloadVpnCores"
+                xrayEngine != null -> "Подключено из cores/libs/ · резервный движок VLESS/Xray"
+                singBoxEngine != null -> "Не требуется: Leadaxe/sing-box-lx уже включает VLESS/mlkem/XHTTP"
+                else -> "Опционально: ./gradlew :cores:downloadVpnCores (по умолчанию выключено)"
             },
             source = CoreSourceType.GITHUB_RELEASE,
             versionLabel = BuildConfig.XRAY_RELEASE_TAG.ifBlank { "v26.12.11" }
-        ),
-        SupportedCoreEntry(
-            id = "singbox_libbox",
-            name = "sing-box (libbox)",
-            protocols = listOf(
-                VpnProtocol.HYSTERIA2,
-                VpnProtocol.TUIC,
-                VpnProtocol.VLESS,
-                VpnProtocol.VMESS,
-                VpnProtocol.TROJAN,
-                VpnProtocol.SHADOWSOCKS,
-                VpnProtocol.WIREGUARD,
-                VpnProtocol.SOCKS,
-                VpnProtocol.HTTP
-            ),
-            isBundled = singBoxEngine != null,
-            aarFileName = SingBoxLibboxCoreEngine.AAR_FILE_NAME,
-            repoUrl = SingBoxLibboxCoreEngine.REPO_URL,
-            statusLabel = if (singBoxEngine != null) {
-                "Подключено · активно (CommandServer / libbox 1.12–1.14, без mlkem)"
-            } else {
-                "Положите libbox.aar в cores/libs/ (см. cores/README_CORES.md)"
-            },
-            source = CoreSourceType.LOCAL_AAR,
-            versionLabel = "libbox"
         )
     )
 
     override val engineInfo: CoreEngineInfo = run {
-        val activeCores = mutableListOf("HTTP/2 CONNECT-IP")
-        if (amneziaWgEngine != null) activeCores.add("AmneziaWG")
+        val activeCores = mutableListOf<String>()
+        if (singBoxEngine != null) activeCores.add("sing-box-lx")
+        activeCores.add("HTTP/2 CONNECT-IP")
+        if (amneziaWgEngine != null) activeCores.add("AWG 2.3.7")
         if (xrayEngine != null) activeCores.add("Xray-core")
-        if (singBoxEngine != null) activeCores.add("sing-box")
 
         http2Engine.engineInfo.copy(
             engineName = activeCores.joinToString(" + "),
-            protocolSpec = "MASQUE · AmneziaWG/WG · VLESS/Reality/mlkem · VMess · Trojan · SS · Hy2 · TUIC",
-            isExternalGomobileAar = xrayEngine != null || singBoxEngine != null,
+            version = effectiveSingBoxVersion.ifBlank { http2Engine.engineInfo.version },
+            protocolSpec = "MASQUE · VLESS/Reality/mlkem/XHTTP · Hy2 · TUIC v5 · AmneziaWG 2.0/3.x · WG · VMess · Trojan · SS",
+            isExternalGomobileAar = singBoxEngine != null || xrayEngine != null,
             capabilities = buildList {
-                add("HTTP/2 CONNECT-IP")
-                if (amneziaWgEngine != null) add("AmneziaWG / WireGuard")
-                if (xrayEngine != null) {
-                    add("Xray-core")
+                if (singBoxEngine != null) {
+                    add("sing-box-lx")
                     add("mlkem768x25519plus")
+                    add("XHTTP")
+                    add("AmneziaWG 2.0/3.x")
                 }
-                if (singBoxEngine != null) add("sing-box")
+                add("HTTP/2 CONNECT-IP")
+                if (amneziaWgEngine != null) add("AWG Maven 2.3.7")
+                if (xrayEngine != null) add("Xray-core")
                 add("mTLS")
                 add("ECH")
             }
@@ -258,24 +277,32 @@ class HybridMasqueCoreEngine(
             VpnProtocol.HTTP -> selectProxyCore(profile, settings, callbacks)
             VpnProtocol.HYSTERIA2, VpnProtocol.TUIC -> {
                 if (singBoxEngine != null) {
-                    callbacks.onLog(LogLevel.INFO, "Маршрутизация ${profile.vpnProtocol.displayName} через ядро sing-box (libbox.aar)")
+                    callbacks.onLog(LogLevel.INFO, "Маршрутизация ${profile.vpnProtocol.displayName} через ядро sing-box-lx ($effectiveSingBoxAarName)")
                     SelectionResult(singBoxEngine)
                 } else {
                     SelectionResult(null, buildMissingCoreErrorMessage(profile.vpnProtocol))
                 }
             }
             VpnProtocol.AMNEZIA_WG -> {
-                if (amneziaWgEngine != null) {
-                    callbacks.onLog(LogLevel.INFO, "Маршрутизация AmneziaWG через встроенный Maven-модуль amneziawg-android")
-                    SelectionResult(amneziaWgEngine)
-                } else {
-                    SelectionResult(null, buildMissingCoreErrorMessage(profile.vpnProtocol))
+                when {
+                    singBoxEngine != null && settings.coreBackendMode != CoreBackendMode.XRAY -> {
+                        callbacks.onLog(LogLevel.INFO, "Маршрутизация AmneziaWG 2.0/3.x через единое ядро sing-box-lx ($effectiveSingBoxAarName)")
+                        SelectionResult(singBoxEngine)
+                    }
+                    amneziaWgEngine != null -> {
+                        callbacks.onLog(LogLevel.INFO, "Маршрутизация AmneziaWG через резервный Maven-модуль amneziawg-android (${BuildConfig.AMNEZIAWG_VERSION})")
+                        SelectionResult(amneziaWgEngine)
+                    }
+                    else -> SelectionResult(null, buildMissingCoreErrorMessage(profile.vpnProtocol))
                 }
             }
             VpnProtocol.WIREGUARD -> {
                 when {
+                    singBoxEngine != null && settings.coreBackendMode != CoreBackendMode.XRAY -> {
+                        callbacks.onLog(LogLevel.INFO, "Маршрутизация WireGuard через единое ядро sing-box-lx ($effectiveSingBoxAarName)")
+                        SelectionResult(singBoxEngine)
+                    }
                     amneziaWgEngine != null -> SelectionResult(amneziaWgEngine)
-                    singBoxEngine != null -> SelectionResult(singBoxEngine)
                     xrayEngine != null -> SelectionResult(xrayEngine)
                     else -> SelectionResult(null, buildMissingCoreErrorMessage(profile.vpnProtocol))
                 }
@@ -289,13 +316,13 @@ class HybridMasqueCoreEngine(
         callbacks: CoreEventCallbacks
     ): SelectionResult {
         val vlessEncryption = extractVlessEncryption(profile)
-        val requiresXrayMlkem = isMlkemVless(profile)
+        val hasVlessEncryption = isMlkemVless(profile)
 
         return when (settings.coreBackendMode) {
             CoreBackendMode.XRAY -> {
                 if (xrayEngine != null) {
-                    if (requiresXrayMlkem) {
-                        callbacks.onLog(LogLevel.INFO, "VLESS ($vlessEncryption) → маршрутизация через Xray-core (libv2ray.aar)")
+                    if (hasVlessEncryption) {
+                        callbacks.onLog(LogLevel.INFO, "VLESS ($vlessEncryption) → вручную выбрано Xray-core (libv2ray.aar)")
                     } else {
                         callbacks.onLog(LogLevel.INFO, "Вручную выбрано ядро Xray-core (libv2ray.aar) для ${profile.vpnProtocol.displayName}")
                     }
@@ -303,7 +330,7 @@ class HybridMasqueCoreEngine(
                 } else {
                     SelectionResult(
                         engine = null,
-                        errorMessage = "В настройках выбрано ядро Xray-core, но этот APK собран без libv2ray.aar (задайте vpn.core.gomobileCore=xray в gradle.properties)."
+                        errorMessage = "В настройках выбрано ядро Xray-core, но этот APK собран без libv2ray.aar (по умолчанию используется единое ядро Leadaxe/sing-box-lx)."
                     )
                 }
             }
@@ -311,38 +338,29 @@ class HybridMasqueCoreEngine(
                 if (singBoxEngine == null) {
                     return SelectionResult(
                         engine = null,
-                        errorMessage = "В настройках выбрано ядро sing-box, но этот APK собран без libbox.aar (задайте vpn.core.gomobileCore=singbox в gradle.properties)."
+                        errorMessage = "В настройках выбрано ядро sing-box-lx, но файл libbox*.aar не найден в cores/libs/ или app/libs/."
                     )
                 }
-                if (requiresXrayMlkem) {
-                    return SelectionResult(
-                        engine = null,
-                        errorMessage = "Профиль VLESS использует шифрование $vlessEncryption (mlkem768x25519plus). Официальный sing-box его не поддерживает — переключите ядро на Xray-core (libv2ray.aar) или выберите режим «Авто»."
-                    )
+                if (hasVlessEncryption) {
+                    callbacks.onLog(LogLevel.INFO, "Вручную выбрано sing-box-lx ($effectiveSingBoxAarName) для VLESS ($vlessEncryption)")
+                } else {
+                    callbacks.onLog(LogLevel.INFO, "Вручную выбрано ядро sing-box-lx ($effectiveSingBoxAarName) для ${profile.vpnProtocol.displayName}")
                 }
-                callbacks.onLog(LogLevel.INFO, "Вручную выбрано ядро sing-box (libbox.aar) для ${profile.vpnProtocol.displayName}")
                 SelectionResult(singBoxEngine)
             }
             CoreBackendMode.AUTO -> {
                 when {
-                    xrayEngine != null -> {
-                        if (requiresXrayMlkem) {
-                            callbacks.onLog(LogLevel.INFO, "Автовыбор: VLESS ($vlessEncryption) → Xray-core (libv2ray.aar)")
-                        } else {
-                            callbacks.onLog(LogLevel.INFO, "Маршрутизация ${profile.vpnProtocol.displayName} через ядро Xray-core (libv2ray.aar)")
-                        }
-                        SelectionResult(xrayEngine)
-                    }
                     singBoxEngine != null -> {
-                        if (requiresXrayMlkem) {
-                            SelectionResult(
-                                engine = null,
-                                errorMessage = "Профиль VLESS использует постквантовое шифрование $vlessEncryption (mlkem768x25519plus), которое не поддерживается sing-box. Соберите APK с Xray-core (libv2ray.aar, vpn.core.gomobileCore=xray)."
-                            )
+                        if (hasVlessEncryption) {
+                            callbacks.onLog(LogLevel.INFO, "Автовыбор: VLESS ($vlessEncryption) → sing-box-lx ($effectiveSingBoxAarName)")
                         } else {
-                            callbacks.onLog(LogLevel.INFO, "Маршрутизация ${profile.vpnProtocol.displayName} через ядро sing-box (libbox.aar)")
-                            SelectionResult(singBoxEngine)
+                            callbacks.onLog(LogLevel.INFO, "Маршрутизация ${profile.vpnProtocol.displayName} через единое ядро sing-box-lx ($effectiveSingBoxAarName)")
                         }
+                        SelectionResult(singBoxEngine)
+                    }
+                    xrayEngine != null -> {
+                        callbacks.onLog(LogLevel.INFO, "Резервная маршрутизация ${profile.vpnProtocol.displayName} через Xray-core (libv2ray.aar)")
+                        SelectionResult(xrayEngine)
                     }
                     else -> SelectionResult(null, buildMissingCoreErrorMessage(profile.vpnProtocol))
                 }
@@ -353,13 +371,13 @@ class HybridMasqueCoreEngine(
     private fun buildMissingCoreErrorMessage(protocol: VpnProtocol): String {
         return when (protocol) {
             VpnProtocol.HYSTERIA2, VpnProtocol.TUIC ->
-                "Протокол ${protocol.displayName} импортирован, но требует ядро sing-box: соберите ${SingBoxLibboxCoreEngine.AAR_FILE_NAME} (инструкция в cores/README_CORES.md) и поместите в cores/libs/ при сборке."
+                "Протокол ${protocol.displayName} требует единое ядро Leadaxe/sing-box-lx: положите libbox*.aar в cores/libs/ (или app/libs/) и пересоберите проект."
             VpnProtocol.AMNEZIA_WG ->
-                "Протокол AmneziaWG отключён в сборке: установите vpn.core.enableAmneziaWg=true в gradle.properties и пересоберите проект."
+                "Протокол AmneziaWG требует libbox*.aar (Leadaxe/sing-box-lx, рекомендуется для AWG 2.0/3.x) либо включённого vpn.core.enableAmneziaWg=true."
             VpnProtocol.WIREGUARD ->
-                "Протокол WireGuard требует включения vpn.core.enableAmneziaWg=true в gradle.properties (или libbox.aar / libv2ray.aar в cores/libs/)."
+                "Протокол WireGuard требует libbox*.aar (Leadaxe/sing-box-lx) или vpn.core.enableAmneziaWg=true в gradle.properties."
             else ->
-                "Протокол ${protocol.displayName} импортирован, но требует ядро Xray-core: выполните `./gradlew :cores:downloadVpnCores` (скачает ${XrayLibV2rayCoreEngine.AAR_FILE_NAME} в cores/libs/) и пересоберите APK."
+                "Протокол ${protocol.displayName} требует единое ядро Leadaxe/sing-box-lx: скачайте libbox*.aar с github.com/Leadaxe/sing-box-lx в cores/libs/ и пересоберите APK."
         }
     }
 
@@ -399,12 +417,22 @@ class HybridMasqueCoreEngine(
 }
 
 object MasqueCoreRegistry {
-    fun createActiveEngine(context: Context): MasqueCoreEngine {
+    fun createActiveEngine(
+        context: Context,
+        singBoxAarName: String = "",
+        singBoxBundledVersion: String = ""
+    ): MasqueCoreEngine {
         return HybridMasqueCoreEngine(
             http2Engine = NativeMasqueCoreEngine(),
             xrayEngine = XrayLibV2rayCoreEngine.tryCreate(context),
-            singBoxEngine = SingBoxLibboxCoreEngine.tryCreate(context),
-            amneziaWgEngine = AmneziaWgCoreEngine.tryCreate(context)
+            singBoxEngine = SingBoxLibboxCoreEngine.tryCreate(
+                context = context,
+                bundledAarName = singBoxAarName,
+                bundledVersionLabel = singBoxBundledVersion
+            ),
+            amneziaWgEngine = AmneziaWgCoreEngine.tryCreate(context),
+            singBoxAarName = singBoxAarName,
+            singBoxBundledVersion = singBoxBundledVersion
         )
     }
 }

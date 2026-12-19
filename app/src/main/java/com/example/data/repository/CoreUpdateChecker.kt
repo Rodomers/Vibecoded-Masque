@@ -10,14 +10,15 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
  * Read-only upstream version checker for all non-MASQUE VPN cores bundled or supported in `:cores`:
- * - AmneziaWG / WireGuard (`com.zaneschepke:amneziawg-android` via Maven Central metadata)
- * - Xray-core (`2dust/AndroidLibXrayLite` via GitHub Releases API)
- * - sing-box (`singbox-android/libbox` via GitHub Releases API, fallback `SagerNet/sing-box`)
+ * - sing-box-lx (`Leadaxe/sing-box-lx` via GitHub Releases API, with pre-release fallback)
+ * - AmneziaWG / WireGuard (`amnezia-vpn/amneziawg-android` official GitHub Releases vs Maven fork `2.3.7`)
+ * - Xray-core (`2dust/AndroidLibXrayLite` via GitHub Releases API — optional fallback)
  *
  * Intentionally never prompts to download or dynamically update native `.aar` / `.so` binaries.
  */
@@ -33,15 +34,43 @@ class CoreUpdateChecker {
     ): List<CoreVersionStatus> = coroutineScope {
         val byId = supportedCores.associateBy { it.id }
 
+        val singBoxDeferred = async(Dispatchers.IO) {
+            val entry = byId["singbox_libbox"]
+            val bundled = entry?.isBundled == true
+            val detectedVersion = entry?.versionLabel?.trim().orEmpty()
+                .takeIf { it.isNotBlank() && !it.equals("libbox", ignoreCase = true) }
+            val aarName = entry?.aarFileName?.takeIf { it.isNotBlank() } ?: "libbox.aar"
+            // Never call Libbox.version() eagerly in the UI process (would load libgojni.so).
+            // Use the version extracted by Gradle from the bundled `libbox-<ver>.aar` filename.
+            val installed = when {
+                !bundled -> "не подключено"
+                detectedVersion != null -> "$detectedVersion ($aarName)"
+                else -> "подключено ($aarName, версия не в имени)"
+            }
+            val latest = fetchGithubLatestTag(SINGBOX_LX_LATEST_RELEASE_API)
+                ?: fetchGithubLatestTag(SINGBOX_LX_RELEASES_LIST_API)
+            buildStatus(
+                coreId = "singbox_libbox",
+                name = "sing-box-lx (единое ядро)",
+                sourceLabel = "Leadaxe/sing-box-lx",
+                installedVersion = installed,
+                latestVersion = latest,
+                isBundled = bundled,
+                comparableInstalledVersion = detectedVersion.takeIf { bundled }
+            )
+        }
+
         val awgDeferred = async(Dispatchers.IO) {
             val entry = byId["amneziawg_go"]
             val installed = entry?.versionLabel?.takeIf { it.isNotBlank() } ?: "2.3.7"
             val bundled = entry?.isBundled == true
-            val latest = fetchMavenLatestVersion(AMNEZIAWG_MAVEN_METADATA_URL)
+            val latest = fetchGithubLatestTag(AMNEZIAWG_OFFICIAL_LATEST_API)
+                ?: fetchGithubLatestTag(AMNEZIAWG_OFFICIAL_LIST_API)
+                ?: fetchMavenLatestVersion(AMNEZIAWG_MAVEN_METADATA_URL)
             buildStatus(
                 coreId = "amneziawg_go",
-                name = "AmneziaWG / WireGuard",
-                sourceLabel = "Maven Central",
+                name = "AmneziaWG / WireGuard (резерв)",
+                sourceLabel = "Maven $installed (форк) · GitHub (офиц.)",
                 installedVersion = installed,
                 latestVersion = latest,
                 isBundled = bundled,
@@ -55,12 +84,12 @@ class CoreUpdateChecker {
             val installed = if (bundled) {
                 entry.versionLabel.takeIf { it.isNotBlank() } ?: "v26.12.11"
             } else {
-                "не подключено"
+                "не подключено (опционально)"
             }
             val latest = fetchGithubLatestTag(XRAY_RELEASES_API)
             buildStatus(
                 coreId = "xray_libv2ray",
-                name = "Xray-core (libv2ray.aar)",
+                name = "Xray-core (резерв)",
                 sourceLabel = "GitHub Releases",
                 installedVersion = installed,
                 latestVersion = latest,
@@ -69,26 +98,7 @@ class CoreUpdateChecker {
             )
         }
 
-        val singBoxDeferred = async(Dispatchers.IO) {
-            val entry = byId["singbox_libbox"]
-            val bundled = entry?.isBundled == true
-            // Do NOT call Libbox.version() eagerly in the UI process (would load libgojni.so).
-            val installed = if (bundled) "подключено (libbox)" else "не подключено"
-            val latest = fetchGithubLatestTag(SINGBOX_LIBBOX_RELEASES_API)
-                ?: fetchGithubLatestTag(SINGBOX_UPSTREAM_RELEASES_API)
-            buildStatus(
-                coreId = "singbox_libbox",
-                name = "sing-box (libbox.aar)",
-                sourceLabel = "GitHub Releases",
-                installedVersion = installed,
-                latestVersion = latest,
-                isBundled = bundled,
-                // Without eager Libbox.version(), we can't safely SemVer-compare an unversioned local libbox.aar
-                comparableInstalledVersion = null
-            )
-        }
-
-        listOf(awgDeferred.await(), xrayDeferred.await(), singBoxDeferred.await())
+        listOf(singBoxDeferred.await(), awgDeferred.await(), xrayDeferred.await())
     }
 
     private fun buildStatus(
@@ -142,21 +152,43 @@ class CoreUpdateChecker {
                 .build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
-                val json = JSONObject(resp.body?.string().orEmpty())
-                json.optString("tag_name").trim().takeIf { it.isNotBlank() }
+                parseLatestTagFromReleasesJson(resp.body?.string().orEmpty())
             }
         }.getOrNull()
     }
 
     companion object {
+        const val SINGBOX_LX_LATEST_RELEASE_API =
+            "https://api.github.com/repos/Leadaxe/sing-box-lx/releases/latest"
+        const val SINGBOX_LX_RELEASES_LIST_API =
+            "https://api.github.com/repos/Leadaxe/sing-box-lx/releases?per_page=1"
+        const val AMNEZIAWG_OFFICIAL_LATEST_API =
+            "https://api.github.com/repos/amnezia-vpn/amneziawg-android/releases/latest"
+        const val AMNEZIAWG_OFFICIAL_LIST_API =
+            "https://api.github.com/repos/amnezia-vpn/amneziawg-android/releases?per_page=1"
         const val AMNEZIAWG_MAVEN_METADATA_URL =
             "https://repo1.maven.org/maven2/com/zaneschepke/amneziawg-android/maven-metadata.xml"
         const val XRAY_RELEASES_API =
             "https://api.github.com/repos/2dust/AndroidLibXrayLite/releases/latest"
-        const val SINGBOX_LIBBOX_RELEASES_API =
-            "https://api.github.com/repos/singbox-android/libbox/releases/latest"
-        const val SINGBOX_UPSTREAM_RELEASES_API =
-            "https://api.github.com/repos/SagerNet/sing-box/releases/latest"
+
+        /**
+         * Extracts `tag_name` from either a GitHub `/releases/latest` JSON object
+         * or a `/releases?per_page=1` JSON array (covers pre-release-only repos).
+         */
+        fun parseLatestTagFromReleasesJson(body: String): String? {
+            val trimmed = body.trim()
+            if (trimmed.isEmpty()) return null
+            return runCatching {
+                when {
+                    trimmed.startsWith("{") -> JSONObject(trimmed).optString("tag_name")
+                    trimmed.startsWith("[") -> {
+                        val arr = JSONArray(trimmed)
+                        if (arr.length() > 0) arr.optJSONObject(0)?.optString("tag_name").orEmpty() else ""
+                    }
+                    else -> ""
+                }.trim().takeIf { it.isNotBlank() }
+            }.getOrNull()
+        }
 
         /**
          * Extracts `<release>` (falling back to `<latest>`) from standard Maven metadata XML.

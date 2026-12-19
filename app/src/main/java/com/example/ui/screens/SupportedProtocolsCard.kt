@@ -131,7 +131,7 @@ internal fun SupportedProtocolsCard(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "AmneziaWG/WG подтягивается из Maven Central автоматически; Xray-core (включая VLESS mlkem768x25519plus) скачивается командой `./gradlew :cores:downloadVpnCores`.",
+                    text = "Рекомендуется единый libbox*.aar из Leadaxe/sing-box-lx (VLESS/mlkem/XHTTP, Hy2, TUIC v5, AmneziaWG 2.0/3.x, MASQUE). Maven AWG 2.3.7 и Xray-core оставлены как резерв.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

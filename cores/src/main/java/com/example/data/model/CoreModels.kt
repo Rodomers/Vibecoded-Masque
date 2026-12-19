@@ -30,17 +30,17 @@ enum class CoreBackendMode(val code: String, val labelRu: String, val descriptio
     AUTO(
         code = "auto",
         labelRu = "Авто",
-        descriptionRu = "Автовыбор: Xray-core для VLESS (включая mlkem768x25519plus), sing-box для Hysteria2 и TUIC v5"
+        descriptionRu = "Единое ядро Leadaxe/sing-box-lx (VLESS/mlkem/XHTTP, Hy2, TUIC v5, AmneziaWG 2.0/3.x); Xray и AWG 2.3.7 — резерв"
+    ),
+    SINGBOX(
+        code = "singbox",
+        labelRu = "sing-box-lx",
+        descriptionRu = "Вручную Leadaxe/sing-box-lx (libbox*.aar): VLESS/Reality/mlkem, XHTTP, Hy2, TUIC v5, AmneziaWG 2.0/3.x, VMess, Trojan, SS"
     ),
     XRAY(
         code = "xray",
         labelRu = "Xray-core",
-        descriptionRu = "Вручную Xray-core (libv2ray.aar): VLESS, Reality, mlkem768x25519plus, XHTTP, VMess, Trojan, SS"
-    ),
-    SINGBOX(
-        code = "singbox",
-        labelRu = "sing-box",
-        descriptionRu = "Вручную sing-box (libbox.aar): Hysteria2, TUIC v5, VLESS/Reality (без mlkem768x25519plus), VMess, Trojan, SS"
+        descriptionRu = "Опциональный резерв Xray-core (libv2ray.aar): VLESS, Reality, mlkem768x25519plus, XHTTP, VMess, Trojan, SS"
     );
 
     companion object {
@@ -48,7 +48,7 @@ enum class CoreBackendMode(val code: String, val labelRu: String, val descriptio
             entries.firstOrNull { it.code.equals(code?.trim(), ignoreCase = true) }
                 ?: when (code?.trim()?.lowercase()) {
                     "libv2ray" -> XRAY
-                    "libbox" -> SINGBOX
+                    "libbox", "sing-box-lx" -> SINGBOX
                     else -> AUTO
                 }
     }
@@ -67,17 +67,17 @@ enum class VpnProtocol(
     val shortBadge: String,
     val coreHint: String
 ) {
-    MASQUE("masque", "MASQUE (RFC 9484)", "MASQUE", "Встроенное HTTP/2 CONNECT-IP"),
-    VLESS("vless", "VLESS (XTLS / Reality)", "VLESS", "libv2ray.aar (Xray, +mlkem) / libbox.aar"),
-    VMESS("vmess", "VMess", "VMess", "libv2ray.aar (Xray) / libbox.aar"),
-    TROJAN("trojan", "Trojan", "Trojan", "libv2ray.aar (Xray) / libbox.aar"),
-    SHADOWSOCKS("shadowsocks", "Shadowsocks (SS)", "SS", "libv2ray.aar (Xray) / libbox.aar"),
-    HYSTERIA2("hysteria2", "Hysteria2", "Hy2", "libbox.aar (sing-box)"),
-    TUIC("tuic", "TUIC v5", "TUIC", "libbox.aar (sing-box)"),
-    WIREGUARD("wireguard", "WireGuard", "WG", "amneziawg-android (Maven) / libbox.aar"),
-    AMNEZIA_WG("amneziawg", "AmneziaWG (AWG)", "AWG", "amneziawg-android (Maven)"),
-    SOCKS("socks", "SOCKS5", "SOCKS5", "libv2ray.aar (Xray) / libbox.aar"),
-    HTTP("http", "HTTP / HTTPS Proxy", "HTTP", "libv2ray.aar (Xray) / libbox.aar");
+    MASQUE("masque", "MASQUE (RFC 9484)", "MASQUE", "Встроенное HTTP/2 CONNECT-IP / sing-box-lx"),
+    VLESS("vless", "VLESS (XTLS / Reality)", "VLESS", "libbox*.aar (sing-box-lx: +mlkem, +XHTTP)"),
+    VMESS("vmess", "VMess", "VMess", "libbox*.aar (sing-box-lx)"),
+    TROJAN("trojan", "Trojan", "Trojan", "libbox*.aar (sing-box-lx)"),
+    SHADOWSOCKS("shadowsocks", "Shadowsocks (SS)", "SS", "libbox*.aar (sing-box-lx)"),
+    HYSTERIA2("hysteria2", "Hysteria2", "Hy2", "libbox*.aar (sing-box-lx)"),
+    TUIC("tuic", "TUIC v5", "TUIC", "libbox*.aar (sing-box-lx)"),
+    WIREGUARD("wireguard", "WireGuard", "WG", "libbox*.aar (sing-box-lx) / AWG 2.3.7"),
+    AMNEZIA_WG("amneziawg", "AmneziaWG (AWG)", "AWG", "libbox*.aar (sing-box-lx 2.0/3.x) / AWG 2.3.7"),
+    SOCKS("socks", "SOCKS5", "SOCKS5", "libbox*.aar (sing-box-lx)"),
+    HTTP("http", "HTTP / HTTPS Proxy", "HTTP", "libbox*.aar (sing-box-lx)");
 
     val displayName: String
         get() = label

@@ -7,9 +7,9 @@ import org.json.JSONObject
 
 /**
  * Generates clean, specification-compliant runtime configs for open-source Android VPN cores:
- * - Xray-core (`libv2ray.aar` / 2dust/AndroidLibXrayLite)
- * - sing-box (`libbox.aar` / SagerNet/sing-box)
- * - AmneziaWG / WireGuard (`com.zaneschepke:amneziawg-android` / Maven Central)
+ * - sing-box-lx (`libbox*.aar` / Leadaxe/sing-box-lx)
+ * - Xray-core (`libv2ray.aar` / 2dust/AndroidLibXrayLite — optional fallback)
+ * - AmneziaWG / WireGuard (`com.zaneschepke:amneziawg-android` / Maven Central — fallback)
  */
 object CoreConfigGenerators {
 
@@ -430,6 +430,17 @@ object CoreConfigGenerators {
                 put("server_port", profile.serverPort)
                 put("uuid", meta.optString("uuid").ifBlank { profile.authToken })
                 meta.optString("flow").takeIf { it.isNotBlank() }?.let { put("flow", it) }
+                // Supported natively by Leadaxe/sing-box-lx (VLESS encryption / mlkem768x25519plus)
+                val enc = HybridMasqueCoreEngine.extractVlessEncryption(profile)
+                if (enc.isNotBlank()) {
+                    put("encryption", enc)
+                }
+                val pktEnc = meta.optString("packetEncoding").trim()
+                if (pktEnc.isNotBlank() && !pktEnc.equals("none", ignoreCase = true)) {
+                    put("packet_encoding", pktEnc)
+                } else {
+                    put("packet_encoding", "xudp")
+                }
                 val sec = meta.optString("security").lowercase()
                 if (sec == "tls" || sec == "reality") {
                     val tlsObj = JSONObject(baseTls.toString())
@@ -447,6 +458,7 @@ object CoreConfigGenerators {
                 }
                 if (transportObj != null) put("transport", transportObj)
             }
+            VpnProtocol.AMNEZIA_WG, VpnProtocol.WIREGUARD -> buildSingBoxWireGuardOutbound(profile, meta)
             VpnProtocol.VMESS -> JSONObject().apply {
                 put("type", "vmess")
                 put("tag", "proxy")
@@ -494,6 +506,106 @@ object CoreConfigGenerators {
         }
     }
 
+    /**
+     * Generates a `sing-box-lx` WireGuard/AmneziaWG outbound (`type: "wireguard"`)
+     * supporting AWG 1.0 / 2.0 / 3.x parameters (`jc`, `jmin`, `jmax`, `s1..s4`, `h1..h4`, `i1..i5`, `j1..j3`, `itime`).
+     */
+    private fun buildSingBoxWireGuardOutbound(profile: VpnProfileSpec, meta: JSONObject): JSONObject {
+        val iniFields = parseIniFields(meta.optString("rawIni"))
+        val privateKey = listOf(
+            meta.optString("privateKey"),
+            meta.optString("private_key"),
+            iniFields["privatekey"].orEmpty(),
+            iniFields["private_key"].orEmpty(),
+            profile.clientKeyPem,
+            profile.authToken
+        ).firstOrNull { it.isNotBlank() }.orEmpty()
+        val publicKey = listOf(
+            meta.optString("publicKey"),
+            meta.optString("public_key"),
+            iniFields["publickey"].orEmpty(),
+            iniFields["public_key"].orEmpty(),
+            profile.serverPublicKey
+        ).firstOrNull { it.isNotBlank() }.orEmpty()
+        val psk = listOf(
+            meta.optString("presharedKey"),
+            meta.optString("preshared_key"),
+            meta.optString("pre_shared_key"),
+            meta.optString("psk"),
+            iniFields["presharedkey"].orEmpty(),
+            iniFields["preshared_key"].orEmpty(),
+            iniFields["pre_shared_key"].orEmpty(),
+            iniFields["psk"].orEmpty()
+        ).firstOrNull { it.isNotBlank() }.orEmpty()
+
+        val addresses = JSONArray().apply {
+            val rawAddr = iniFields["address"].orEmpty()
+            val list = if (rawAddr.isNotBlank()) {
+                rawAddr.split(",").map { it.trim() }.filter { it.isNotBlank() }
+            } else {
+                buildList {
+                    add(profile.clientIpv4.ifBlank { "10.8.0.2/32" })
+                    if (profile.clientIpv6.isNotBlank()) add(profile.clientIpv6)
+                }
+            }
+            list.forEach { put(it) }
+        }
+
+        return JSONObject().apply {
+            put("type", "wireguard")
+            put("tag", "proxy")
+            put("server", profile.serverHost)
+            put("server_port", profile.serverPort)
+            put("local_address", addresses)
+            put("private_key", privateKey)
+            put("peer_public_key", publicKey)
+            if (psk.isNotBlank()) put("pre_shared_key", psk)
+            put("mtu", profile.mtu.coerceIn(1200, 1500))
+
+            // Reserved bytes (e.g. Cloudflare WARP)
+            val reservedRaw = meta.optString("reserved").ifBlank { iniFields["reserved"].orEmpty() }
+            if (reservedRaw.isNotBlank()) {
+                val nums = reservedRaw.split(",", " ").mapNotNull { it.trim().toIntOrNull() }
+                if (nums.size == 3) put("reserved", JSONArray(nums))
+            }
+
+            // Integer AWG params
+            listOf("jc", "jmin", "jmax", "s1", "s2", "s3", "s4").forEach { key ->
+                val v = meta.optString(key).ifBlank { iniFields[key].orEmpty() }.trim()
+                v.toIntOrNull()?.let { put(key, it) }
+            }
+            // Header magic params (int in AWG 1.0/2.0 or range string "min-max" in AWG 2.0/3.x)
+            listOf("h1", "h2", "h3", "h4").forEach { key ->
+                val v = meta.optString(key).ifBlank { iniFields[key].orEmpty() }.trim()
+                if (v.isNotBlank()) {
+                    val asLong = v.toLongOrNull()
+                    if (asLong != null) put(key, asLong) else put(key, v)
+                }
+            }
+            // CPS / signature / AWG 3.x string params
+            listOf("i1", "i2", "i3", "i4", "i5", "j1", "j2", "j3", "itime").forEach { key ->
+                val v = meta.optString(key).ifBlank { iniFields[key].orEmpty() }.trim()
+                if (v.isNotBlank()) put(key, v)
+            }
+        }
+    }
+
+    private fun parseIniFields(rawIni: String): Map<String, String> {
+        if (rawIni.isBlank()) return emptyMap()
+        val map = linkedMapOf<String, String>()
+        rawIni.lineSequence().forEach { line ->
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("[") || trimmed.startsWith("#") || trimmed.startsWith(";")) return@forEach
+            val eq = trimmed.indexOf('=')
+            if (eq > 0) {
+                val key = trimmed.substring(0, eq).trim().lowercase()
+                val value = trimmed.substring(eq + 1).trim()
+                if (value.isNotEmpty()) map[key] = value
+            }
+        }
+        return map
+    }
+
     private fun buildSingBoxTransport(
         profile: VpnProfileSpec,
         meta: JSONObject,
@@ -514,6 +626,13 @@ object CoreConfigGenerators {
                 put("type", "grpc")
                 val svcName = meta.optString("serviceName").ifBlank { path.trimStart('/') }
                 if (svcName.isNotBlank()) put("service_name", svcName)
+            }
+            "xhttp", "splithttp" -> JSONObject().apply {
+                put("type", "xhttp")
+                put("path", path)
+                if (hostHeader.isNotBlank()) put("host", hostHeader)
+                val mode = meta.optString("mode").trim()
+                if (mode.isNotBlank()) put("mode", mode) else put("mode", "auto")
             }
             "httpupgrade" -> JSONObject().apply {
                 put("type", "httpupgrade")

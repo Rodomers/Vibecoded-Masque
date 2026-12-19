@@ -103,10 +103,17 @@ object VpnProcessIpc {
 
     fun requiredGoFamilyForProfile(
         profile: VpnProfileSpec,
-        settings: CoreSettings
+        settings: CoreSettings,
+        singBoxBundled: Boolean = com.example.BuildConfig.SINGBOX_BUNDLED
     ): GoNativeRuntimeGuard.GoRuntimeFamily {
         return when (profile.vpnProtocol) {
-            VpnProtocol.AMNEZIA_WG, VpnProtocol.WIREGUARD -> GoNativeRuntimeGuard.GoRuntimeFamily.AMNEZIA_LIBAMGO
+            VpnProtocol.AMNEZIA_WG, VpnProtocol.WIREGUARD -> {
+                if (singBoxBundled && settings.coreBackendMode != CoreBackendMode.XRAY) {
+                    GoNativeRuntimeGuard.GoRuntimeFamily.GOMOBILE_LIBGOJNI
+                } else {
+                    GoNativeRuntimeGuard.GoRuntimeFamily.AMNEZIA_LIBAMGO
+                }
+            }
             VpnProtocol.MASQUE -> GoNativeRuntimeGuard.GoRuntimeFamily.NONE
             VpnProtocol.VLESS,
             VpnProtocol.VMESS,

@@ -181,19 +181,27 @@ class AmneziaWgAndLaunchDiagnosticsTest {
 
         assertEquals(
             GoNativeRuntimeGuard.GoRuntimeFamily.AMNEZIA_LIBAMGO,
-            VpnProcessIpc.requiredGoFamilyForProfile(awg, autoSettings)
+            VpnProcessIpc.requiredGoFamilyForProfile(awg, autoSettings, singBoxBundled = false)
         )
         assertEquals(
             GoNativeRuntimeGuard.GoRuntimeFamily.GOMOBILE_LIBGOJNI,
-            VpnProcessIpc.requiredGoFamilyForProfile(vlessGrpc, autoSettings)
+            VpnProcessIpc.requiredGoFamilyForProfile(awg, autoSettings, singBoxBundled = true)
+        )
+        assertEquals(
+            GoNativeRuntimeGuard.GoRuntimeFamily.AMNEZIA_LIBAMGO,
+            VpnProcessIpc.requiredGoFamilyForProfile(awg, CoreSettings(coreBackendMode = CoreBackendMode.XRAY), singBoxBundled = true)
+        )
+        assertEquals(
+            GoNativeRuntimeGuard.GoRuntimeFamily.GOMOBILE_LIBGOJNI,
+            VpnProcessIpc.requiredGoFamilyForProfile(vlessGrpc, autoSettings, singBoxBundled = true)
         )
         assertEquals(
             GoNativeRuntimeGuard.GoRuntimeFamily.NONE,
-            VpnProcessIpc.requiredGoFamilyForProfile(masqueH2, autoSettings)
+            VpnProcessIpc.requiredGoFamilyForProfile(masqueH2, autoSettings, singBoxBundled = true)
         )
         assertEquals(
             GoNativeRuntimeGuard.GoRuntimeFamily.NONE,
-            VpnProcessIpc.requiredGoFamilyForProfile(masqueMtls, autoSettings)
+            VpnProcessIpc.requiredGoFamilyForProfile(masqueMtls, autoSettings, singBoxBundled = true)
         )
     }
 
@@ -277,6 +285,65 @@ class AmneziaWgAndLaunchDiagnosticsTest {
         """.trimIndent()
         assertEquals("2.5.0", CoreUpdateChecker.parseMavenReleaseVersion(xmlLatestOnly))
         assertNull(CoreUpdateChecker.parseMavenReleaseVersion("<metadata/>"))
+        assertEquals(
+            "v1.14.2-lx.3",
+            CoreUpdateChecker.parseLatestTagFromReleasesJson("""{"tag_name":"v1.14.2-lx.3"}""")
+        )
+        assertEquals(
+            "v1.15.0-lx.1-rc.5",
+            CoreUpdateChecker.parseLatestTagFromReleasesJson("""[{"tag_name":"v1.15.0-lx.1-rc.5","prerelease":true}]""")
+        )
+        assertNull(CoreUpdateChecker.parseLatestTagFromReleasesJson("[]"))
+    }
+
+    @Test
+    fun `CoreConfigGenerators emits VLESS mlkem XHTTP and AmneziaWG 2_0 fields for sing-box-lx`() {
+        val settings = CoreSettings(coreBackendMode = CoreBackendMode.AUTO)
+
+        val vlessProfile = VpnProfileSpec(
+            stableKey = "vless-lx",
+            name = "VLESS LX",
+            protocol = VpnProtocol.VLESS.code,
+            serverHost = "edge.example.com",
+            serverPort = 443,
+            sni = "edge.example.com",
+            authToken = "11111111-2222-3333-4444-555555555555",
+            protocolMetaJson = """{"network":"xhttp","security":"tls","path":"/split","host":"cdn.example.com","mode":"stream-up","encryption":"mlkem768x25519plus.native.0rtt.test","packetEncoding":"none"}"""
+        )
+        val vlessJson = org.json.JSONObject(com.example.core.CoreConfigGenerators.buildSingBoxJson(vlessProfile, settings))
+        val vlessOut = vlessJson.getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("vless", vlessOut.getString("type"))
+        assertEquals("mlkem768x25519plus.native.0rtt.test", vlessOut.getString("encryption"))
+        assertEquals("xudp", vlessOut.getString("packet_encoding"))
+        val transport = vlessOut.getJSONObject("transport")
+        assertEquals("xhttp", transport.getString("type"))
+        assertEquals("/split", transport.getString("path"))
+        assertEquals("cdn.example.com", transport.getString("host"))
+        assertEquals("stream-up", transport.getString("mode"))
+
+        val awgProfile = VpnProfileSpec(
+            stableKey = "awg-lx",
+            name = "AWG LX",
+            protocol = VpnProtocol.AMNEZIA_WG.code,
+            serverHost = "150.241.86.211",
+            serverPort = 33819,
+            clientIpv4 = "10.8.1.2/32",
+            mtu = 1360,
+            authToken = "PRIV_KEY_B64=",
+            serverPublicKey = "PUB_KEY_B64=",
+            protocolMetaJson = """{"psk":"PSK_B64=","jc":"3","jmin":"59","jmax":"209","s1":"128","s2":"85","s3":"49","s4":"13","h1":"1001-2000","h2":"2002","h3":"3003","h4":"4004","i1":"<r 231>"}"""
+        )
+        val awgJson = org.json.JSONObject(com.example.core.CoreConfigGenerators.buildSingBoxJson(awgProfile, settings))
+        val awgOut = awgJson.getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("wireguard", awgOut.getString("type"))
+        assertEquals("PRIV_KEY_B64=", awgOut.getString("private_key"))
+        assertEquals("PUB_KEY_B64=", awgOut.getString("peer_public_key"))
+        assertEquals("PSK_B64=", awgOut.getString("pre_shared_key"))
+        assertEquals(3, awgOut.getInt("jc"))
+        assertEquals(13, awgOut.getInt("s4"))
+        assertEquals("1001-2000", awgOut.getString("h1"))
+        assertEquals(2002, awgOut.getInt("h2"))
+        assertEquals("<r 231>", awgOut.getString("i1"))
     }
 
     @Test
