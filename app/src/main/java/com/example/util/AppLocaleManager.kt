@@ -52,14 +52,16 @@ object AppLocaleManager {
     }
 
     fun wrapContext(base: Context): Context {
-        val saved = getSavedLanguage(base)
-        if (saved == AppLanguage.SYSTEM) return base
+        return runCatching {
+            val saved = getSavedLanguage(base)
+            if (saved == AppLanguage.SYSTEM) return base
 
-        val locale = Locale.forLanguageTag(saved.code)
-        Locale.setDefault(locale)
-        val config = Configuration(base.resources.configuration)
-        config.setLocale(locale)
-        config.setLocales(LocaleList(locale))
-        return base.createConfigurationContext(config)
+            val locale = Locale.forLanguageTag(saved.code)
+            Locale.setDefault(locale)
+            val config = Configuration(base.resources.configuration)
+            config.setLocale(locale)
+            config.setLocales(LocaleList(locale))
+            base.createConfigurationContext(config)
+        }.getOrDefault(base)
     }
 }

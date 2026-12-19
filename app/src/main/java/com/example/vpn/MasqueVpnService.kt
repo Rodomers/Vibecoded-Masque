@@ -88,12 +88,24 @@ class MasqueVpnService : VpnService() {
                 return START_NOT_STICKY
             }
             ACTION_CONNECT, ACTION_RECONNECT -> {
+                VpnCrashLoopGuard.resetProcessTrip()
                 val profileId = intent.getLongExtra(EXTRA_PROFILE_ID, -1L)
                 startVpnTunnel(profileId)
-                return START_STICKY
+                return START_NOT_STICKY
             }
             null -> {
-                // System restarted the STICKY service after process kill — auto-restore if permitted.
+                // System restarted the STICKY service after process kill — NEVER restart if the previous run crashed natively!
+                val crashedSummary = VpnCrashLoopGuard.consumeUncleanNativeCrash(this)
+                if (crashedSummary != null) {
+                    serviceScope.launch {
+                        runCatching { app.repository.setShouldRestoreVpn(false) }
+                    }
+                    val msg = "Аварийное завершение нативного ядра $crashedSummary — автовосстановление отключено для защиты от циклического вылета."
+                    VpnRuntimeState.appendLog(LogLevel.ERROR, msg)
+                    VpnRuntimeState.setState(VpnConnectionState.ERROR, error = msg)
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 serviceScope.launch {
                     val settings = app.repository.getCoreSettingsNow()
                     val shouldRestore = app.repository.getShouldRestoreVpnNow()
@@ -108,7 +120,7 @@ class MasqueVpnService : VpnService() {
                         stopSelf()
                     }
                 }
-                return START_STICKY
+                return START_NOT_STICKY
             }
             else -> return START_NOT_STICKY
         }
@@ -165,7 +177,9 @@ class MasqueVpnService : VpnService() {
                 return@launch
             }
 
-            repository.setShouldRestoreVpn(true)
+            // Never mark shouldRestoreVpn=true until the tunnel actually connects cleanly!
+            // This prevents START_STICKY crash loops if a native core crashes during startup.
+            repository.setShouldRestoreVpn(false)
             registerNetworkMonitor()
 
             val profilesDir = File(filesDir, "profiles").apply { mkdirs() }.absolutePath
@@ -277,6 +291,10 @@ class MasqueVpnService : VpnService() {
                     override fun onConnected(activeTransport: String, assignedIp: String) {
                         wasConnectedInAttempt = true
                         attempt = 0 // Reset backoff counter once stable connection is established
+                        VpnCrashLoopGuard.clearInFlight(this@MasqueVpnService)
+                        serviceScope.launch {
+                            runCatching { repository.setShouldRestoreVpn(true) }
+                        }
                         VpnRuntimeState.setState(VpnConnectionState.CONNECTED, profile.name)
                         VpnRuntimeState.appendLog(
                             LogLevel.SUCCESS,
@@ -297,6 +315,12 @@ class MasqueVpnService : VpnService() {
                     }
                 }
 
+                // Persist synchronous crash-loop marker BEFORE calling any native JNI engine
+                VpnCrashLoopGuard.markNativeStartAttempt(
+                    context = this@MasqueVpnService,
+                    protocolName = profile.vpnProtocol.displayName,
+                    profileName = profile.name
+                )
                 try {
                     coreEngine.startTunnel(tunFactory, tunnelConfig, protector, callbacks)
                 } catch (ce: CancellationException) {
@@ -306,6 +330,7 @@ class MasqueVpnService : VpnService() {
                     lastErrorMessage = msg
                     VpnRuntimeState.appendLog(LogLevel.ERROR, "Сбой цикла туннеля: $msg")
                 } finally {
+                    VpnCrashLoopGuard.clearInFlight(this@MasqueVpnService)
                     closeTunInterface()
                 }
 
@@ -329,7 +354,7 @@ class MasqueVpnService : VpnService() {
                 )
                 updateNotification(
                     title = getString(R.string.notification_vpn_connecting, profile.name),
-                    subtitle = getString(R.string.notification_vpn_reconnecting, backoffSeconds)
+                    subtitle = getString(R.string.notification_vpn_reconnecting, profile.name)
                 )
                 // Wake up immediately if a new physical network comes online during backoff
                 val marker = networkRegainCounter.value
@@ -503,7 +528,10 @@ class MasqueVpnService : VpnService() {
             lower.contains("unknown field") ||
             lower.contains("bad config") ||
             lower.contains("parse config") ||
-            lower.contains("no such method")
+            lower.contains("no such method") ||
+            lower.contains("другое go-ядро") ||
+            lower.contains("аварийного сбоя") ||
+            lower.contains("ошибка разбора конфига")
     }
 
     private fun computeReconnectBackoffSeconds(attempt: Int): Long {

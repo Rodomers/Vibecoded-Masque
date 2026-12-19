@@ -629,6 +629,44 @@ class MasqueCoreAndParserTest {
         )
     }
 
+    @Test
+    fun `crash loop guard detects unclean native crash across app and service and Go runtime guard prevents dual runtime collision`() {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        com.example.vpn.VpnCrashLoopGuard.resetProcessTrip()
+        com.example.vpn.VpnCrashLoopGuard.clearInFlight(ctx)
+
+        assertEquals(false, com.example.vpn.VpnCrashLoopGuard.hasUncleanNativeCrash(ctx))
+
+        // Simulate process dying right after markNativeStartAttempt (no clearInFlight called)
+        com.example.vpn.VpnCrashLoopGuard.markNativeStartAttempt(ctx, "AmneziaWG", "amnezia")
+        assertTrue(com.example.vpn.VpnCrashLoopGuard.hasUncleanNativeCrash(ctx))
+
+        val firstConsume = com.example.vpn.VpnCrashLoopGuard.consumeUncleanNativeCrash(ctx)
+        assertEquals("AmneziaWG (amnezia)", firstConsume)
+        // Must stay tripped for the rest of this cold start (e.g. MasqueVpnService after Application.onCreate)
+        assertTrue(com.example.vpn.VpnCrashLoopGuard.hasUncleanNativeCrash(ctx))
+        assertEquals("AmneziaWG (amnezia)", com.example.vpn.VpnCrashLoopGuard.consumeUncleanNativeCrash(ctx))
+
+        // Explicit user tap resets the trip
+        com.example.vpn.VpnCrashLoopGuard.resetProcessTrip()
+        assertEquals(false, com.example.vpn.VpnCrashLoopGuard.hasUncleanNativeCrash(ctx))
+
+        // GoNativeRuntimeGuard allows same family and blocks conflicting Go runtime family
+        val firstAcquire = com.example.core.GoNativeRuntimeGuard.tryAcquire(
+            com.example.core.GoNativeRuntimeGuard.GoRuntimeFamily.AMNEZIA_LIBAMGO
+        )
+        assertEquals(null, firstAcquire)
+        val sameAcquire = com.example.core.GoNativeRuntimeGuard.tryAcquire(
+            com.example.core.GoNativeRuntimeGuard.GoRuntimeFamily.AMNEZIA_LIBAMGO
+        )
+        assertEquals(null, sameAcquire)
+        val conflict = com.example.core.GoNativeRuntimeGuard.tryAcquire(
+            com.example.core.GoNativeRuntimeGuard.GoRuntimeFamily.GOMOBILE_LIBGOJNI
+        )
+        assertNotNull(conflict)
+        assertTrue(conflict!!.contains("AmneziaWG"))
+    }
+
     private data class RawH2Frame(val type: Int, val flags: Int, val streamId: Int, val payload: ByteArray)
 
     private fun readRawH2Frame(input: DataInputStream): RawH2Frame {

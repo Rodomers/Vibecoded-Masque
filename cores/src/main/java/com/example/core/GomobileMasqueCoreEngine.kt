@@ -55,6 +55,10 @@ class GomobileMasqueCoreEngine private constructor(
         protector: SocketProtector,
         callbacks: CoreEventCallbacks
     ) = withContext(Dispatchers.IO) {
+        GoNativeRuntimeGuard.tryAcquire(GoNativeRuntimeGuard.GoRuntimeFamily.GOMOBILE_LIBGOJNI)?.let { conflict ->
+            callbacks.onError(conflict)
+            return@withContext
+        }
         running.set(true)
         val profile = config.profile
         val effectiveTransport = TransportMode.fromCode(

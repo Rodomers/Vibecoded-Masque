@@ -33,6 +33,16 @@ class VpnBootReceiver : BroadcastReceiver() {
 
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
+                if (VpnCrashLoopGuard.hasUncleanNativeCrash(appContext)) {
+                    VpnCrashLoopGuard.consumeUncleanNativeCrash(appContext)
+                    runCatching { app.repository.setShouldRestoreVpn(false) }
+                    VpnRuntimeState.appendLog(
+                        LogLevel.WARN,
+                        "Автозапуск VPN пропущен после предыдущего аварийного сбоя нативного ядра"
+                    )
+                    return@launch
+                }
+
                 val settings = app.repository.getCoreSettingsNow()
                 val shouldRestore = app.repository.getShouldRestoreVpnNow()
 
