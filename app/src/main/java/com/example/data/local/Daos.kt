@@ -10,10 +10,10 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface SubscriptionDao {
-    @Query("SELECT * FROM subscriptions ORDER BY id DESC")
+    @Query("SELECT * FROM subscriptions ORDER BY id ASC")
     fun observeAll(): Flow<List<SubscriptionEntity>>
 
-    @Query("SELECT * FROM subscriptions ORDER BY id DESC")
+    @Query("SELECT * FROM subscriptions ORDER BY id ASC")
     suspend fun getAll(): List<SubscriptionEntity>
 
     @Query("SELECT * FROM subscriptions WHERE id = :id")
@@ -31,13 +31,13 @@ interface SubscriptionDao {
 
 @Dao
 interface MasqueProfileDao {
-    @Query("SELECT * FROM masque_profiles ORDER BY subscriptionId IS NULL DESC, name ASC")
+    @Query("SELECT * FROM masque_profiles ORDER BY CASE WHEN subscriptionId IS NULL THEN 1 ELSE 0 END ASC, subscriptionId ASC, id ASC")
     fun observeAll(): Flow<List<MasqueProfileEntity>>
 
     @Query("SELECT * FROM masque_profiles WHERE id = :id")
     suspend fun getById(id: Long): MasqueProfileEntity?
 
-    @Query("SELECT * FROM masque_profiles WHERE subscriptionId = :subscriptionId")
+    @Query("SELECT * FROM masque_profiles WHERE subscriptionId = :subscriptionId ORDER BY id ASC")
     suspend fun getBySubscription(subscriptionId: Long): List<MasqueProfileEntity>
 
     @Query("SELECT * FROM masque_profiles ORDER BY id ASC LIMIT 1")

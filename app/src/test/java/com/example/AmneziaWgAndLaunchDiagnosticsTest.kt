@@ -1,9 +1,15 @@
 package com.example
 
 import android.content.Context
+import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.core.AmneziaWgCoreEngine
 import com.example.core.GoNativeRuntimeGuard
+import com.example.core.TunParams
 import com.example.core.VpnProfileSpec
+import com.example.data.local.MasqueDatabase
+import com.example.data.local.MasqueProfileEntity
+import com.example.data.local.SubscriptionEntity
 import com.example.data.model.CoreBackendMode
 import com.example.data.model.CoreSettings
 import com.example.data.model.SplitTunnelMode
@@ -14,6 +20,8 @@ import com.example.util.CrashReportStore
 import com.example.vpn.VpnCrashLoopGuard
 import com.example.vpn.VpnProcessIpc
 import com.example.vpn.VpnRuntimeState
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -218,5 +226,113 @@ class AmneziaWgAndLaunchDiagnosticsTest {
         assertTrue(CrashReportStore.readCrashReport(ctx).orEmpty().contains("Error: Boom"))
         CrashReportStore.clearCrashReport(ctx)
         assertNull(CrashReportStore.readCrashReport(ctx))
+    }
+
+    @Test
+    fun `SubscriptionDao and MasqueProfileDao preserve exact insertion and subscription order`() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(ctx, MasqueDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val subDao = db.subscriptionDao()
+            val profDao = db.masqueProfileDao()
+
+            val sub1Id = subDao.insert(SubscriptionEntity(name = "First Sub", url = "https://example.com/1"))
+            val sub2Id = subDao.insert(SubscriptionEntity(name = "Second Sub", url = "https://example.com/2"))
+
+            // Subscriptions remain in exact addition order (id ASC)
+            assertEquals(listOf("First Sub", "Second Sub"), subDao.getAll().map { it.name })
+            assertEquals(listOf("First Sub", "Second Sub"), subDao.observeAll().first().map { it.name })
+
+            // Profiles inserted in non-alphabetical order must keep their exact subscription order
+            profDao.insert(MasqueProfileEntity(subscriptionId = sub1Id, stableKey = "k1", name = "Z-Node", serverHost = "1.1.1.1"))
+            profDao.insert(MasqueProfileEntity(subscriptionId = sub1Id, stableKey = "k2", name = "A-Node", serverHost = "1.1.1.2"))
+            profDao.insert(MasqueProfileEntity(subscriptionId = sub2Id, stableKey = "k3", name = "M-Node", serverHost = "2.2.2.1"))
+            profDao.insert(MasqueProfileEntity(subscriptionId = null, stableKey = "k4", name = "Manual-Node", serverHost = "3.3.3.1"))
+
+            assertEquals(
+                listOf("Z-Node", "A-Node"),
+                profDao.getBySubscription(sub1Id).map { it.name }
+            )
+            assertEquals(
+                listOf("Z-Node", "A-Node", "M-Node", "Manual-Node"),
+                profDao.observeAll().first().map { it.name }
+            )
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `AmneziaWgCoreEngine diagnostic summaries expose AWG 2_0 fields without leaking secrets`() {
+        val secretPriv = "SUPER_SECRET_PRIVATE_KEY_BASE64="
+        val secretPub = "SERVER_PUBLIC_KEY_BASE64="
+        val secretPsk = "PRESHARED_SECRET_KEY_BASE64="
+
+        val ini = """
+            [Interface]
+            PrivateKey = $secretPriv
+            MTU = 1360
+            Jc = 3
+            Jmin = 59
+            Jmax = 209
+            S1 = 128
+            S2 = 85
+            S3 = 49
+            S4 = 13
+            H1 = 1001-2000
+            H2 = 2002-3000
+            H3 = 3003-4000
+            H4 = 4004-5000
+            I1 = <r 231>
+            [Peer]
+            PublicKey = $secretPub
+            PreSharedKey = $secretPsk
+            Endpoint = 150.241.86.211:33819
+            AllowedIPs = 0.0.0.0/0, ::/0
+        """.trimIndent()
+
+        val summary = AmneziaWgCoreEngine.summarizeAwgIni(ini)
+        assertFalse(summary.contains(secretPriv))
+        assertFalse(summary.contains(secretPub))
+        assertFalse(summary.contains(secretPsk))
+        assertTrue(summary.contains("priv=ok, pub=ok, psk=ok"))
+        assertTrue(summary.contains("H1=1001-2000"))
+        assertTrue(summary.contains("S3=49"))
+        assertTrue(summary.contains("I1=<r 231>"))
+        assertFalse(AmneziaWgCoreEngine.hasHashInCpsPacket(ini))
+
+        val iniWithHash = ini.replace("I1 = <r 231>", "I1 = <t> #abc")
+        assertTrue(AmneziaWgCoreEngine.hasHashInCpsPacket(iniWithHash))
+
+        val uapi = """
+            private_key=abcdef123456
+            listen_port=45123
+            jc=3
+            s3=49
+            s4=13
+            h1=1001-2000
+            i1=<r 231>
+            public_key=987654fedcba
+            preshared_key=112233445566
+            endpoint=150.241.86.211:33819
+            allowed_ip=0.0.0.0/0
+            persistent_keepalive_interval=25
+        """.trimIndent()
+
+        val uapiSummary = AmneziaWgCoreEngine.summarizeAwgUapiState(uapi)
+        assertFalse(uapiSummary.contains("abcdef123456"))
+        assertFalse(uapiSummary.contains("987654fedcba"))
+        assertFalse(uapiSummary.contains("112233445566"))
+        assertTrue(uapiSummary.contains("lport=45123"))
+        assertTrue(uapiSummary.contains("priv=ok"))
+        assertTrue(uapiSummary.contains("pub=ok"))
+        assertTrue(uapiSummary.contains("psk=ok"))
+        assertTrue(uapiSummary.contains("h1=1001-2000"))
+        assertTrue(uapiSummary.contains("i1=<r 231>"))
+        assertTrue(uapiSummary.contains("ka=25"))
+
+        assertTrue(TunParams(ipv4Cidr = "10.8.1.2/32").hasDefaultRoute)
     }
 }

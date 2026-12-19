@@ -1,0 +1,684 @@
+2026-12-18 11:02:23.138 22165-22165 DEBUG                   com.huawei.hwid.container3           A  Executable: /system/bin/app_process64
+                                                                                                    Cmdline: com.aistudio.masquevpn.krmtqv
+                                                                                                    pid: 21950, ppid: 1764, tid: 21962, name: binder:21950_3  >>> com.aistudio.masquevpn.krmtqv <<<
+                                                                                                    uid: 10505
+                                                                                                    tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+                                                                                                    pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+                                                                                                    esr: 0000000092000006 (Data Abort Exception 0x24)
+                                                                                                    signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+                                                                                                    Abort message: 'fdsan: failed to exchange ownership of file descriptor: fd 563 is owned by ParcelFileDescriptor 0xf67d810, was expected to be unowned'
+                                                                                                    
+                                                                                                        x0  0000000000000000  x1  00000000000055ca  x2  0000000000000006  x3  0000007854bba9b0
+                                                                                                        x4  7271646d766e1f64  x5  7271646d766e1f64  x6  7271646d766e1f64  x7  7f7f7f7f7f7f7f7f
+                                                                                                        x8  00000000000000f0  x9  0917bfadea8e3182  x10 0000000000000002  x11 000000003b9ac9ff
+                                                                                                        x12 000000007fffffff  x13 000000000027c7dc  x14 0000000000000008  x15 000000001a0aaaab
+                                                                                                        x16 0000007b20b21708  x17 0000007b20b05480  x18 00000077e7fc4000  x19 00000000000055be
+                                                                                                        x20 00000000000055ca  x21 0000007854bbb440  x22 0000000000000003  x23 0000007854bba7a8
+                                                                                                        x24 0000007854bbaaa0  x25 0000007854bba720  x26 0000007854bba6e0  x27 ffffff80ffffffc8
+                                                                                                        x28 0000000000000002  x29 0000007854bbaa40
+                                                                                                        lr  0000007b20aa0acc  sp  0000007854bba660  pc  0000007b20aa0af0  pst 0000000000001000
+                                                                                                        esr 0000000092000006  vg  0000000000000002
+                                                                                                    
+                                                                                                    10 total frames
+                                                                                                    backtrace:
+                                                                                                          #00 pc 0000000000082af0  /apex/com.android.runtime/lib64/bionic/libc.so (fdsan_error(char const*, ...) (.__uniq.234849961959047604207115139253995712849)+576) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                          #01 pc 00000000000c0ec4  /system/lib64/libbinder.so (android::FdTag(int, void const*, void const*) (.__uniq.90230061698875253048802482295939859505.llvm.223908117487134699)+84) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #02 pc 000000000005a204  /system/lib64/libbinder.so (android::IPCThreadState::executeCommand(int)+9364) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #03 pc 000000000009d3ac  /system/lib64/libbinder.so (android::IPCThreadState::joinThreadPool(bool)+764) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #04 pc 000000000009d09c  /system/lib64/libbinder.so (android::PoolThread::threadLoop()+28) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #05 pc 0000000000018c50  /system/lib64/libutils.so (android::Thread::_threadLoop(void*)+224) (BuildId: 979cbab9afebc04a0b40196d1e3bd104)
+                                                                                                          #06 pc 00000000001adaec  /system/lib64/libandroid_runtime.so (android::AndroidRuntime::javaThreadShell(void*)+92) (BuildId: bab9069fa15fb15a2d4e3f0a30ec291e)
+                                                                                                          #07 pc 000000000001a848  /system/lib64/libutils.so (libutil_thread_trampoline(void*) (.__uniq.226528677032898775202282855395389835431)+24) (BuildId: 979cbab9afebc04a0b40196d1e3bd104)
+                                                                                                          #08 pc 000000000008f2e4  /apex/com.android.runtime/lib64/bionic/libc.so (__pthread_start(void*) (.__uniq.67847048707805468364044055584648682506)+180) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                          #09 pc 000000000007ebd4  /apex/com.android.runtime/lib64/bionic/libc.so (__start_thread+68) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                    
+                                                                                                    Note: To display stack pointer information, use the pbtombstone tool:
+                                                                                                            pbtombstone --display-sp tombstone_XX.pb
+2026-12-18 11:02:54.299 22971-22971 DEBUG                   pid-22971                            A  Executable: /system/bin/app_process64
+                                                                                                    Cmdline: com.aistudio.masquevpn.krmtqv
+                                                                                                    pid: 22377, ppid: 1764, tid: 22588, name: binder:22377_3  >>> com.aistudio.masquevpn.krmtqv <<<
+                                                                                                    uid: 10505
+                                                                                                    tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+                                                                                                    pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+                                                                                                    esr: 0000000092000006 (Data Abort Exception 0x24)
+                                                                                                    signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+                                                                                                    Abort message: 'fdsan: failed to exchange ownership of file descriptor: fd 578 is owned by ParcelFileDescriptor 0x27c185e, was expected to be unowned'
+                                                                                                    
+                                                                                                        x0  0000000000000000  x1  000000000000583c  x2  0000000000000006  x3  000000774d7299b0
+                                                                                                        x4  7271646d766e1f64  x5  7271646d766e1f64  x6  7271646d766e1f64  x7  7f7f7f7f7f7f7f7f
+                                                                                                        x8  00000000000000f0  x9  9dbe6dbe3f8b30f0  x10 0000000000000002  x11 000000003b9ac9ff
+                                                                                                        x12 000000007fffffff  x13 0000000000280564  x14 0000000000000008  x15 000000001a0aaaab
+                                                                                                        x16 0000007b20b21708  x17 0000007b20b05480  x18 0000007747dcc000  x19 0000000000005769
+                                                                                                        x20 000000000000583c  x21 000000774d72a440  x22 0000000000000003  x23 000000774d7297a8
+                                                                                                        x24 000000774d729aa0  x25 000000774d729720  x26 000000774d7296e0  x27 ffffff80ffffffc8
+                                                                                                        x28 0000000000000002  x29 000000774d729a40
+                                                                                                        lr  0000007b20aa0acc  sp  000000774d729660  pc  0000007b20aa0af0  pst 0000000000001000
+                                                                                                        esr 0000000092000006  vg  0000000000000002
+                                                                                                    
+                                                                                                    10 total frames
+                                                                                                    backtrace:
+                                                                                                          #00 pc 0000000000082af0  /apex/com.android.runtime/lib64/bionic/libc.so (fdsan_error(char const*, ...) (.__uniq.234849961959047604207115139253995712849)+576) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                          #01 pc 00000000000c0ec4  /system/lib64/libbinder.so (android::FdTag(int, void const*, void const*) (.__uniq.90230061698875253048802482295939859505.llvm.223908117487134699)+84) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #02 pc 000000000005a204  /system/lib64/libbinder.so (android::IPCThreadState::executeCommand(int)+9364) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #03 pc 000000000009d3ac  /system/lib64/libbinder.so (android::IPCThreadState::joinThreadPool(bool)+764) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #04 pc 000000000009d09c  /system/lib64/libbinder.so (android::PoolThread::threadLoop()+28) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #05 pc 0000000000018c50  /system/lib64/libutils.so (android::Thread::_threadLoop(void*)+224) (BuildId: 979cbab9afebc04a0b40196d1e3bd104)
+                                                                                                          #06 pc 00000000001adaec  /system/lib64/libandroid_runtime.so (android::AndroidRuntime::javaThreadShell(void*)+92) (BuildId: bab9069fa15fb15a2d4e3f0a30ec291e)
+                                                                                                          #07 pc 000000000001a848  /system/lib64/libutils.so (libutil_thread_trampoline(void*) (.__uniq.226528677032898775202282855395389835431)+24) (BuildId: 979cbab9afebc04a0b40196d1e3bd104)
+                                                                                                          #08 pc 000000000008f2e4  /apex/com.android.runtime/lib64/bionic/libc.so (__pthread_start(void*) (.__uniq.67847048707805468364044055584648682506)+180) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                          #09 pc 000000000007ebd4  /apex/com.android.runtime/lib64/bionic/libc.so (__start_thread+68) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                    
+                                                                                                    Note: To display stack pointer information, use the pbtombstone tool:
+                                                                                                            pbtombstone --display-sp tombstone_XX.pb
+2026-12-18 11:03:48.024 23714-23714 DEBUG                   com.google.android.euicc             A  Executable: /system/bin/app_process64
+                                                                                                    Cmdline: com.aistudio.masquevpn.krmtqv
+                                                                                                    pid: 23317, ppid: 1764, tid: 23361, name: binder:23317_2  >>> com.aistudio.masquevpn.krmtqv <<<
+                                                                                                    uid: 10505
+                                                                                                    tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+                                                                                                    pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+                                                                                                    esr: 0000000092000006 (Data Abort Exception 0x24)
+                                                                                                    signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+                                                                                                    Abort message: 'fdsan: failed to exchange ownership of file descriptor: fd 625 is owned by ParcelFileDescriptor 0x5265200, was expected to be unowned'
+                                                                                                    
+                                                                                                        x0  0000000000000000  x1  0000000000005b41  x2  0000000000000006  x3  0000007854be9420
+                                                                                                        x4  7271646d766e1f64  x5  7271646d766e1f64  x6  7271646d766e1f64  x7  7f7f7f7f7f7f7f7f
+                                                                                                        x8  00000000000000f0  x9  b789e873408c0259  x10 0000000000000002  x11 000000003b9ac9ff
+                                                                                                        x12 000000007fffffff  x13 0000000000286e9a  x14 0000000000000008  x15 000000001a0aaaab
+                                                                                                        x16 0000007b20b21708  x17 0000007b20b05480  x18 00000077e7910000  x19 0000000000005b15
+                                                                                                        x20 0000000000005b41  x21 0000007854bea440  x22 0000000000000003  x23 0000007854be9218
+                                                                                                        x24 0000007854be9510  x25 0000007854be9190  x26 0000007854be9150  x27 ffffff80ffffffc8
+                                                                                                        x28 0000000000000001  x29 0000007854be94b0
+                                                                                                        lr  0000007b20aa0acc  sp  0000007854be90d0  pc  0000007b20aa0af0  pst 0000000000001000
+                                                                                                        esr 0000000092000006  vg  0000000000000002
+                                                                                                    
+                                                                                                    13 total frames
+                                                                                                    backtrace:
+                                                                                                          #00 pc 0000000000082af0  /apex/com.android.runtime/lib64/bionic/libc.so (fdsan_error(char const*, ...) (.__uniq.234849961959047604207115139253995712849)+576) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                          #01 pc 0000000000040a1c  /system/lib64/libui.so (android::Fence::unflatten(void const*&, unsigned long&, int const*&, unsigned long&)+220) (BuildId: 8d542c4a470d6dbb4a6cb5d845213dfc)
+                                                                                                          #02 pc 00000000000c72f8  /system/lib64/libgui.so (android::BLASTBufferQueue::makeReleaseBufferCallbackThunk()::$_0::operator()(android::ReleaseCallbackId const&, android::sp<android::Fence> const&, std::__1::optional<unsigned int>) const (.__uniq.45450631312074835429881721991590974130)+2712) (BuildId: 515a401465ef57502066240b08db2f37)
+                                                                                                          #03 pc 00000000000d32bc  /system/lib64/libgui.so (android::TransactionCompletedListener::onTransactionCompleted(android::ListenerStats)+3164) (BuildId: 515a401465ef57502066240b08db2f37)
+                                                                                                          #04 pc 000000000015c10c  /system/lib64/libgui.so (android::BnTransactionCompletedListener::onTransact(unsigned int, android::Parcel const&, android::Parcel*, unsigned int)+1388) (BuildId: 515a401465ef57502066240b08db2f37)
+                                                                                                          #05 pc 0000000000058178  /system/lib64/libbinder.so (android::IPCThreadState::executeCommand(int)+1032) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #06 pc 000000000009d3ac  /system/lib64/libbinder.so (android::IPCThreadState::joinThreadPool(bool)+764) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #07 pc 000000000009d09c  /system/lib64/libbinder.so (android::PoolThread::threadLoop()+28) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #08 pc 0000000000018c50  /system/lib64/libutils.so (android::Thread::_threadLoop(void*)+224) (BuildId: 979cbab9afebc04a0b40196d1e3bd104)
+                                                                                                          #09 pc 00000000001adaec  /system/lib64/libandroid_runtime.so (android::AndroidRuntime::javaThreadShell(void*)+92) (BuildId: bab9069fa15fb15a2d4e3f0a30ec291e)
+                                                                                                          #10 pc 000000000001a848  /system/lib64/libutils.so (libutil_thread_trampoline(void*) (.__uniq.226528677032898775202282855395389835431)+24) (BuildId: 979cbab9afebc04a0b40196d1e3bd104)
+                                                                                                          #11 pc 000000000008f2e4  /apex/com.android.runtime/lib64/bionic/libc.so (__pthread_start(void*) (.__uniq.67847048707805468364044055584648682506)+180) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                          #12 pc 000000000007ebd4  /apex/com.android.runtime/lib64/bionic/libc.so (__start_thread+68) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                    
+                                                                                                    Note: To display stack pointer information, use the pbtombstone tool:
+                                                                                                            pbtombstone --display-sp tombstone_XX.pb
+2026-12-18 11:04:50.161 24500-24500 DEBUG                   pid-24500                            A  Executable: /system/bin/app_process64
+                                                                                                    Cmdline: com.aistudio.masquevpn.krmtqv
+                                                                                                    pid: 24193, ppid: 1764, tid: 24206, name: binder:24193_3  >>> com.aistudio.masquevpn.krmtqv <<<
+                                                                                                    uid: 10505
+                                                                                                    tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+                                                                                                    pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+                                                                                                    esr: 0000000092000006 (Data Abort Exception 0x24)
+                                                                                                    signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+                                                                                                    Abort message: 'fdsan: failed to exchange ownership of file descriptor: fd 639 is owned by ParcelFileDescriptor 0x9773de5, was expected to be unowned'
+                                                                                                    
+                                                                                                        x0  0000000000000000  x1  0000000000005e8e  x2  0000000000000006  x3  0000007854bce420
+                                                                                                        x4  7271646d766e1f64  x5  7271646d766e1f64  x6  7271646d766e1f64  x7  7f7f7f7f7f7f7f7f
+                                                                                                        x8  00000000000000f0  x9  3932bdb47595262d  x10 0000000000000002  x11 000000003b9ac9ff
+                                                                                                        x12 000000007fffffff  x13 000000000028e74c  x14 0000000000000008  x15 000000001a0aaaab
+                                                                                                        x16 0000007b20b21708  x17 0000007b20b05480  x18 00000077e7e64000  x19 0000000000005e81
+                                                                                                        x20 0000000000005e8e  x21 0000007854bcf440  x22 0000000000000003  x23 0000007854bce218
+                                                                                                        x24 0000007854bce510  x25 0000007854bce190  x26 0000007854bce150  x27 ffffff80ffffffc8
+                                                                                                        x28 0000000000000001  x29 0000007854bce4b0
+                                                                                                        lr  0000007b20aa0acc  sp  0000007854bce0d0  pc  0000007b20aa0af0  pst 0000000000001000
+                                                                                                        esr 0000000092000006  vg  0000000000000002
+                                                                                                    
+                                                                                                    13 total frames
+                                                                                                    backtrace:
+                                                                                                          #00 pc 0000000000082af0  /apex/com.android.runtime/lib64/bionic/libc.so (fdsan_error(char const*, ...) (.__uniq.234849961959047604207115139253995712849)+576) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                          #01 pc 0000000000040a1c  /system/lib64/libui.so (android::Fence::unflatten(void const*&, unsigned long&, int const*&, unsigned long&)+220) (BuildId: 8d542c4a470d6dbb4a6cb5d845213dfc)
+                                                                                                          #02 pc 00000000000c72f8  /system/lib64/libgui.so (android::BLASTBufferQueue::makeReleaseBufferCallbackThunk()::$_0::operator()(android::ReleaseCallbackId const&, android::sp<android::Fence> const&, std::__1::optional<unsigned int>) const (.__uniq.45450631312074835429881721991590974130)+2712) (BuildId: 515a401465ef57502066240b08db2f37)
+                                                                                                          #03 pc 00000000000d32bc  /system/lib64/libgui.so (android::TransactionCompletedListener::onTransactionCompleted(android::ListenerStats)+3164) (BuildId: 515a401465ef57502066240b08db2f37)
+                                                                                                          #04 pc 000000000015c10c  /system/lib64/libgui.so (android::BnTransactionCompletedListener::onTransact(unsigned int, android::Parcel const&, android::Parcel*, unsigned int)+1388) (BuildId: 515a401465ef57502066240b08db2f37)
+                                                                                                          #05 pc 0000000000058178  /system/lib64/libbinder.so (android::IPCThreadState::executeCommand(int)+1032) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #06 pc 000000000009d3ac  /system/lib64/libbinder.so (android::IPCThreadState::joinThreadPool(bool)+764) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #07 pc 000000000009d09c  /system/lib64/libbinder.so (android::PoolThread::threadLoop()+28) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #08 pc 0000000000018c50  /system/lib64/libutils.so (android::Thread::_threadLoop(void*)+224) (BuildId: 979cbab9afebc04a0b40196d1e3bd104)
+                                                                                                          #09 pc 00000000001adaec  /system/lib64/libandroid_runtime.so (android::AndroidRuntime::javaThreadShell(void*)+92) (BuildId: bab9069fa15fb15a2d4e3f0a30ec291e)
+                                                                                                          #10 pc 000000000001a848  /system/lib64/libutils.so (libutil_thread_trampoline(void*) (.__uniq.226528677032898775202282855395389835431)+24) (BuildId: 979cbab9afebc04a0b40196d1e3bd104)
+                                                                                                          #11 pc 000000000008f2e4  /apex/com.android.runtime/lib64/bionic/libc.so (__pthread_start(void*) (.__uniq.67847048707805468364044055584648682506)+180) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                          #12 pc 000000000007ebd4  /apex/com.android.runtime/lib64/bionic/libc.so (__start_thread+68) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                    
+                                                                                                    Note: To display stack pointer information, use the pbtombstone tool:
+                                                                                                            pbtombstone --display-sp tombstone_XX.pb
+2026-12-18 11:06:21.783 25661-25661 DEBUG                   pid-25661                            A  Executable: /system/bin/app_process64
+                                                                                                    Cmdline: com.aistudio.masquevpn.krmtqv
+                                                                                                    pid: 25036, ppid: 1764, tid: 25057, name: binder:25036_1  >>> com.aistudio.masquevpn.krmtqv <<<
+                                                                                                    uid: 10505
+                                                                                                    tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+                                                                                                    pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+                                                                                                    esr: 0000000092000006 (Data Abort Exception 0x24)
+                                                                                                    signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+                                                                                                    Abort message: 'fdsan: failed to exchange ownership of file descriptor: fd 165 is owned by ParcelFileDescriptor 0xb476843, was expected to be unowned'
+                                                                                                    
+                                                                                                        x0  0000000000000000  x1  00000000000061e1  x2  0000000000000006  x3  0000007854de2580
+                                                                                                        x4  7271646d766e1f64  x5  7271646d766e1f64  x6  7271646d766e1f64  x7  7f7f7f7f7f7f7f7f
+                                                                                                        x8  00000000000000f0  x9  1df43964e1737de7  x10 0000000000000002  x11 000000003b9ac9ff
+                                                                                                        x12 000000007fffffff  x13 0000000000299a82  x14 0000000000000008  x15 000000001a0aaaab
+                                                                                                        x16 0000007b20b21708  x17 0000007b20b05480  x18 00000077e9acc000  x19 00000000000061cc
+                                                                                                        x20 00000000000061e1  x21 0000007854de3440  x22 0000000000000003  x23 0000007854de2378
+                                                                                                        x24 0000007854de2670  x25 0000007854de22f0  x26 0000007854de22b0  x27 ffffff80ffffffc8
+                                                                                                        x28 0000000000000100  x29 0000007854de2610
+                                                                                                        lr  0000007b20aa0acc  sp  0000007854de2230  pc  0000007b20aa0af0  pst 0000000000001000
+                                                                                                        esr 0000000092000006  vg  0000000000000002
+                                                                                                    
+                                                                                                    16 total frames
+                                                                                                    backtrace:
+                                                                                                          #00 pc 0000000000082af0  /apex/com.android.runtime/lib64/bionic/libc.so (fdsan_error(char const*, ...) (.__uniq.234849961959047604207115139253995712849)+576) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                          #01 pc 0000000000040a1c  /system/lib64/libui.so (android::Fence::unflatten(void const*&, unsigned long&, int const*&, unsigned long&)+220) (BuildId: 8d542c4a470d6dbb4a6cb5d845213dfc)
+                                                                                                          #02 pc 00000000001572d0  /system/lib64/libgui.so (android::Parcel::FlattenableHelper<android::Fence>::unflatten(void const*, unsigned long, int const*, unsigned long)+48) (BuildId: 515a401465ef57502066240b08db2f37)
+                                                                                                          #03 pc 00000000000c03ec  /system/lib64/libbinder.so (android::Parcel::read(android::Parcel::FlattenableHelperInterface&) const+636) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #04 pc 000000000015b150  /system/lib64/libgui.so (android::SurfaceStats::readFromParcel(android::Parcel const*)+240) (BuildId: 515a401465ef57502066240b08db2f37)
+                                                                                                          #05 pc 00000000000d5ef8  /system/lib64/libgui.so (android::TransactionStats::readFromParcel(android::Parcel const*)+1032) (BuildId: 515a401465ef57502066240b08db2f37)
+                                                                                                          #06 pc 0000000000119720  /system/lib64/libgui.so (android::ListenerStats::readFromParcel(android::Parcel const*)+128) (BuildId: 515a401465ef57502066240b08db2f37)
+                                                                                                          #07 pc 000000000015bd90  /system/lib64/libgui.so (android::BnTransactionCompletedListener::onTransact(unsigned int, android::Parcel const&, android::Parcel*, unsigned int)+496) (BuildId: 515a401465ef57502066240b08db2f37)
+                                                                                                          #08 pc 0000000000058178  /system/lib64/libbinder.so (android::IPCThreadState::executeCommand(int)+1032) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #09 pc 000000000009d3ac  /system/lib64/libbinder.so (android::IPCThreadState::joinThreadPool(bool)+764) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #10 pc 000000000009d09c  /system/lib64/libbinder.so (android::PoolThread::threadLoop()+28) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #11 pc 0000000000018c50  /system/lib64/libutils.so (android::Thread::_threadLoop(void*)+224) (BuildId: 979cbab9afebc04a0b40196d1e3bd104)
+                                                                                                          #12 pc 00000000001adaec  /system/lib64/libandroid_runtime.so (android::AndroidRuntime::javaThreadShell(void*)+92) (BuildId: bab9069fa15fb15a2d4e3f0a30ec291e)
+                                                                                                          #13 pc 000000000001a848  /system/lib64/libutils.so (libutil_thread_trampoline(void*) (.__uniq.226528677032898775202282855395389835431)+24) (BuildId: 979cbab9afebc04a0b40196d1e3bd104)
+2026-12-18 11:07:16.798 26430-26430 DEBUG                   com.microsoft.appmanager             A  Executable: /system/bin/app_process64
+                                                                                                    Cmdline: com.aistudio.masquevpn.krmtqv
+                                                                                                    pid: 26216, ppid: 1764, tid: 26226, name: binder:26216_1  >>> com.aistudio.masquevpn.krmtqv <<<
+                                                                                                    uid: 10505
+                                                                                                    tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+                                                                                                    pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+                                                                                                    esr: 0000000092000006 (Data Abort Exception 0x24)
+                                                                                                    signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+                                                                                                    Abort message: 'fdsan: failed to exchange ownership of file descriptor: fd 597 is owned by ParcelFileDescriptor 0xe9d707f, was expected to be unowned'
+                                                                                                    
+                                                                                                        x0  0000000000000000  x1  0000000000006672  x2  0000000000000006  x3  0000007854db99b0
+                                                                                                        x4  7271646d766e1f64  x5  7271646d766e1f64  x6  7271646d766e1f64  x7  7f7f7f7f7f7f7f7f
+                                                                                                        x8  00000000000000f0  x9  92fac625ea235f86  x10 0000000000000002  x11 000000003b9ac9ff
+                                                                                                        x12 000000007fffffff  x13 00000000002a0678  x14 0000000000000008  x15 000000001a0aaaab
+                                                                                                        x16 0000007b20b21708  x17 0000007b20b05480  x18 00000077e9ed8000  x19 0000000000006668
+                                                                                                        x20 0000000000006672  x21 0000007854dba440  x22 0000000000000003  x23 0000007854db97a8
+                                                                                                        x24 0000007854db9aa0  x25 0000007854db9720  x26 0000007854db96e0  x27 ffffff80ffffffc8
+                                                                                                        x28 0000000000000000  x29 0000007854db9a40
+                                                                                                        lr  0000007b20aa0acc  sp  0000007854db9660  pc  0000007b20aa0af0  pst 0000000000001000
+                                                                                                        esr 0000000092000006  vg  0000000000000002
+                                                                                                    
+                                                                                                    10 total frames
+                                                                                                    backtrace:
+                                                                                                          #00 pc 0000000000082af0  /apex/com.android.runtime/lib64/bionic/libc.so (fdsan_error(char const*, ...) (.__uniq.234849961959047604207115139253995712849)+576) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                          #01 pc 00000000000c0ec4  /system/lib64/libbinder.so (android::FdTag(int, void const*, void const*) (.__uniq.90230061698875253048802482295939859505.llvm.223908117487134699)+84) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #02 pc 000000000005a204  /system/lib64/libbinder.so (android::IPCThreadState::executeCommand(int)+9364) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #03 pc 000000000009d3ac  /system/lib64/libbinder.so (android::IPCThreadState::joinThreadPool(bool)+764) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #04 pc 000000000009d09c  /system/lib64/libbinder.so (android::PoolThread::threadLoop()+28) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #05 pc 0000000000018c50  /system/lib64/libutils.so (android::Thread::_threadLoop(void*)+224) (BuildId: 979cbab9afebc04a0b40196d1e3bd104)
+                                                                                                          #06 pc 00000000001adaec  /system/lib64/libandroid_runtime.so (android::AndroidRuntime::javaThreadShell(void*)+92) (BuildId: bab9069fa15fb15a2d4e3f0a30ec291e)
+                                                                                                          #07 pc 000000000001a848  /system/lib64/libutils.so (libutil_thread_trampoline(void*) (.__uniq.226528677032898775202282855395389835431)+24) (BuildId: 979cbab9afebc04a0b40196d1e3bd104)
+                                                                                                          #08 pc 000000000008f2e4  /apex/com.android.runtime/lib64/bionic/libc.so (__pthread_start(void*) (.__uniq.67847048707805468364044055584648682506)+180) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                          #09 pc 000000000007ebd4  /apex/com.android.runtime/lib64/bionic/libc.so (__start_thread+68) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                    
+                                                                                                    Note: To display stack pointer information, use the pbtombstone tool:
+                                                                                                            pbtombstone --display-sp tombstone_XX.pb
+2026-12-18 11:10:23.675 27186-27298 AndroidRuntime          pid-27186                            E  FATAL EXCEPTION: DefaultDispatcher-worker-1 (Fix with AI)
+                                                                                                    Process: com.aistudio.masquevpn.krmtqv, PID: 27186
+                                                                                                    java.lang.IllegalStateException: Already closed
+                                                                                                    	at android.os.ParcelFileDescriptor.getFd(ParcelFileDescriptor.java:765)
+                                                                                                    	at com.example.core.GomobileMasqueCoreEngine$startTunnel$2.invokeSuspend(GomobileMasqueCoreEngine.kt:55)
+                                                                                                    	at com.example.core.GomobileMasqueCoreEngine$startTunnel$2.invoke(GomobileMasqueCoreEngine.kt:8)
+                                                                                                    	at com.example.core.GomobileMasqueCoreEngine$startTunnel$2.invoke(GomobileMasqueCoreEngine.kt:4)
+                                                                                                    	at kotlinx.coroutines.intrinsics.UndispatchedKt.startUndspatched(Undispatched.kt:66)
+                                                                                                    	at kotlinx.coroutines.intrinsics.UndispatchedKt.startUndispatchedOrReturn(Undispatched.kt:43)
+                                                                                                    	at kotlinx.coroutines.BuildersKt__Builders_commonKt.withContext(Builders.common.kt:165)
+                                                                                                    	at kotlinx.coroutines.BuildersKt.withContext(dex-id-00295609bacd125a7b45d7097a4e340a4fc9507a-17570:1)
+                                                                                                    	at com.example.core.GomobileMasqueCoreEngine.startTunnel(GomobileMasqueCoreEngine.kt:49)
+                                                                                                    	at com.example.vpn.MasqueVpnService$startVpnTunnel$1.invokeSuspend(MasqueVpnService.kt:176)
+                                                                                                    	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:34)
+                                                                                                    	at kotlinx.coroutines.DispatchedTask.run(DispatchedTask.kt:100)
+                                                                                                    	at kotlinx.coroutines.internal.LimitedDispatcher$Worker.run(LimitedDispatcher.kt:124)
+                                                                                                    	at kotlinx.coroutines.scheduling.TaskImpl.run(Tasks.kt:89)
+                                                                                                    	at kotlinx.coroutines.scheduling.CoroutineScheduler.runSafely(CoroutineScheduler.kt:586)
+                                                                                                    	at kotlinx.coroutines.scheduling.CoroutineScheduler$Worker.executeTask(CoroutineScheduler.kt:820)
+                                                                                                    	at kotlinx.coroutines.scheduling.CoroutineScheduler$Worker.runWorker(CoroutineScheduler.kt:717)
+                                                                                                    	at kotlinx.coroutines.scheduling.CoroutineScheduler$Worker.run(CoroutineScheduler.kt:704)
+                                                                                                    	Suppressed: kotlinx.coroutines.internal.DiagnosticCoroutineContextException: [StandaloneCoroutine{Cancelling}@3fb9cbb, Dispatchers.IO]
+2026-12-19 08:38:00.541 27448-27448 DEBUG                   pid-27448                            A  Executable: /system/bin/app_process64
+                                                                                                    Cmdline: com.aistudio.masquevpn.krmtqv
+                                                                                                    pid: 26776, ppid: 1764, tid: 26789, name: binder:26776_1  >>> com.aistudio.masquevpn.krmtqv <<<
+                                                                                                    uid: 10509
+                                                                                                    tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+                                                                                                    pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+                                                                                                    esr: 0000000092000006 (Data Abort Exception 0x24)
+                                                                                                    signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+                                                                                                    Abort message: 'fdsan: failed to exchange ownership of file descriptor: fd 166 is owned by unique_fd 0x78fdf2c0fc, was expected to be unowned'
+                                                                                                    
+                                                                                                        x0  0000000000000000  x1  00000000000068a5  x2  0000000000000006  x3  0000007854ec19b0
+                                                                                                        x4  7271646d766e1f64  x5  7271646d766e1f64  x6  7271646d766e1f64  x7  7f7f7f7f7f7f7f7f
+                                                                                                        x8  00000000000000f0  x9  666d0641e3838baa  x10 0000000000000002  x11 000000003b9ac9ff
+                                                                                                        x12 000000007fffffff  x13 0000000001555ef0  x14 000002ff18c7f61c  x15 000000001a0aaaab
+                                                                                                        x16 0000007b20b21708  x17 0000007b20b05480  x18 00000077eded8000  x19 0000000000006898
+                                                                                                        x20 00000000000068a5  x21 0000007854ec2440  x22 0000000000000003  x23 0000007854ec17a8
+                                                                                                        x24 0000007854ec1aa0  x25 0000007854ec1720  x26 0000007854ec16e0  x27 ffffff80ffffffc8
+                                                                                                        x28 0000000000000002  x29 0000007854ec1a40
+                                                                                                        lr  0000007b20aa0acc  sp  0000007854ec1660  pc  0000007b20aa0af0  pst 0000000000001000
+                                                                                                        esr 0000000092000006  vg  0000000000000002
+                                                                                                    
+                                                                                                    10 total frames
+                                                                                                    backtrace:
+                                                                                                          #00 pc 0000000000082af0  /apex/com.android.runtime/lib64/bionic/libc.so (fdsan_error(char const*, ...) (.__uniq.234849961959047604207115139253995712849)+576) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                          #01 pc 00000000000c0ec4  /system/lib64/libbinder.so (android::FdTag(int, void const*, void const*) (.__uniq.90230061698875253048802482295939859505.llvm.223908117487134699)+84) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #02 pc 000000000005a204  /system/lib64/libbinder.so (android::IPCThreadState::executeCommand(int)+9364) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #03 pc 000000000009d3ac  /system/lib64/libbinder.so (android::IPCThreadState::joinThreadPool(bool)+764) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #04 pc 000000000009d09c  /system/lib64/libbinder.so (android::PoolThread::threadLoop()+28) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #05 pc 0000000000018c50  /system/lib64/libutils.so (android::Thread::_threadLoop(void*)+224) (BuildId: 979cbab9afebc04a0b40196d1e3bd104)
+                                                                                                          #06 pc 00000000001adaec  /system/lib64/libandroid_runtime.so (android::AndroidRuntime::javaThreadShell(void*)+92) (BuildId: bab9069fa15fb15a2d4e3f0a30ec291e)
+                                                                                                          #07 pc 000000000001a848  /system/lib64/libutils.so (libutil_thread_trampoline(void*) (.__uniq.226528677032898775202282855395389835431)+24) (BuildId: 979cbab9afebc04a0b40196d1e3bd104)
+                                                                                                          #08 pc 000000000008f2e4  /apex/com.android.runtime/lib64/bionic/libc.so (__pthread_start(void*) (.__uniq.67847048707805468364044055584648682506)+180) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                          #09 pc 000000000007ebd4  /apex/com.android.runtime/lib64/bionic/libc.so (__start_thread+68) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                    
+                                                                                                    Note: To display stack pointer information, use the pbtombstone tool:
+                                                                                                            pbtombstone --display-sp tombstone_XX.pb
+2026-12-19 08:38:04.904 27617-27617 DEBUG                   pid-27617                            A  Executable: /system/bin/app_process64
+                                                                                                    Cmdline: com.aistudio.masquevpn.krmtqv
+                                                                                                    pid: 27487, ppid: 1764, tid: 27578, name: binder:27487_3  >>> com.aistudio.masquevpn.krmtqv <<<
+                                                                                                    uid: 10509
+                                                                                                    tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+                                                                                                    pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+                                                                                                    esr: 0000000092000006 (Data Abort Exception 0x24)
+                                                                                                    signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+                                                                                                    Abort message: 'fdsan: failed to exchange ownership of file descriptor: fd 372 is owned by ZipArchive 0x797de8d350, was expected to be unowned'
+                                                                                                    
+                                                                                                        x0  0000000000000000  x1  0000000000006bba  x2  0000000000000006  x3  0000007720ef39b0
+                                                                                                        x4  7271646d766e1f64  x5  7271646d766e1f64  x6  7271646d766e1f64  x7  7f7f7f7f7f7f7f7f
+                                                                                                        x8  00000000000000f0  x9  96d742dc512d291f  x10 0000000000000002  x11 000000003b9ac9ff
+                                                                                                        x12 000000007fffffff  x13 0000000001556750  x14 000002ff229810f8  x15 000000001a0aaaab
+                                                                                                        x16 0000007b20b21708  x17 0000007b20b05480  x18 00000077188a4000  x19 0000000000006b5f
+                                                                                                        x20 0000000000006bba  x21 0000007720ef4440  x22 0000000000000003  x23 0000007720ef37a8
+                                                                                                        x24 0000007720ef3aa0  x25 0000007720ef3720  x26 0000007720ef36e0  x27 ffffff80ffffffc8
+                                                                                                        x28 0000000000000000  x29 0000007720ef3a40
+                                                                                                        lr  0000007b20aa0acc  sp  0000007720ef3660  pc  0000007b20aa0af0  pst 0000000000001000
+                                                                                                        esr 0000000092000006  vg  0000000000000002
+                                                                                                    
+                                                                                                    10 total frames
+                                                                                                    backtrace:
+                                                                                                          #00 pc 0000000000082af0  /apex/com.android.runtime/lib64/bionic/libc.so (fdsan_error(char const*, ...) (.__uniq.234849961959047604207115139253995712849)+576) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                          #01 pc 00000000000c0ec4  /system/lib64/libbinder.so (android::FdTag(int, void const*, void const*) (.__uniq.90230061698875253048802482295939859505.llvm.223908117487134699)+84) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #02 pc 000000000005a204  /system/lib64/libbinder.so (android::IPCThreadState::executeCommand(int)+9364) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #03 pc 000000000009d3ac  /system/lib64/libbinder.so (android::IPCThreadState::joinThreadPool(bool)+764) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #04 pc 000000000009d09c  /system/lib64/libbinder.so (android::PoolThread::threadLoop()+28) (BuildId: 248b0e3e13a535ef1facf2ded4feb0f8)
+                                                                                                          #05 pc 0000000000018c50  /system/lib64/libutils.so (android::Thread::_threadLoop(void*)+224) (BuildId: 979cbab9afebc04a0b40196d1e3bd104)
+                                                                                                          #06 pc 00000000001adaec  /system/lib64/libandroid_runtime.so (android::AndroidRuntime::javaThreadShell(void*)+92) (BuildId: bab9069fa15fb15a2d4e3f0a30ec291e)
+                                                                                                          #07 pc 000000000001a848  /system/lib64/libutils.so (libutil_thread_trampoline(void*) (.__uniq.226528677032898775202282855395389835431)+24) (BuildId: 979cbab9afebc04a0b40196d1e3bd104)
+                                                                                                          #08 pc 000000000008f2e4  /apex/com.android.runtime/lib64/bionic/libc.so (__pthread_start(void*) (.__uniq.67847048707805468364044055584648682506)+180) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                          #09 pc 000000000007ebd4  /apex/com.android.runtime/lib64/bionic/libc.so (__start_thread+68) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                    
+                                                                                                    Note: To display stack pointer information, use the pbtombstone tool:
+                                                                                                            pbtombstone --display-sp tombstone_XX.pb
+2026-12-19 08:38:11.471 28301-28301 DEBUG                   pid-28301                            A  Executable: /system/bin/app_process64
+                                                                                                    Cmdline: com.aistudio.masquevpn.krmtqv
+                                                                                                    pid: 27918, ppid: 1764, tid: 27986, name: RenderThread  >>> com.aistudio.masquevpn.krmtqv <<<
+                                                                                                    uid: 10509
+                                                                                                    tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+                                                                                                    pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+                                                                                                    esr: 0000000092000006 (Data Abort Exception 0x24)
+                                                                                                    signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+                                                                                                    Abort message: 'fdsan: attempted to close file descriptor 440, expected to be unowned, actually owned by ZipArchive 0x797de9f6d0'
+                                                                                                    
+                                                                                                        x0  0000000000000000  x1  0000000000006d52  x2  0000000000000006  x3  0000007850ce30f0
+                                                                                                        x4  631f646b68651f64  x5  631f646b68651f64  x6  631f646b68651f64  x7  7f7f7f7f7f7f7f7f
+                                                                                                        x8  00000000000000f0  x9  5d5ad9d454d4f75a  x10 0000000000000002  x11 000000003b9ac9ff
+                                                                                                        x12 000000007fffffff  x13 0000000001557476  x14 000002ff3201262a  x15 000000001a0aaaab
+                                                                                                        x16 0000007b20b21708  x17 0000007b20b05480  x18 0000007788ee0000  x19 0000000000006d0e
+                                                                                                        x20 0000000000006d52  x21 0000007850ce4440  x22 0000000000000003  x23 0000007850ce2ee8
+                                                                                                        x24 0000007850ce31e0  x25 0000007850ce2e60  x26 0000007850ce2e20  x27 ffffff80ffffffc8
+                                                                                                        x28 b4000079bde64778  x29 0000007850ce3180
+                                                                                                        lr  0000007b20aa0acc  sp  0000007850ce2da0  pc  0000007b20aa0af0  pst 0000000000001000
+                                                                                                        esr 0000000092000006  vg  0000000000000002
+                                                                                                    
+                                                                                                    19 total frames
+                                                                                                    backtrace:
+                                                                                                          #00 pc 0000000000082af0  /apex/com.android.runtime/lib64/bionic/libc.so (fdsan_error(char const*, ...) (.__uniq.234849961959047604207115139253995712849)+576) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                          #01 pc 00000000000827ec  /apex/com.android.runtime/lib64/bionic/libc.so (android_fdsan_close_with_tag+940) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                          #02 pc 0000000000083084  /apex/com.android.runtime/lib64/bionic/libc.so (close+20) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                          #03 pc 000000000007ebc8  /vendor/lib64/libsrv_um.so (PVRFDSyncCloseFenceI+24) (BuildId: 1d5cd28ed59526ce0704f1d39092daa6)
+                                                                                                          #04 pc 000000000003c368  /vendor/lib64/libsrv_um.so (PVRSRVFenceDestroyI+40) (BuildId: 1d5cd28ed59526ce0704f1d39092daa6)
+                                                                                                          #05 pc 0000000000073e7c  /vendor/lib64/hw/vulkan.powervr.so (ZeusFenceDestroy+108) (BuildId: 88fbb7e154490140cfb8ae99ac9028bd)
+                                                                                                          #06 pc 000000000006f7b4  /vendor/lib64/hw/vulkan.powervr.so (QueueSubmit+484) (BuildId: 88fbb7e154490140cfb8ae99ac9028bd)
+                                                                                                          #07 pc 0000000000191f6c  /vendor/lib64/hw/vulkan.powervr.so (IMG_vkQueueSubmit+732) (BuildId: 88fbb7e154490140cfb8ae99ac9028bd)
+                                                                                                          #08 pc 0000000000025dd4  /system/lib64/libvulkan.so (vulkan::driver::QueueSubmit(VkQueue_T*, unsigned int, VkSubmitInfo const*, VkFence_T*)+68) (BuildId: 08607e97a7175f0e52e79ae4a269a13c)
+                                                                                                          #09 pc 000000000045f220  /system/lib64/libhwui.so (GrVkPrimaryCommandBuffer::submitToQueue(GrVkGpu*, VkQueue_T*, skia_private::TArray<GrVkSemaphore::Resource*, true>&, skia_private::TArray<GrVkSemaphore::Resource*, true>&, GrSubmitInfo const&)+864) (BuildId: 436afcb76df8d777438888a62ed42162)
+                                                                                                          #10 pc 000000000045fdb4  /system/lib64/libhwui.so (GrVkGpu::submitCommandBuffer(GrSubmitInfo const&)+276) (BuildId: 436afcb76df8d777438888a62ed42162)
+                                                                                                          #11 pc 00000000007a087c  /system/lib64/libhwui.so (android::uirenderer::skiapipeline::SkiaVulkanPipeline::draw(android::uirenderer::renderthread::Frame const&, SkRect const&, SkRect const&, android::uirenderer::LightGeometry const&, android::uirenderer::LayerUpdateQueue*, android::uirenderer::Rect const&, bool, android::uirenderer::LightInfo const&, std::__1::vector<android::sp<android::uirenderer::RenderNode>, std::__1::allocator<android::sp<android::uirenderer::RenderNode>>> const&, android::uirenderer::FrameInfoVisualizer*, android::uirenderer::renderthread::HardwareBufferRenderParams const&, std::__1::mutex&)+2124) (BuildId: 436afcb76df8d777438888a62ed42162)
+2026-12-19 08:38:14.079 28561-28561 DEBUG                   pid-28561                            A  Executable: /system/bin/app_process64
+                                                                                                    Cmdline: com.aistudio.masquevpn.krmtqv
+                                                                                                    pid: 28436, ppid: 1764, tid: 28481, name: RenderThread  >>> com.aistudio.masquevpn.krmtqv <<<
+                                                                                                    uid: 10509
+                                                                                                    tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+                                                                                                    pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+                                                                                                    esr: 0000000092000006 (Data Abort Exception 0x24)
+                                                                                                    signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+                                                                                                    Abort message: 'fdsan: attempted to close file descriptor 257, expected to be unowned, actually owned by ZipArchive 0x797de63ea0'
+                                                                                                    
+                                                                                                        x0  0000000000000000  x1  0000000000006f41  x2  0000000000000006  x3  0000007850ddb0f0
+                                                                                                        x4  631f646b68651f64  x5  631f646b68651f64  x6  631f646b68651f64  x7  7f7f7f7f7f7f7f7f
+                                                                                                        x8  00000000000000f0  x9  7c4944d5a9644ed1  x10 0000000000000002  x11 000000003b9ac9ff
+                                                                                                        x12 000000007fffffff  x13 00000000015579da  x14 000002ff3851fc37  x15 000000001a0aaaab
+                                                                                                        x16 0000007b20b21708  x17 0000007b20b05480  x18 0000007787744000  x19 0000000000006f14
+                                                                                                        x20 0000000000006f41  x21 0000007850ddc440  x22 0000000000000003  x23 0000007850ddaee8
+                                                                                                        x24 0000007850ddb1e0  x25 0000007850ddae60  x26 0000007850ddae20  x27 ffffff80ffffffc8
+                                                                                                        x28 00000000000000da  x29 0000007850ddb180
+                                                                                                        lr  0000007b20aa0acc  sp  0000007850ddada0  pc  0000007b20aa0af0  pst 0000000000001000
+                                                                                                        esr 0000000092000006  vg  0000000000000002
+                                                                                                    
+                                                                                                    19 total frames
+                                                                                                    backtrace:
+                                                                                                          #00 pc 0000000000082af0  /apex/com.android.runtime/lib64/bionic/libc.so (fdsan_error(char const*, ...) (.__uniq.234849961959047604207115139253995712849)+576) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                          #01 pc 00000000000827ec  /apex/com.android.runtime/lib64/bionic/libc.so (android_fdsan_close_with_tag+940) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                          #02 pc 0000000000083084  /apex/com.android.runtime/lib64/bionic/libc.so (close+20) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                          #03 pc 000000000007ebc8  /vendor/lib64/libsrv_um.so (PVRFDSyncCloseFenceI+24) (BuildId: 1d5cd28ed59526ce0704f1d39092daa6)
+                                                                                                          #04 pc 000000000003c368  /vendor/lib64/libsrv_um.so (PVRSRVFenceDestroyI+40) (BuildId: 1d5cd28ed59526ce0704f1d39092daa6)
+                                                                                                          #05 pc 0000000000073e7c  /vendor/lib64/hw/vulkan.powervr.so (ZeusFenceDestroy+108) (BuildId: 88fbb7e154490140cfb8ae99ac9028bd)
+                                                                                                          #06 pc 000000000006f6b8  /vendor/lib64/hw/vulkan.powervr.so (QueueSubmit+232) (BuildId: 88fbb7e154490140cfb8ae99ac9028bd)
+                                                                                                          #07 pc 0000000000191f6c  /vendor/lib64/hw/vulkan.powervr.so (IMG_vkQueueSubmit+732) (BuildId: 88fbb7e154490140cfb8ae99ac9028bd)
+                                                                                                          #08 pc 0000000000025dd4  /system/lib64/libvulkan.so (vulkan::driver::QueueSubmit(VkQueue_T*, unsigned int, VkSubmitInfo const*, VkFence_T*)+68) (BuildId: 08607e97a7175f0e52e79ae4a269a13c)
+                                                                                                          #09 pc 000000000045f220  /system/lib64/libhwui.so (GrVkPrimaryCommandBuffer::submitToQueue(GrVkGpu*, VkQueue_T*, skia_private::TArray<GrVkSemaphore::Resource*, true>&, skia_private::TArray<GrVkSemaphore::Resource*, true>&, GrSubmitInfo const&)+864) (BuildId: 436afcb76df8d777438888a62ed42162)
+                                                                                                          #10 pc 000000000045fdb4  /system/lib64/libhwui.so (GrVkGpu::submitCommandBuffer(GrSubmitInfo const&)+276) (BuildId: 436afcb76df8d777438888a62ed42162)
+                                                                                                          #11 pc 00000000007a087c  /system/lib64/libhwui.so (android::uirenderer::skiapipeline::SkiaVulkanPipeline::draw(android::uirenderer::renderthread::Frame const&, SkRect const&, SkRect const&, android::uirenderer::LightGeometry const&, android::uirenderer::LayerUpdateQueue*, android::uirenderer::Rect const&, bool, android::uirenderer::LightInfo const&, std::__1::vector<android::sp<android::uirenderer::RenderNode>, std::__1::allocator<android::sp<android::uirenderer::RenderNode>>> const&, android::uirenderer::FrameInfoVisualizer*, android::uirenderer::renderthread::HardwareBufferRenderParams const&, std::__1::mutex&)+2124) (BuildId: 436afcb76df8d777438888a62ed42162)
+2026-12-19 08:38:16.459 28746-28746 DEBUG                   pid-28746                            A  Executable: /system/bin/app_process64
+                                                                                                    Cmdline: com.aistudio.masquevpn.krmtqv
+                                                                                                    pid: 28643, ppid: 1764, tid: 28674, name: DefaultDispatch  >>> com.aistudio.masquevpn.krmtqv <<<
+                                                                                                    uid: 10509
+                                                                                                    tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+                                                                                                    pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+                                                                                                    esr: 0000000092000006 (Data Abort Exception 0x24)
+                                                                                                    signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+                                                                                                    Abort message: 'fdsan: failed to exchange ownership of file descriptor: fd 161 is owned by ZipArchive 0x797de23b80, was expected to be unowned'
+                                                                                                    
+                                                                                                        x0  0000000000000000  x1  0000000000007002  x2  0000000000000006  x3  000000785076ef90
+                                                                                                        x4  7271646d766e1f64  x5  7271646d766e1f64  x6  7271646d766e1f64  x7  7f7f7f7f7f7f7f7f
+                                                                                                        x8  00000000000000f0  x9  ec0e7a511214532d  x10 0000000000000002  x11 000000003b9ac9ff
+                                                                                                        x12 000000007fffffff  x13 0000000001557ec4  x14 000002ff3e160e14  x15 000000001a0aaaab
+                                                                                                        x16 0000007b20b21708  x17 0000007b20b05480  x18 000000777f20c000  x19 0000000000006fe3
+                                                                                                        x20 0000000000007002  x21 0000007850770440  x22 0000000000000003  x23 000000785076ed88
+                                                                                                        x24 000000785076f080  x25 000000785076ed00  x26 000000785076ecc0  x27 ffffff80ffffffc8
+                                                                                                        x28 0000000000000000  x29 000000785076f020
+                                                                                                        lr  0000007b20aa0acc  sp  000000785076ec40  pc  0000007b20aa0af0  pst 0000000000001000
+                                                                                                        esr 0000000092000006  vg  0000000000000002
+                                                                                                    
+                                                                                                    35 total frames
+                                                                                                    backtrace:
+                                                                                                          #00 pc 0000000000082af0  /apex/com.android.runtime/lib64/bionic/libc.so (fdsan_error(char const*, ...) (.__uniq.234849961959047604207115139253995712849)+576) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                          #01 pc 000000000029383c  /system/lib64/libandroid_runtime.so (ZipArchive::ZipArchive(MappedZipFile&&, bool)+124) (BuildId: bab9069fa15fb15a2d4e3f0a30ec291e)
+                                                                                                          #02 pc 000000000012883c  /system/lib64/libandroid_runtime.so (OpenArchive(char const*, ZipArchive**)+92) (BuildId: bab9069fa15fb15a2d4e3f0a30ec291e)
+                                                                                                          #03 pc 00000000000611b0  /system/lib64/libandroidfw.so (android::ZipAssetsProvider::Create(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>, unsigned int, android::base::unique_fd_impl<android::base::DefaultCloser>)+160) (BuildId: 108020115f44abbbb5536bc5b6ccf72f)
+                                                                                                          #04 pc 0000000000145cc0  /system/lib64/libandroid_runtime.so (android::NativeLoad(_JNIEnv*, _jclass*, int, _jstring*, int, _jobject*) (.__uniq.167723719513724489166765685544956850454)+272) (BuildId: bab9069fa15fb15a2d4e3f0a30ec291e)
+                                                                                                          #05 pc 0000000000cc3d7c  /data/misc/apexdata/com.android.art/dalvik-cache/arm64/boot.oat (art_jni_trampoline+140)
+                                                                                                          #06 pc 0000000000750ac0  /data/misc/apexdata/com.android.art/dalvik-cache/arm64/boot.oat (android.content.res.ApkAssets.<init>+160)
+                                                                                                          #07 pc 00000000006b1b68  /data/misc/apexdata/com.android.art/dalvik-cache/arm64/boot.oat (android.app.ResourcesManager.loadApkAssetsRaw+88)
+                                                                                                          #08 pc 00000000006b1824  /data/misc/apexdata/com.android.art/dalvik-cache/arm64/boot.oat (android.app.ResourcesManager.loadApkAssets+884)
+                                                                                                          #09 pc 00000000006ab414  /data/misc/apexdata/com.android.art/dalvik-cache/arm64/boot.oat (android.app.ResourcesManager.createApkAssetsSupplierNotLocked+644)
+                                                                                                          #10 pc 00000000006b105c  /data/misc/apexdata/com.android.art/dalvik-cache/arm64/boot.oat (android.app.ResourcesManager.getResources+492)
+                                                                                                          #11 pc 0000000000628b00  /data/misc/apexdata/com.android.art/dalvik-cache/arm64/boot.oat (android.app.ApplicationPackageManager.getResourcesForApplication+352)
+                                                                                                          #12 pc 000000000062897c  /data/misc/apexdata/com.android.art/dalvik-cache/arm64/boot.oat (android.app.ApplicationPackageManager.getResourcesForApplication+108)
+                                                                                                          #13 pc 0000000000629458  /data/misc/apexdata/com.android.art/dalvik-cache/arm64/boot.oat (android.app.ApplicationPackageManager.getText+232)
+                                                                                                          #14 pc 0000000000720cf8  /data/misc/apexdata/com.android.art/dalvik-cache/arm64/boot.oat (android.content.pm.PackageItemInfo.loadUnsafeLabel+104)
+2026-12-19 08:38:16.459 28746-28746 DEBUG                   pid-28746                            A        #15 pc 0000000000720b90  /data/misc/apexdata/com.android.art/dalvik-cache/arm64/boot.oat (android.content.pm.PackageItemInfo.loadLabel+304)
+                                                                                                          #16 pc 0000000000626988  /data/misc/apexdata/com.android.art/dalvik-cache/arm64/boot.oat (android.app.ApplicationPackageManager.getApplicationLabel+56)
+                                                                                                          #17 pc 000000000076395c  /apex/com.android.art/lib64/libart.so (nterp_helper+2124) (BuildId: 9d2fa628a1f38431dc07689a83cd4e80)
+                                                                                                          #18 pc 00000000001ecc52  /data/app/~~cQ6yjWOUCux1pU3Nv47ICw==/com.aistudio.masquevpn.krmtqv-yxqW4wRurYaTNdpfT8f22A==/oat/arm64/base.vdex (se1.invokeSuspend+390)
+                                                                                                          #19 pc 0000000000763904  /apex/com.android.art/lib64/libart.so (nterp_helper+2036) (BuildId: 9d2fa628a1f38431dc07689a83cd4e80)
+                                                                                                          #20 pc 00000000000fbc6e  /data/app/~~cQ6yjWOUCux1pU3Nv47ICw==/com.aistudio.masquevpn.krmtqv-yxqW4wRurYaTNdpfT8f22A==/oat/arm64/base.vdex (mf.resumeWith+14)
+                                                                                                          #21 pc 0000000000763904  /apex/com.android.art/lib64/libart.so (nterp_helper+2036) (BuildId: 9d2fa628a1f38431dc07689a83cd4e80)
+                                                                                                          #22 pc 0000000000167ec2  /data/app/~~cQ6yjWOUCux1pU3Nv47ICw==/com.aistudio.masquevpn.krmtqv-yxqW4wRurYaTNdpfT8f22A==/oat/arm64/base.vdex (r70.run+226)
+                                                                                                          #23 pc 0000000000763904  /apex/com.android.art/lib64/libart.so (nterp_helper+2036) (BuildId: 9d2fa628a1f38431dc07689a83cd4e80)
+                                                                                                          #24 pc 000000000010f37a  /data/app/~~cQ6yjWOUCux1pU3Nv47ICw==/com.aistudio.masquevpn.krmtqv-yxqW4wRurYaTNdpfT8f22A==/oat/arm64/base.vdex (rk.run+194)
+                                                                                                          #25 pc 0000000000763904  /apex/com.android.art/lib64/libart.so (nterp_helper+2036) (BuildId: 9d2fa628a1f38431dc07689a83cd4e80)
+                                                                                                          #26 pc 00000000002b57d0  /data/app/~~cQ6yjWOUCux1pU3Nv47ICw==/com.aistudio.masquevpn.krmtqv-yxqW4wRurYaTNdpfT8f22A==/oat/arm64/base.vdex (yr2.run+4)
+                                                                                                          #27 pc 0000000000763904  /apex/com.android.art/lib64/libart.so (nterp_helper+2036) (BuildId: 9d2fa628a1f38431dc07689a83cd4e80)
+                                                                                                          #28 pc 000000000014b84a  /data/app/~~cQ6yjWOUCux1pU3Nv47ICw==/com.aistudio.masquevpn.krmtqv-yxqW4wRurYaTNdpfT8f22A==/oat/arm64/base.vdex (tz.run+174)
+                                                                                                          #29 pc 00000000003342f4  /apex/com.android.art/lib64/libart.so (art_quick_invoke_stub+612) (BuildId: 9d2fa628a1f38431dc07689a83cd4e80)
+                                                                                                          #30 pc 00000000002a4308  /apex/com.android.art/lib64/libart.so (art::ArtMethod::Invoke(art::Thread*, unsigned int*, unsigned int, art::JValue*, char const*)+232) (BuildId: 9d2fa628a1f38431dc07689a83cd4e80)
+                                                                                                          #31 pc 000000000051d3ac  /apex/com.android.art/lib64/libart.so (art::Thread::CreateCallback(void*)+1392) (BuildId: 9d2fa628a1f38431dc07689a83cd4e80)
+                                                                                                          #32 pc 000000000051ce28  /apex/com.android.art/lib64/libart.so (art::Thread::CreateCallbackWithUffdGc(void*)+12) (BuildId: 9d2fa628a1f38431dc07689a83cd4e80)
+                                                                                                          #33 pc 000000000008f2e4  /apex/com.android.runtime/lib64/bionic/libc.so (__pthread_start(void*) (.__uniq.67847048707805468364044055584648682506)+180) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                          #34 pc 000000000007ebd4  /apex/com.android.runtime/lib64/bionic/libc.so (__start_thread+68) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                    
+                                                                                                    Note: To display stack pointer information, use the pbtombstone tool:
+                                                                                                            pbtombstone --display-sp tombstone_XX.pb
+2026-12-19 08:38:22.603 29130-29130 DEBUG                   pid-29130                            A  Executable: /system/bin/app_process64
+                                                                                                    Cmdline: com.aistudio.masquevpn.krmtqv
+                                                                                                    pid: 29033, ppid: 1764, tid: 29062, name: RenderThread  >>> com.aistudio.masquevpn.krmtqv <<<
+                                                                                                    uid: 10509
+                                                                                                    tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+                                                                                                    pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+                                                                                                    esr: 0000000092000006 (Data Abort Exception 0x24)
+                                                                                                    signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+                                                                                                    Abort message: 'fdsan: failed to exchange ownership of file descriptor: fd 183 is owned by unique_fd 0x78fde4a69c, was expected to be unowned'
+                                                                                                    
+                                                                                                        x0  0000000000000000  x1  0000000000007186  x2  0000000000000006  x3  0000007850ab7990
+                                                                                                        x4  7271646d766e1f64  x5  7271646d766e1f64  x6  7271646d766e1f64  x7  7f7f7f7f7f7f7f7f
+                                                                                                        x8  00000000000000f0  x9  3b811fb1afd659a7  x10 0000000000000002  x11 000000003b9ac9ff
+                                                                                                        x12 000000007fffffff  x13 0000000001558a2a  x14 000002ff4b703b3e  x15 000000001a0aaaab
+                                                                                                        x16 0000007b20b21708  x17 0000007b20b05480  x18 000000777f404000  x19 0000000000007169
+                                                                                                        x20 0000000000007186  x21 0000007850ab8440  x22 0000000000000003  x23 0000007850ab7788
+                                                                                                        x24 0000007850ab7a80  x25 0000007850ab7700  x26 0000007850ab76c0  x27 ffffff80ffffffc8
+                                                                                                        x28 00000000000083f0  x29 0000007850ab7a20
+                                                                                                        lr  0000007b20aa0acc  sp  0000007850ab7640  pc  0000007b20aa0af0  pst 0000000000001000
+                                                                                                        esr 0000000092000006  vg  0000000000000002
+                                                                                                    
+                                                                                                    9 total frames
+                                                                                                    backtrace:
+                                                                                                          #00 pc 0000000000082af0  /apex/com.android.runtime/lib64/bionic/libc.so (fdsan_error(char const*, ...) (.__uniq.234849961959047604207115139253995712849)+576) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                          #01 pc 0000000000577790  /system/lib64/libhwui.so (android::uirenderer::renderthread::VulkanManager::dequeueNextBuffer(android::uirenderer::renderthread::VulkanSurface*)+192) (BuildId: 436afcb76df8d777438888a62ed42162)
+                                                                                                          #02 pc 00000000005d22b8  /system/lib64/libhwui.so (android::uirenderer::renderthread::CanvasContext::draw(bool)+264) (BuildId: 436afcb76df8d777438888a62ed42162)
+                                                                                                          #03 pc 00000000005cf798  /system/lib64/libhwui.so (android::uirenderer::renderthread::DrawFrameTask::run()+1000) (BuildId: 436afcb76df8d777438888a62ed42162)
+                                                                                                          #04 pc 00000000006d8298  /system/lib64/libhwui.so (android::uirenderer::renderthread::RenderThread::threadLoop()+952) (BuildId: 436afcb76df8d777438888a62ed42162)
+                                                                                                          #05 pc 0000000000018c50  /system/lib64/libutils.so (android::Thread::_threadLoop(void*)+224) (BuildId: 979cbab9afebc04a0b40196d1e3bd104)
+                                                                                                          #06 pc 000000000001a848  /system/lib64/libutils.so (libutil_thread_trampoline(void*) (.__uniq.226528677032898775202282855395389835431)+24) (BuildId: 979cbab9afebc04a0b40196d1e3bd104)
+                                                                                                          #07 pc 000000000008f2e4  /apex/com.android.runtime/lib64/bionic/libc.so (__pthread_start(void*) (.__uniq.67847048707805468364044055584648682506)+180) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                          #08 pc 000000000007ebd4  /apex/com.android.runtime/lib64/bionic/libc.so (__start_thread+68) (BuildId: fb50782ad56c225df7c4fe55ec35b005)
+                                                                                                    
+                                                                                                    Note: To display stack pointer information, use the pbtombstone tool:
+                                                                                                            pbtombstone --display-sp tombstone_XX.pb
+2026-12-19 08:50:17.760  8725-8725  DEBUG                   pid-8725                             A  Executable: /system/bin/app_process64
+                                                                                                    Cmdline: com.aistudio.masquevpn.krmtqv
+                                                                                                    pid: 8606, ppid: 1764, tid: 8696, name: Thread-18  >>> com.aistudio.masquevpn.krmtqv <<<
+                                                                                                    uid: 10509
+                                                                                                    tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+                                                                                                    pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+                                                                                                    esr: 0000000092000006 (Data Abort Exception 0x24)
+                                                                                                    signal 6 (SIGABRT), code -6 (SI_TKILL), fault addr --------
+                                                                                                    
+                                                                                                        x0  0000000000000000  x1  00000000000021f8  x2  0000000000000006  x3  0000000000000008
+                                                                                                        x4  0000000000000001  x5  0000000000000001  x6  0000000000000001  x7  0000007788484348
+                                                                                                        x8  0000000000000083  x9  0000000000000030  x10 0000000000000060  x11 0000007788cf75e1
+                                                                                                        x12 000000773f615508  x13 000000000002954d  x14 0000007741df4440  x15 000000788a59e771
+                                                                                                        x16 0000007741cfc760  x17 0000007741df3ad0  x18 00000077388f4000  x19 000000000000219e
+                                                                                                        x20 0000007741df39b0  x21 000000773f615008  x22 000000000000ccf2  x23 0000000000000000
+                                                                                                        x24 0000000000000000  x25 0000000000000000  x26 0000000000000000  x27 0000000000000010
+                                                                                                        x28 000000773f97f2c0  x29 000000773f8466b8
+                                                                                                        lr  0000007789ed17dc  sp  000000773f8466c0  pc  0000007789ef8f48  pst 0000000080001000
+                                                                                                        esr 0000000092000006  vg  0000000000000002
+                                                                                                    
+                                                                                                    1 total frames
+                                                                                                    backtrace:
+                                                                                                          #00 pc 0000000002411f48  /data/app/~~5ZtQQx6Y_uhAS-9PZZmUDg==/com.aistudio.masquevpn.krmtqv-DFzMagauO2nOjcA7PoTMZg==/lib/arm64/libbox.so
+                                                                                                    
+                                                                                                    Note: To display stack pointer information, use the pbtombstone tool:
+                                                                                                            pbtombstone --display-sp tombstone_XX.pb
+2026-12-19 08:50:22.348  8877-8877  DEBUG                   pid-8877                             A  Executable: /system/bin/app_process64
+                                                                                                    Cmdline: com.aistudio.masquevpn.krmtqv
+                                                                                                    pid: 8761, ppid: 1764, tid: 8847, name: Thread-14  >>> com.aistudio.masquevpn.krmtqv <<<
+                                                                                                    uid: 10509
+                                                                                                    tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+                                                                                                    pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+                                                                                                    esr: 0000000092000006 (Data Abort Exception 0x24)
+                                                                                                    signal 6 (SIGABRT), code -6 (SI_TKILL), fault addr --------
+                                                                                                    
+                                                                                                        x0  0000000000000000  x1  000000000000228f  x2  0000000000000006  x3  0000000000000008
+                                                                                                        x4  0000000000000001  x5  0000000000000001  x6  0000000000000001  x7  000000778ced4348
+                                                                                                        x8  0000000000000083  x9  0000000000000030  x10 000000000000003c  x11 000000778d7587f4
+                                                                                                        x12 0000007791384a20  x13 0000000000000e93  x14 000000778c2ab440  x15 000000788a59e771
+                                                                                                        x16 000000778c1af3a0  x17 000000778c2aab20  x18 000000778b8f8000  x19 0000000000002239
+                                                                                                        x20 000000778c2aaa00  x21 00000077913845e0  x22 00000000000037e3  x23 0000000000000000
+                                                                                                        x24 0000000000000000  x25 0000000000000000  x26 0000000000000000  x27 0000000000000010
+                                                                                                        x28 000000774247ef00  x29 00000077421f26b8
+                                                                                                        lr  000000778e9217dc  sp  00000077421f26c0  pc  000000778e948f48  pst 0000000080001000
+                                                                                                        esr 0000000092000006  vg  0000000000000002
+                                                                                                    
+                                                                                                    1 total frames
+                                                                                                    backtrace:
+                                                                                                          #00 pc 0000000002411f48  /data/app/~~5ZtQQx6Y_uhAS-9PZZmUDg==/com.aistudio.masquevpn.krmtqv-DFzMagauO2nOjcA7PoTMZg==/lib/arm64/libbox.so
+                                                                                                    
+                                                                                                    Note: To display stack pointer information, use the pbtombstone tool:
+                                                                                                            pbtombstone --display-sp tombstone_XX.pb
+2026-12-19 09:24:12.740 21253-21482 libc                    com.aistudio.masquevpn.krmtqv        A  Fatal signal 6 (SIGABRT), code -6 (SI_TKILL) in tid 21482 (Thread-18), pid 21253 (asquevpn.krmtqv)
+2026-12-19 09:24:13.560 21568-21568 DEBUG                   pid-21568                            A  Executable: /system/bin/app_process64
+                                                                                                    Cmdline: com.aistudio.masquevpn.krmtqv
+                                                                                                    pid: 21253, ppid: 1764, tid: 21482, name: Thread-18  >>> com.aistudio.masquevpn.krmtqv <<<
+                                                                                                    uid: 10509
+                                                                                                    tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+                                                                                                    pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+                                                                                                    esr: 0000000092000006 (Data Abort Exception 0x24)
+                                                                                                    signal 6 (SIGABRT), code -6 (SI_TKILL), fault addr --------
+                                                                                                    
+                                                                                                        x0  0000000000000000  x1  00000000000053ea  x2  0000000000000006  x3  0000000000000008
+                                                                                                        x4  0000000000000001  x5  0000000000000001  x6  0000000000000001  x7  00000077a9260348
+                                                                                                        x8  0000000000000083  x9  0000000000000030  x10 000000000000003c  x11 000000003b9ac9ff
+                                                                                                        x12 000000007fffffff  x13 000000000166fb14  x14 00000317e40979b1  x15 000000001a0aaaab
+                                                                                                        x16 0000007751500760  x17 00000317e4058e97  x18 00000077508bc000  x19 0000000000005305
+                                                                                                        x20 00000077515f79b0  x21 000000775b708808  x22 0000000000000001  x23 0000000000000000
+                                                                                                        x24 0000000000000000  x25 0000000000000000  x26 0000000000000000  x27 0000000000000010
+                                                                                                        x28 000000775bb06d20  x29 000000775bcd26b8
+                                                                                                        lr  00000077aacad7dc  sp  000000775bcd26c0  pc  00000077aacd4f48  pst 0000000080001000
+                                                                                                        esr 0000000092000006  vg  0000000000000002
+                                                                                                    
+                                                                                                    1 total frames
+                                                                                                    backtrace:
+                                                                                                          #00 pc 0000000002411f48  /data/app/~~zGqAH3DD4MD_PAPAANVQHg==/com.aistudio.masquevpn.krmtqv-dFqZmF3vi2EMhADRZDwWhw==/lib/arm64/libbox.so
+                                                                                                    
+                                                                                                    Note: To display stack pointer information, use the pbtombstone tool:
+                                                                                                            pbtombstone --display-sp tombstone_XX.pb
+2026-12-19 09:25:07.715 22075-22211 libc                    com.aistudio.masquevpn.krmtqv        A  Fatal signal 6 (SIGABRT), code -6 (SI_TKILL) in tid 22211 (Thread-8), pid 22075 (evpn.krmtqv:vpn)
+2026-12-19 09:25:08.410 22233-22233 DEBUG                   pid-22233                            A  Executable: /system/bin/app_process64
+                                                                                                    Cmdline: com.aistudio.masquevpn.krmtqv:vpn
+                                                                                                    pid: 22075, ppid: 1764, tid: 22211, name: Thread-8  >>> com.aistudio.masquevpn.krmtqv:vpn <<<
+                                                                                                    uid: 10509
+                                                                                                    tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+                                                                                                    pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+                                                                                                    esr: 0000000092000006 (Data Abort Exception 0x24)
+                                                                                                    signal 6 (SIGABRT), code -6 (SI_TKILL), fault addr --------
+                                                                                                    
+                                                                                                        x0  0000000000000000  x1  00000000000056c3  x2  0000000000000006  x3  0000000000000008
+                                                                                                        x4  0000000000000001  x5  0000000000000001  x6  0000000000000001  x7  00000077d61ae348
+                                                                                                        x8  0000000000000083  x9  0000000000000030  x10 000000000000003c  x11 000000003b9ac9ff
+                                                                                                        x12 000000007fffffff  x13 0000000001676632  x14 0000031861ddbcae  x15 000000001a0aaaab
+                                                                                                        x16 0000007780b00760  x17 0000031861da0e97  x18 000000777fd74000  x19 000000000000563b
+                                                                                                        x20 0000007780bf79b0  x21 000000778b701008  x22 0000000000000001  x23 0000000000000000
+                                                                                                        x24 0000000000000000  x25 0000000000000000  x26 0000000000000000  x27 0000000000000010
+                                                                                                        x28 000000778b9474a0  x29 000000778ba626b8
+                                                                                                        lr  00000077d7bfb7dc  sp  000000778ba626c0  pc  00000077d7c22f48  pst 0000000080001000
+                                                                                                        esr 0000000092000006  vg  0000000000000002
+                                                                                                    
+                                                                                                    1 total frames
+                                                                                                    backtrace:
+                                                                                                          #00 pc 0000000002411f48  /data/app/~~iT2d-RSM7p4LgcZva1xt9g==/com.aistudio.masquevpn.krmtqv-qLLfm3_OOICv70kvmDlu2Q==/lib/arm64/libbox.so
+                                                                                                    
+                                                                                                    Note: To display stack pointer information, use the pbtombstone tool:
+                                                                                                            pbtombstone --display-sp tombstone_XX.pb
+2026-12-19 09:29:25.805 21846-21846 InsetsController        com.aistudio.masquevpn.krmtqv        D  hide(ime())
+2026-12-19 09:29:25.805 21846-21846 ImeTracker              com.aistudio.masquevpn.krmtqv        I  com.aistudio.masquevpn.krmtqv:25b8444a: onCancelled at PHASE_CLIENT_ALREADY_HIDDEN
+2026-12-19 09:29:25.826 21846-21846 ImeTracker              com.aistudio.masquevpn.krmtqv        I  system_server:84491209: onCancelled at PHASE_CLIENT_ON_CONTROLS_CHANGED
+2026-12-19 09:29:39.483 21846-21846 InsetsController        com.aistudio.masquevpn.krmtqv        D  hide(ime())
+2026-12-19 09:29:39.483 21846-21846 ImeTracker              com.aistudio.masquevpn.krmtqv        I  com.aistudio.masquevpn.krmtqv:4664783d: onCancelled at PHASE_CLIENT_ALREADY_HIDDEN
+2026-12-19 09:29:46.717 21846-21846 InsetsController        com.aistudio.masquevpn.krmtqv        D  hide(ime())
+2026-12-19 09:29:46.717 21846-21846 ImeTracker              com.aistudio.masquevpn.krmtqv        I  com.aistudio.masquevpn.krmtqv:51447e4c: onCancelled at PHASE_CLIENT_ALREADY_HIDDEN
+2026-12-19 09:29:58.305 21846-21846 ViewRootImpl            com.aistudio.masquevpn.krmtqv        D  Skipping stats log for color mode
+2026-12-19 09:29:58.356 21846-21846 Surface                 com.aistudio.masquevpn.krmtqv        I  Creating surface for consumer unnamed-21846-7 with slotExpansion=1 for 64 slots
+2026-12-19 09:29:58.356 21846-21846 Surface                 com.aistudio.masquevpn.krmtqv        I  Creating surface for consumer VRI[MainActivity]#7(BLAST Consumer)7 with slotExpansion=1 for 64 slots
+2026-12-19 09:29:58.423 21846-21846 InsetsController        com.aistudio.masquevpn.krmtqv        D  hide(ime())
+2026-12-19 09:29:58.423 21846-21846 ImeTracker              com.aistudio.masquevpn.krmtqv        I  com.aistudio.masquevpn.krmtqv:0ada5dfe: onCancelled at PHASE_CLIENT_ALREADY_HIDDEN
+2026-12-19 09:29:58.936 21846-21846 WindowOnBackDispatcher  com.aistudio.masquevpn.krmtqv        D  setTopOnBackInvokedCallback (unwrapped): androidx.activity.OnBackPressedDispatcher$Api34Impl$createOnBackAnimationCallback$1@35f28ca
+2026-12-19 09:29:58.937 21846-22042 WindowOnBackDispatcher  com.aistudio.masquevpn.krmtqv        D  setOnBackInvokedCallbackInfo: androidx.activity.OnBackPressedDispatcher$Api34Impl$createOnBackAnimationCallback$1@35f28ca
+2026-12-19 09:29:59.940 21846-21846 WindowOnBackDispatcher  com.aistudio.masquevpn.krmtqv        D  setTopOnBackInvokedCallback (unwrapped): android.app.Activity$$ExternalSyntheticLambda0@5a29f7e
+2026-12-19 09:29:59.940 21846-22042 WindowOnBackDispatcher  com.aistudio.masquevpn.krmtqv        D  setOnBackInvokedCallbackInfo: android.app.Activity$$ExternalSyntheticLambda0@5a29f7e
+2026-12-19 09:30:01.374 21846-21846 WindowOnBackDispatcher  com.aistudio.masquevpn.krmtqv        D  setTopOnBackInvokedCallback (unwrapped): androidx.activity.OnBackPressedDispatcher$Api34Impl$createOnBackAnimationCallback$1@35f28ca
+2026-12-19 09:30:01.374 21846-22042 WindowOnBackDispatcher  com.aistudio.masquevpn.krmtqv        D  setOnBackInvokedCallbackInfo: androidx.activity.OnBackPressedDispatcher$Api34Impl$createOnBackAnimationCallback$1@35f28ca
+2026-12-19 09:30:03.420 21846-21846 WindowOnBackDispatcher  com.aistudio.masquevpn.krmtqv        D  setTopOnBackInvokedCallback (unwrapped): android.app.Activity$$ExternalSyntheticLambda0@5a29f7e
+2026-12-19 09:30:03.420 21846-22042 WindowOnBackDispatcher  com.aistudio.masquevpn.krmtqv        D  setOnBackInvokedCallbackInfo: android.app.Activity$$ExternalSyntheticLambda0@5a29f7e
+2026-12-19 09:30:05.321 21846-21846 VRI[MainActivity]       com.aistudio.masquevpn.krmtqv        D  visibilityChanged oldVisibility=true newVisibility=false
+2026-12-19 09:30:05.332 21846-22018 HWUI                    com.aistudio.masquevpn.krmtqv        D  endAllActiveAnimators on 0xb400007a8de31780 (UnprojectedRipple) with handle 0xb4000079bdf64990
+2026-12-19 09:30:32.235 21846-21846 Surface                 com.aistudio.masquevpn.krmtqv        I  Creating surface for consumer unnamed-21846-8 with slotExpansion=1 for 64 slots
+2026-12-19 09:30:32.235 21846-21846 Surface                 com.aistudio.masquevpn.krmtqv        I  Creating surface for consumer VRI[MainActivity]#8(BLAST Consumer)8 with slotExpansion=1 for 64 slots
+2026-12-19 09:30:32.271 21846-21846 VRI[MainActivity]       com.aistudio.masquevpn.krmtqv        D  WindowInsets changed: ime:[0,0,0,755] 
+2026-12-19 09:30:32.306 21846-21846 InsetsController        com.aistudio.masquevpn.krmtqv        D  hide(ime())
+2026-12-19 09:30:32.306 21846-21846 ImeTracker              com.aistudio.masquevpn.krmtqv        I  com.aistudio.masquevpn.krmtqv:1389d06f: onCancelled at PHASE_CLIENT_ALREADY_HIDDEN
+2026-12-19 09:30:32.310 21846-21846 VRI[MainActivity]       com.aistudio.masquevpn.krmtqv        D  WindowInsets changed: ime:null 
+2026-12-19 09:30:32.315 21846-21846 ImeTracker              com.aistudio.masquevpn.krmtqv        I  system_server:bb1659bf: onCancelled at PHASE_CLIENT_ON_CONTROLS_CHANGED
+2026-12-19 09:30:33.456 21846-21846 WindowOnBackDispatcher  com.aistudio.masquevpn.krmtqv        D  setTopOnBackInvokedCallback (unwrapped): androidx.activity.OnBackPressedDispatcher$Api34Impl$createOnBackAnimationCallback$1@35f28ca
+2026-12-19 09:30:33.457 21846-22042 WindowOnBackDispatcher  com.aistudio.masquevpn.krmtqv        D  setOnBackInvokedCallbackInfo: androidx.activity.OnBackPressedDispatcher$Api34Impl$createOnBackAnimationCallback$1@35f28ca
+2026-12-19 09:30:35.127 22540-24230 PEER                    com.aistudio.masquevpn.krmtqv        D  Resolving with ipv4 preferred: true and resolver: SystemResolver
+2026-12-19 09:30:35.328 22540-24230 AwgVPN                  com.aistudio.masquevpn.krmtqv        D  Creating device with domain blocking enabled: false
+2026-12-19 09:30:35.332 22540-24230 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  UAPI: Updating private key
+2026-12-19 09:30:35.333 22540-22606 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  Routine: handshake worker 4 - started
+2026-12-19 09:30:35.333 22540-22606 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  Routine: encryption worker 3 - started
+2026-12-19 09:30:35.333 22540-22606 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  Routine: decryption worker 3 - started
+2026-12-19 09:30:35.333 22540-22606 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  Routine: handshake worker 3 - started
+2026-12-19 09:30:35.333 22540-22606 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  Routine: encryption worker 4 - started
+2026-12-19 09:30:35.333 22540-22606 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  Routine: decryption worker 4 - started
+2026-12-19 09:30:35.333 22540-22606 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  Routine: handshake worker 6 - started
+2026-12-19 09:30:35.333 22540-22606 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  Routine: handshake worker 1 - started
+2026-12-19 09:30:35.333 22540-22606 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  Routine: decryption worker 1 - started
+2026-12-19 09:30:35.333 22540-22606 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  Routine: decryption worker 5 - started
+2026-12-19 09:30:35.333 22540-22606 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  Routine: encryption worker 5 - started
+2026-12-19 09:30:35.333 22540-22606 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  Routine: encryption worker 2 - started
+2026-12-19 09:30:35.333 22540-22606 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  Routine: decryption worker 2 - started
+2026-12-19 09:30:35.333 22540-22606 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  Routine: encryption worker 7 - started
+2026-12-19 09:30:35.333 22540-22606 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  Routine: handshake worker 5 - started
+2026-12-19 09:30:35.333 22540-22606 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  Routine: encryption worker 6 - started
+2026-12-19 09:30:35.333 22540-22606 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  Routine: handshake worker 7 - started
+2026-12-19 09:30:35.333 22540-22606 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  Routine: TUN reader - started
+2026-12-19 09:30:35.333 22540-24230 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  UAPI: Updating junk count
+2026-12-19 09:30:35.333 22540-24230 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  UAPI: Updating junk min
+2026-12-19 09:30:35.333 22540-24230 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  UAPI: Updating junk max
+2026-12-19 09:30:35.333 22540-24230 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  UAPI: Updating s1 padding
+2026-12-19 09:30:35.333 22540-24230 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  UAPI: Updating s2 padding
+2026-12-19 09:30:35.333 22540-24230 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  UAPI: Updating s3 padding
+2026-12-19 09:30:35.333 22540-24230 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  UAPI: Updating s4 padding
+2026-12-19 09:30:35.334 22540-24230 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  peer(3xsH…KNgk) - UAPI: Created
+2026-12-19 09:30:35.334 22540-22611 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  Routine: encryption worker 1 - started
+2026-12-19 09:30:35.334 22540-24230 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  peer(3xsH…KNgk) - UAPI: Updating persistent keepalive interval
+2026-12-19 09:30:35.334 22540-22611 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  Routine: event worker - started
+2026-12-19 09:30:35.334 22540-24230 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  peer(3xsH…KNgk) - UAPI: Updating preshared key
+2026-12-19 09:30:35.334 22540-24230 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  peer(3xsH…KNgk) - UAPI: Updating endpoint
+2026-12-19 09:30:35.334 22540-24230 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  peer(3xsH…KNgk) - UAPI: Removing all allowedips
+2026-12-19 09:30:35.334 22540-24230 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  peer(3xsH…KNgk) - UAPI: Adding allowedip
+2026-12-19 09:30:35.334 22540-24230 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  peer(3xsH…KNgk) - UAPI: Adding allowedip
+2026-12-19 09:30:35.334 22540-22602 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  Routine: decryption worker 6 - started
+2026-12-19 09:30:35.334 22540-22618 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  Routine: handshake worker 2 - started
+2026-12-19 09:30:35.334 22540-24243 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  Routine: decryption worker 7 - started
+2026-12-19 09:30:35.344 22540-24230 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  UDP bind has been updated
+2026-12-19 09:30:35.344 22540-24230 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  peer(3xsH…KNgk) - Starting
+2026-12-19 09:30:35.344 22540-24230 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  Interface state was Down, requested Up, now Up
+2026-12-19 09:30:35.344 22540-24230 AwgVPN                  com.aistudio.masquevpn.krmtqv        D  Device started
+2026-12-19 09:30:35.345 22540-22606 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  Routine: receive incoming v6 - started
+2026-12-19 09:30:35.347 22540-22609 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  Routine: receive incoming v4 - started
+2026-12-19 09:30:35.347 22540-24243 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  peer(3xsH…KNgk) - Routine: sequential receiver - started
+2026-12-19 09:30:35.347 22540-22610 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  peer(3xsH…KNgk) - Routine: sequential sender - started
+2026-12-19 09:30:35.481 22540-24243 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  peer(3xsH…KNgk) - Sending handshake initiation
+2026-12-19 09:30:35.553 21846-21846 InputJankTracker        com.aistudio.masquevpn.krmtqv        W  Input Jank Detected [frameTime:48331448022808] (InputConsumer[5d1d826 com.aistudio.masquevpn.krmtqv/com.example.MainActivity]): Processed 2 frame(s), detected 1 jank frame(s). Current gesture jank: 1/3
+2026-12-19 09:30:35.553 21846-21846 InputJankTracker        com.aistudio.masquevpn.krmtqv        W  Input Jank Detection (InputConsumer[5d1d826 com.aistudio.masquevpn.krmtqv/com.example.MainActivity]): Gesture ended for device 3. Last Frame Jank: 1/2. Gesture Jank rate: 1/3 (33.3%). Device 3 Overall Jank rate: 3/387 (0.8%)
+2026-12-19 09:30:35.568 21846-21846 WindowOnBackDispatcher  com.aistudio.masquevpn.krmtqv        D  setTopOnBackInvokedCallback (unwrapped): android.app.Activity$$ExternalSyntheticLambda0@5a29f7e
+2026-12-19 09:30:35.568 21846-22042 WindowOnBackDispatcher  com.aistudio.masquevpn.krmtqv        D  setOnBackInvokedCallbackInfo: android.app.Activity$$ExternalSyntheticLambda0@5a29f7e
+2026-12-19 09:30:40.663 22540-22609 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  peer(3xsH…KNgk) - Handshake did not complete after 5 seconds, retrying (try 2)
+2026-12-19 09:30:40.663 22540-22609 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  peer(3xsH…KNgk) - Sending handshake initiation
+2026-12-19 09:30:44.408 21846-21846 VRI[MainActivity]       com.aistudio.masquevpn.krmtqv        D  visibilityChanged oldVisibility=true newVisibility=false
+2026-12-19 09:30:44.449 21846-22018 HWUI                    com.aistudio.masquevpn.krmtqv        D  endAllActiveAnimators on 0xb400007a8de31780 (UnprojectedRipple) with handle 0xb4000079bdf6c280
+2026-12-19 09:30:45.674 22540-24243 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  peer(3xsH…KNgk) - Handshake did not complete after 5 seconds, retrying (try 2)
+2026-12-19 09:30:45.674 22540-24243 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  peer(3xsH…KNgk) - Sending handshake initiation
+2026-12-19 09:30:45.792 21846-21846 Surface                 com.aistudio.masquevpn.krmtqv        I  Creating surface for consumer unnamed-21846-9 with slotExpansion=1 for 64 slots
+2026-12-19 09:30:45.792 21846-21846 Surface                 com.aistudio.masquevpn.krmtqv        I  Creating surface for consumer VRI[MainActivity]#9(BLAST Consumer)9 with slotExpansion=1 for 64 slots
+2026-12-19 09:30:45.831 21846-21846 InsetsController        com.aistudio.masquevpn.krmtqv        D  hide(ime())
+2026-12-19 09:30:45.831 21846-21846 ImeTracker              com.aistudio.masquevpn.krmtqv        I  com.aistudio.masquevpn.krmtqv:79abeaea: onCancelled at PHASE_CLIENT_ALREADY_HIDDEN
+2026-12-19 09:30:50.877 22540-22618 Tun/awg0                com.aistudio.masquevpn.krmtqv        D  peer(3xsH…KNgk) - Sending handshake initiation

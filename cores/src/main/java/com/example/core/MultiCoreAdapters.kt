@@ -64,6 +64,7 @@ class XrayLibV2rayCoreEngine private constructor(
         }
 
         running.set(true)
+        var fdDetached = false
         try {
             val assetsDir = File(appContext.filesDir, "xray_assets").apply { mkdirs() }.absolutePath
             runCatching {
@@ -100,7 +101,10 @@ class XrayLibV2rayCoreEngine private constructor(
                 ?: throw IllegalStateException("Метод startLoop не найден в CoreController")
 
             if (startLoop.parameterTypes.size == 2) {
-                startLoop.invoke(controller, xrayJson, tunPfd.fd)
+                tunFactory.onTunDetached(tunPfd)
+                val detachedFd = tunPfd.detachFd()
+                fdDetached = true
+                startLoop.invoke(controller, xrayJson, detachedFd)
             } else {
                 startLoop.invoke(controller, xrayJson)
             }
@@ -133,7 +137,9 @@ class XrayLibV2rayCoreEngine private constructor(
             callbacks.onError("Ошибка ядра Xray-core: ${t.cause?.message ?: t.message ?: t.javaClass.simpleName}")
         } finally {
             stopTunnel()
-            runCatching { tunPfd.close() }
+            if (!fdDetached) {
+                runCatching { tunPfd.close() }
+            }
         }
     }
 
@@ -175,8 +181,9 @@ class SingBoxLibboxCoreEngine private constructor(
     private var activeCommandServer: Any? = null
     @Volatile
     private var activeLegacyService: Any? = null
+    private val tunOpenLock = Any()
     @Volatile
-    private var activeTunPfd: android.os.ParcelFileDescriptor? = null
+    private var activeDetachedTunFd: Int = -1
 
     override val engineInfo: CoreEngineInfo = CoreEngineInfo(
         engineName = "sing-box (libbox.aar)",
@@ -266,30 +273,35 @@ class SingBoxLibboxCoreEngine private constructor(
             ) { _, method, args ->
                 when (method.name) {
                     "openTun" -> {
-                        val existing = activeTunPfd
-                        if (existing != null) {
-                            existing.fd
-                        } else {
-                            val requestedMtu = runCatching {
-                                val opts = args?.getOrNull(0)
-                                (opts?.javaClass?.methods?.firstOrNull { it.name == "getMTU" }?.invoke(opts) as? Number)?.toInt()
-                            }.getOrNull()?.takeIf { it in 1200..1500 } ?: profile.mtu.coerceIn(1200, 1500)
+                        synchronized(tunOpenLock) {
+                            val existingFd = activeDetachedTunFd
+                            if (existingFd >= 0) {
+                                existingFd
+                            } else {
+                                val requestedMtu = runCatching {
+                                    val opts = args?.getOrNull(0)
+                                    (opts?.javaClass?.methods?.firstOrNull { it.name == "getMTU" }?.invoke(opts) as? Number)?.toInt()
+                                }.getOrNull()?.takeIf { it in 1200..1500 } ?: profile.mtu.coerceIn(1200, 1500)
 
-                            val established = tunFactory.establishTun(
-                                TunParams(
-                                    ipv4Cidr = profile.clientIpv4.ifBlank { "172.19.0.1/30" },
-                                    ipv6Cidr = profile.clientIpv6.takeIf { it.isNotBlank() },
-                                    mtu = requestedMtu,
-                                    blocking = false
-                                )
-                            ) ?: throw IllegalStateException("VpnService.Builder.establish() вернул null для sing-box")
-                            activeTunPfd = established
-                            established.fd
+                                val established = tunFactory.establishTun(
+                                    TunParams(
+                                        ipv4Cidr = profile.clientIpv4.ifBlank { "172.19.0.1/30" },
+                                        ipv6Cidr = profile.clientIpv6.takeIf { it.isNotBlank() },
+                                        mtu = requestedMtu,
+                                        blocking = false
+                                    )
+                                ) ?: throw IllegalStateException("VpnService.Builder.establish() вернул null для sing-box")
+                                // Transfer exclusive fd ownership to libbox.so to prevent fdsan double-close SIGABRT
+                                tunFactory.onTunDetached(established)
+                                val detachedFd = established.detachFd()
+                                activeDetachedTunFd = detachedFd
+                                detachedFd
+                            }
                         }
                     }
                     "autoDetectInterfaceControl" -> {
                         val fd = (args?.getOrNull(0) as? Number)?.toInt()
-                        if (fd != null) protector.protectFd(fd)
+                        if (fd != null && fd >= 0) protector.protectFd(fd)
                         null
                     }
                     "usePlatformAutoDetectInterfaceControl" -> true
@@ -382,12 +394,16 @@ class SingBoxLibboxCoreEngine private constructor(
                         blocking = false
                     )
                 ) ?: throw IllegalStateException("Не удалось создать TUN-интерфейс для sing-box")
-                activeTunPfd = established
+                tunFactory.onTunDetached(established)
+                val detachedFd = established.detachFd()
+                synchronized(tunOpenLock) {
+                    activeDetachedTunFd = detachedFd
+                }
 
                 val singBoxJson = CoreConfigGenerators.buildSingBoxJson(
                     profile = profile,
                     settings = config.settings,
-                    tunFd = established.fd,
+                    tunFd = detachedFd,
                     useModernSchema = false
                 )
                 val service = legacyNewServiceMethod!!.invoke(null, singBoxJson, platformProxy)
@@ -449,9 +465,9 @@ class SingBoxLibboxCoreEngine private constructor(
                     ?.invoke(legacy)
             }
         }
-        val pfd = activeTunPfd
-        activeTunPfd = null
-        runCatching { pfd?.close() }
+        synchronized(tunOpenLock) {
+            activeDetachedTunFd = -1
+        }
     }
 
     override suspend fun probeLatency(profile: VpnProfileSpec): Long? = tcpProbe(profile)
@@ -475,8 +491,13 @@ class SingBoxLibboxCoreEngine private constructor(
 
     private fun defaultReturnValue(type: Class<*>): Any? = when (type) {
         Boolean::class.javaPrimitiveType -> false
+        Byte::class.javaPrimitiveType -> 0.toByte()
+        Short::class.javaPrimitiveType -> 0.toShort()
         Int::class.javaPrimitiveType -> 0
         Long::class.javaPrimitiveType -> 0L
+        Float::class.javaPrimitiveType -> 0f
+        Double::class.javaPrimitiveType -> 0.0
+        String::class.java -> ""
         else -> null
     }
 
@@ -602,15 +623,15 @@ class AmneziaWgCoreEngine private constructor(
                     val uapiDirFile = runCatching { appContext.dataDir }.getOrElse { appContext.filesDir }
                     runCatching { File(uapiDirFile, "awg0.sock").delete() }
                     runCatching { File(uapiDirFile, "wireguard/awg0.sock").delete() }
+                    tunFactory.onTunDetached(tunPfd)
                     val detachedFd = tunPfd.detachFd()
                     fdDetached = true
-                    runCatching { tunPfd.close() }
                     (awgTurnOn.invoke(null, "awg0", detachedFd, nativeConfigString, uapiDirFile.absolutePath) as? Number)?.toInt() ?: -1
                 }
                 wgTurnOn != null -> {
+                    tunFactory.onTunDetached(tunPfd)
                     val detachedFd = tunPfd.detachFd()
                     fdDetached = true
-                    runCatching { tunPfd.close() }
                     (wgTurnOn.invoke(null, "wg0", detachedFd, nativeConfigString) as? Number)?.toInt() ?: -1
                 }
                 else -> throw IllegalStateException("Не найден метод awgTurnOn/wgTurnOn в ${initializedClass.name}")
@@ -626,12 +647,19 @@ class AmneziaWgCoreEngine private constructor(
                 "AmneziaWG интерфейс поднят (handle=$handle, protect v4=$v4Protected, v6=$v6Protected)"
             )
 
-            val connectedAt = System.currentTimeMillis()
-            callbacks.onConnected(profile.vpnProtocol.shortBadge, profile.clientIpv4)
-
             val getConfigMethod = initializedClass.declaredMethods.firstOrNull {
                 it.name == "awgGetConfig" || it.name == "wgGetConfig"
             }?.apply { isAccessible = true }
+
+            runCatching {
+                val initialUapi = getConfigMethod?.invoke(null, handle) as? String
+                if (!initialUapi.isNullOrBlank()) {
+                    callbacks.onLog(LogLevel.INFO, summarizeAwgUapiState(initialUapi))
+                }
+            }
+
+            val connectedAt = System.currentTimeMillis()
+            callbacks.onConnected(profile.vpnProtocol.shortBadge, profile.clientIpv4)
 
             var lastRx = 0L
             var lastTx = 0L
@@ -671,7 +699,7 @@ class AmneziaWgCoreEngine private constructor(
                     noHandshakeWarned = true
                     callbacks.onLog(
                         LogLevel.WARN,
-                        "За 12с не получено рукопожатие от сервера (TX=${curTx} Б, RX=0 Б). Проверьте UDP-доступность сервера или параметры S1–S4/H1–H4/I1."
+                        "За 12с не получено рукопожатие от сервера (TX=${curTx} Б, RX=0 Б). Проверьте UDP-доступность, а также совпадение AWG UAPI выше с официальным клиентом."
                     )
                 }
                 callbacks.onStatsUpdated(
@@ -775,27 +803,7 @@ class AmneziaWgCoreEngine private constructor(
         return v4Ok to v6Ok
     }
 
-    private fun summarizeSanitizedIni(ini: String): String {
-        val keys = mutableListOf<String>()
-        var endpoint = ""
-        ini.lineSequence().forEach { line ->
-            val trimmed = line.trim()
-            if (trimmed.contains("=") && !trimmed.startsWith("#")) {
-                val key = trimmed.substringBefore("=").trim()
-                val value = trimmed.substringAfter("=").trim()
-                if (key.equals("Endpoint", ignoreCase = true)) {
-                    endpoint = value
-                } else if (!key.equals("PrivateKey", ignoreCase = true) &&
-                    !key.equals("PublicKey", ignoreCase = true) &&
-                    !key.equals("PreSharedKey", ignoreCase = true)
-                ) {
-                    keys.add(key)
-                }
-            }
-        }
-        val keyList = keys.distinct().joinToString(",")
-        return "AWG конфиг подготовлен (Endpoint=$endpoint, поля: $keyList)"
-    }
+    private fun summarizeSanitizedIni(ini: String): String = summarizeAwgIni(ini)
 
     /**
      * Pre-resolves domain endpoints to literal IPv4/IPv6 BEFORE the TUN interface is established,
@@ -843,6 +851,15 @@ class AmneziaWgCoreEngine private constructor(
      */
     private fun prepareNativeConfigString(resolvedIni: String, callbacks: CoreEventCallbacks): String {
         val sanitizedIni = filterSupportedIniKeys(resolvedIni)
+        // org.amnezia.awg.config.Attribute.LINE_PATTERN truncates values at '#'.
+        // If any obfuscation CPS string (I1..I5) contains '#', pass the sanitized INI directly to libam-go.so.
+        if (hasHashInCpsPacket(sanitizedIni)) {
+            callbacks.onLog(
+                LogLevel.INFO,
+                "Обнаружен символ '#' в I1–I5 — передаём очищенный INI напрямую без усечения парсером"
+            )
+            return sanitizedIni
+        }
         val configClassName = if (isAmneziaFork) "org.amnezia.awg.config.Config" else "com.wireguard.config.Config"
         val configClass = runCatching {
             Class.forName(configClassName, true, appContext.classLoader)
@@ -983,6 +1000,100 @@ class AmneziaWgCoreEngine private constructor(
             if (wg != null) return AmneziaWgCoreEngine(context.applicationContext, wg, isAmneziaFork = false)
 
             return null
+        }
+
+        fun hasHashInCpsPacket(ini: String): Boolean {
+            return ini.lineSequence().any { line ->
+                val trimmed = line.trim()
+                if (!trimmed.contains("=")) return@any false
+                val key = trimmed.substringBefore("=").trim().lowercase()
+                val value = trimmed.substringAfter("=").trim()
+                key in setOf("i1", "i2", "i3", "i4", "i5") && value.contains("#")
+            }
+        }
+
+        fun summarizeAwgIni(ini: String): String {
+            var endpoint = ""
+            var hasPriv = false
+            var hasPub = false
+            var hasPsk = false
+            val params = linkedMapOf<String, String>()
+            val safeKeys = setOf(
+                "mtu", "jc", "jmin", "jmax", "s1", "s2", "s3", "s4",
+                "h1", "h2", "h3", "h4", "i1", "i2", "i3", "i4", "i5",
+                "j1", "j2", "j3", "itime", "persistentkeepalive", "allowedips"
+            )
+            ini.lineSequence().forEach { line ->
+                val trimmed = line.trim()
+                if (trimmed.contains("=") && !trimmed.startsWith("#")) {
+                    val key = trimmed.substringBefore("=").trim()
+                    val keyLower = key.lowercase()
+                    val value = trimmed.substringAfter("=").trim()
+                    when {
+                        keyLower == "endpoint" -> endpoint = value
+                        keyLower == "privatekey" -> hasPriv = value.isNotBlank()
+                        keyLower == "publickey" -> hasPub = value.isNotBlank()
+                        keyLower == "presharedkey" -> hasPsk = value.isNotBlank()
+                        keyLower in safeKeys -> {
+                            params[key] = previewNonSecret(keyLower, value)
+                        }
+                    }
+                }
+            }
+            val paramStr = params.entries.joinToString(", ") { (k, v) -> "$k=$v" }
+            val keysStr = "priv=${if (hasPriv) "ok" else "no"}, pub=${if (hasPub) "ok" else "no"}, psk=${if (hasPsk) "ok" else "no"}"
+            return "AWG конфиг подготовлен (Endpoint=$endpoint, $keysStr${if (paramStr.isNotBlank()) ", $paramStr" else ""})"
+        }
+
+        fun summarizeAwgUapiState(uapi: String): String {
+            var endpoint = ""
+            var listenPort = ""
+            var hasPriv = false
+            var hasPub = false
+            var hasPsk = false
+            var keepalive = ""
+            val allowedIps = mutableListOf<String>()
+            val awg = linkedMapOf<String, String>()
+            val safeAwgKeys = setOf(
+                "jc", "jmin", "jmax", "s1", "s2", "s3", "s4",
+                "h1", "h2", "h3", "h4", "i1", "i2", "i3", "i4", "i5",
+                "j1", "j2", "j3", "itime"
+            )
+            uapi.lineSequence().forEach { line ->
+                val trimmed = line.trim()
+                if (!trimmed.contains("=")) return@forEach
+                val key = trimmed.substringBefore("=").trim().lowercase()
+                val value = trimmed.substringAfter("=").trim()
+                when {
+                    key == "private_key" -> hasPriv = value.isNotBlank() && !value.all { it == '0' }
+                    key == "public_key" -> hasPub = value.isNotBlank() && !value.all { it == '0' }
+                    key == "preshared_key" -> hasPsk = value.isNotBlank() && !value.all { it == '0' }
+                    key == "listen_port" -> listenPort = value
+                    key == "endpoint" -> endpoint = value
+                    key == "persistent_keepalive_interval" -> keepalive = value
+                    key == "allowed_ip" -> allowedIps.add(value)
+                    key in safeAwgKeys -> awg[key] = previewNonSecret(key, value)
+                }
+            }
+            val parts = buildList {
+                if (endpoint.isNotBlank()) add("ep=$endpoint")
+                if (listenPort.isNotBlank()) add("lport=$listenPort")
+                add("priv=${if (hasPriv) "ok" else "no"}")
+                add("pub=${if (hasPub) "ok" else "no"}")
+                add("psk=${if (hasPsk) "ok" else "no"}")
+                if (keepalive.isNotBlank()) add("ka=$keepalive")
+                if (allowedIps.isNotEmpty()) add("allowed=${allowedIps.joinToString(",")}")
+                awg.entries.forEach { (k, v) -> add("$k=$v") }
+            }
+            return "AWG UAPI (Go): ${parts.joinToString(", ")}"
+        }
+
+        private fun previewNonSecret(keyLower: String, value: String): String {
+            return if (keyLower in setOf("i1", "i2", "i3", "i4", "i5")) {
+                if (value.length <= 48) value else "${value.take(45)}…(len=${value.length})"
+            } else {
+                value.take(64)
+            }
         }
     }
 }

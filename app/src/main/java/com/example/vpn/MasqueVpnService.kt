@@ -65,8 +65,13 @@ class MasqueVpnService : VpnService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var vpnJob: Job? = null
 
+    private val tunLock = Any()
+
     @Volatile
     private var tunInterface: ParcelFileDescriptor? = null
+
+    @Volatile
+    private var tunnelEstablishedForAttempt: Boolean = false
 
     @Volatile
     private var userWantsConnected: Boolean = false
@@ -270,17 +275,17 @@ class MasqueVpnService : VpnService() {
                 val protector = object : SocketProtector {
                     override fun protectTcp(socket: Socket): Boolean {
                         val protected = protect(socket)
-                        return protected || tunInterface == null
+                        return protected || !tunnelEstablishedForAttempt
                     }
 
                     override fun protectUdp(socket: DatagramSocket): Boolean {
                         val protected = protect(socket)
-                        return protected || tunInterface == null
+                        return protected || !tunnelEstablishedForAttempt
                     }
 
                     override fun protectFd(fd: Int): Boolean {
                         val protected = protect(fd)
-                        return protected || tunInterface == null
+                        return protected || !tunnelEstablishedForAttempt
                     }
                 }
 
@@ -295,7 +300,10 @@ class MasqueVpnService : VpnService() {
                             params = params
                         )
                         if (established != null) {
-                            tunInterface = established
+                            synchronized(tunLock) {
+                                tunInterface = established
+                                tunnelEstablishedForAttempt = true
+                            }
                             reportLog(
                                 LogLevel.INFO,
                                 "TUN-интерфейс создан (IP: ${params.ipv4Cidr}, MTU: ${params.mtu}, режим приложений: ${curSplitMode.code}, выбрано: ${curSplitPackages.size})"
@@ -304,6 +312,14 @@ class MasqueVpnService : VpnService() {
                             reportLog(LogLevel.ERROR, "VpnService.Builder.establish() вернул null")
                         }
                         return established
+                    }
+
+                    override fun onTunDetached(pfd: ParcelFileDescriptor) {
+                        synchronized(tunLock) {
+                            if (tunInterface === pfd) {
+                                tunInterface = null
+                            }
+                        }
                     }
                 }
 
@@ -635,9 +651,12 @@ class MasqueVpnService : VpnService() {
                 .setMtu(params.mtu.coerceIn(1200, 1500))
                 .setBlocking(params.blocking)
 
-            // Match official AmneziaWG / WireGuard GoBackend family allowances
-            runCatching { builder.allowFamily(OsConstants.AF_INET) }
-            runCatching { builder.allowFamily(OsConstants.AF_INET6) }
+            // Match official org.amnezia.awg.backend.GoBackend.configureAndStartTunnel:
+            // only call allowFamily when no default route is installed.
+            if (!params.hasDefaultRoute) {
+                runCatching { builder.allowFamily(OsConstants.AF_INET) }
+                runCatching { builder.allowFamily(OsConstants.AF_INET6) }
+            }
 
             val (ipv4Addr, ipv4Prefix) = parseCidr(
                 params.ipv4Cidr.ifBlank { profile.clientIpv4 },
@@ -713,8 +732,12 @@ class MasqueVpnService : VpnService() {
     }
 
     private fun closeTunInterface() {
-        val pfd = tunInterface
-        tunInterface = null
+        val pfd = synchronized(tunLock) {
+            tunnelEstablishedForAttempt = false
+            val cur = tunInterface
+            tunInterface = null
+            cur
+        }
         runCatching { pfd?.close() }
     }
 

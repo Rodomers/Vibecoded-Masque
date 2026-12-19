@@ -240,7 +240,7 @@ object MultiProtocolConfigParser {
             awgKeys.forEach { k ->
                 iface[k]?.takeIf { it.isNotBlank() }?.let { put(k, it) }
             }
-            put("rawIni", rawIni.trim())
+            put("rawIni", rawIni.replace("\r\n", "\n").replace("\r", "\n").trim())
         }
 
         return MasqueProfileEntity(

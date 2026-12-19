@@ -205,9 +205,16 @@ class GomobileMasqueCoreEngine private constructor(
             return@withContext
         }
 
-        val dupTunFd = try {
-            ParcelFileDescriptor.dup(tunPfd.fileDescriptor).detachFd()
+        if (!running.get()) {
+            stopActiveTunnel()
+            return@withContext
+        }
+
+        val detachedTunFd = try {
+            tunFactory.onTunDetached(tunPfd)
+            tunPfd.detachFd()
         } catch (e: Exception) {
+            runCatching { tunPfd.close() }
             stopActiveTunnel()
             running.set(false)
             callbacks.onError("Не удалось передать TUN FD в masque.aar: ${e.message}")
@@ -218,8 +225,9 @@ class GomobileMasqueCoreEngine private constructor(
             val startWithFd = tunnel.javaClass.methods.firstOrNull {
                 it.name.equals("startWithFD", ignoreCase = true) && it.parameterTypes.size == 1
             } ?: throw IllegalStateException("Метод Tunnel.startWithFD не найден")
-            startWithFd.invoke(tunnel, dupTunFd.toLong())
+            startWithFd.invoke(tunnel, detachedTunFd.toLong())
         } catch (e: Throwable) {
+            runCatching { ParcelFileDescriptor.adoptFd(detachedTunFd).close() }
             stopActiveTunnel()
             running.set(false)
             callbacks.onError("Ошибка запуска пакета TUN в masque.aar: ${e.cause?.message ?: e.message}")

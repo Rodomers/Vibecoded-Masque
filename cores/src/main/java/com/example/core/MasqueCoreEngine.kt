@@ -25,11 +25,17 @@ data class TunParams(
     val ipv6Cidr: String? = null,
     val mtu: Int = 1280,
     val blocking: Boolean = true,
-    val dnsServersOverride: List<String> = emptyList()
+    val dnsServersOverride: List<String> = emptyList(),
+    val hasDefaultRoute: Boolean = true
 )
 
 interface TunFactory {
     fun establishTun(params: TunParams): ParcelFileDescriptor?
+    /**
+     * Called right before a native core calls [ParcelFileDescriptor.detachFd] to take
+     * exclusive ownership of the TUN file descriptor, preventing fdsan double-close crashes.
+     */
+    fun onTunDetached(pfd: ParcelFileDescriptor) {}
 }
 
 interface CoreEventCallbacks {
