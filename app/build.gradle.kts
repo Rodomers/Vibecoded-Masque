@@ -161,11 +161,16 @@ dependencies {
       selectedGomobileAar.name.lowercase().startsWith("singbox-lx"))
   val detectedSingBoxVersion = if (selectedIsSingBox) extractSingBoxVersion(selectedGomobileAar) else ""
 
+  val amneziaPrefixes = listOf("amneziawg", "amnezia-wg", "awg", "tunnel-amnezia")
+  val localAmneziaAar = findCoreAar(*amneziaPrefixes.toTypedArray())
+
   android.defaultConfig.apply {
     buildConfigField("boolean", "SINGBOX_BUNDLED", selectedIsSingBox.toString())
     buildConfigField("String", "SINGBOX_AAR_NAME", "\"${selectedGomobileAar?.name?.takeIf { selectedIsSingBox }.orEmpty()}\"")
     buildConfigField("String", "SINGBOX_BUNDLED_VERSION", "\"$detectedSingBoxVersion\"")
     buildConfigField("String", "ACTIVE_GOMOBILE_AAR_NAME", "\"${selectedGomobileAar?.name.orEmpty()}\"")
+    buildConfigField("boolean", "AMNEZIAWG_LOCAL_AAR", (localAmneziaAar != null).toString())
+    buildConfigField("String", "AMNEZIAWG_AAR_NAME", "\"${localAmneziaAar?.name.orEmpty()}\"")
   }
 
   if (selectedGomobileAar != null) {
@@ -175,8 +180,11 @@ dependencies {
     )
     implementation(files(selectedGomobileAar))
   }
+  if (localAmneziaAar != null) {
+    logger.lifecycle("[VbPN :app] Active local AmneziaWG core: ${localAmneziaAar.name} (Maven 2.3.7 fork skipped).")
+  }
 
-  // Include any other non-gomobile local JARs/AARs from app/libs and cores/libs
+  // Include any non-gomobile local JARs/AARs from app/libs and cores/libs (including custom `amneziawg*.aar`)
   coreSearchDirs.filter { it.isDirectory }.forEach { dir ->
     val extraLibs = dir.listFiles { f ->
       f.isFile && (f.extension == "jar" || f.extension == "aar") && !isKnownGomobileAar(f)

@@ -528,14 +528,16 @@ class SingBoxLibboxCoreEngine private constructor(
 
 /**
  * Native adapter for AmneziaWG / WireGuard Go userspace backend:
- * Uses `com.zaneschepke:amneziawg-android:2.3.7` from Maven Central (`org.amnezia.awg.GoBackend` + `libam-go.so`)
- * with full support for AmneziaWG 1.0 / 1.5 / 2.0 parameters (Jc, Jmin, Jmax, S1–S4, H1–H4, I1–I5)
- * and fallback to classic `com.wireguard.android.backend.GoBackend`.
+ * - Self-built local AAR (`cores/libs/amneziawg*.aar` or `app/libs/amneziawg*.aar` from `amnezia-vpn/amneziawg-android`,
+ *   supporting `org.amnezia.awg.backend.GoBackend` or `org.amnezia.awg.GoBackend`, plus AWG 3.x extended keys).
+ * - Fallback Maven Central fork `com.zaneschepke:amneziawg-android:2.3.7` (auto-skipped when a local AAR is present).
+ * - Fallback classic `com.wireguard.android.backend.GoBackend`.
  */
 class AmneziaWgCoreEngine private constructor(
     private val appContext: Context,
     private val jniClass: Class<*>,
-    private val isAmneziaFork: Boolean
+    private val isAmneziaFork: Boolean,
+    val isLocalAar: Boolean = BuildConfig.AMNEZIAWG_LOCAL_AAR
 ) : MasqueCoreEngine {
 
     private val running = AtomicBoolean(false)
@@ -545,12 +547,28 @@ class AmneziaWgCoreEngine private constructor(
     private var activeProtector: SocketProtector? = null
 
     override val engineInfo: CoreEngineInfo = CoreEngineInfo(
-        engineName = if (isAmneziaFork) "AmneziaWG (Maven Central)" else "WireGuard Go",
-        version = if (isAmneziaFork) "amneziawg-android 2.3.7" else "wireguard-go",
-        protocolSpec = if (isAmneziaFork) "AmneziaWG (Jc/Jmin/Jmax/S1-S4/H1-H4/I1-I5) · WireGuard" else "WireGuard",
+        engineName = when {
+            isLocalAar -> "AmneziaWG (${BuildConfig.AMNEZIAWG_AAR_NAME.ifBlank { "local .aar" }})"
+            isAmneziaFork -> "AmneziaWG (Maven Central)"
+            else -> "WireGuard Go"
+        },
+        version = when {
+            isLocalAar -> BuildConfig.AMNEZIAWG_VERSION.ifBlank { "local" }
+            isAmneziaFork -> "amneziawg-android ${BuildConfig.AMNEZIAWG_VERSION.ifBlank { "2.3.7" }}"
+            else -> "wireguard-go"
+        },
+        protocolSpec = when {
+            isLocalAar -> "AmneziaWG 2.0/3.x (локальный .aar) · WireGuard"
+            isAmneziaFork -> "AmneziaWG (Jc/Jmin/Jmax/S1-S4/H1-H4/I1-I5) · WireGuard"
+            else -> "WireGuard"
+        },
         isExternalGomobileAar = true,
         abi = "native",
-        capabilities = if (isAmneziaFork) listOf("AmneziaWG 2.0", "WireGuard") else listOf("WireGuard")
+        capabilities = when {
+            isLocalAar -> listOf("AmneziaWG 3.x", "WireGuard", "Локальный .aar")
+            isAmneziaFork -> listOf("AmneziaWG 2.0", "WireGuard")
+            else -> listOf("WireGuard")
+        }
     )
 
     override suspend fun startTunnel(
@@ -627,8 +645,12 @@ class AmneziaWgCoreEngine private constructor(
                 "Запуск ${engineInfo.engineName}${if (!coreVersion.isNullOrBlank()) " ($coreVersion)" else ""} (${profile.serverHost}:${profile.serverPort})…"
             )
 
-            val awgTurnOn = initializedClass.declaredMethods.firstOrNull {
+            val awgTurnOn4 = initializedClass.declaredMethods.firstOrNull {
                 it.name == "awgTurnOn" && it.parameterTypes.size == 4
+            }?.apply { isAccessible = true }
+
+            val awgTurnOn3 = initializedClass.declaredMethods.firstOrNull {
+                it.name == "awgTurnOn" && it.parameterTypes.size == 3
             }?.apply { isAccessible = true }
 
             val wgTurnOn = initializedClass.declaredMethods.firstOrNull {
@@ -636,8 +658,8 @@ class AmneziaWgCoreEngine private constructor(
             }?.apply { isAccessible = true }
 
             val handle = when {
-                awgTurnOn != null -> {
-                    // Match official org.amnezia.awg.backend.GoBackend.configureAndStartTunnel:
+                awgTurnOn4 != null -> {
+                    // Match org.amnezia.awg.backend.GoBackend.configureAndStartTunnel:
                     // pass appContext.dataDir and clear any stale unix socket left by a previous process.
                     val uapiDirFile = runCatching { appContext.dataDir }.getOrElse { appContext.filesDir }
                     runCatching { File(uapiDirFile, "awg0.sock").delete() }
@@ -645,7 +667,13 @@ class AmneziaWgCoreEngine private constructor(
                     tunFactory.onTunDetached(tunPfd)
                     val detachedFd = tunPfd.detachFd()
                     fdDetached = true
-                    (awgTurnOn.invoke(null, "awg0", detachedFd, nativeConfigString, uapiDirFile.absolutePath) as? Number)?.toInt() ?: -1
+                    (awgTurnOn4.invoke(null, "awg0", detachedFd, nativeConfigString, uapiDirFile.absolutePath) as? Number)?.toInt() ?: -1
+                }
+                awgTurnOn3 != null -> {
+                    tunFactory.onTunDetached(tunPfd)
+                    val detachedFd = tunPfd.detachFd()
+                    fdDetached = true
+                    (awgTurnOn3.invoke(null, "awg0", detachedFd, nativeConfigString) as? Number)?.toInt() ?: -1
                 }
                 wgTurnOn != null -> {
                     tunFactory.onTunDetached(tunPfd)
@@ -946,28 +974,56 @@ class AmneziaWgCoreEngine private constructor(
         }
     }
 
-    private fun filterSupportedIniKeys(rawIni: String): Pair<String, List<String>> = filterAwgIniKeys(rawIni)
+    private fun filterSupportedIniKeys(rawIni: String): Pair<String, List<String>> =
+        filterAwgIniKeys(rawIni, preserveExtendedKeys = isLocalAar)
 
     companion object {
         const val MAVEN_ARTIFACT = "com.zaneschepke:amneziawg-android:2.3.7"
         const val REPO_URL = "https://github.com/amnezia-vpn/amneziawg-android"
 
         fun tryCreate(context: Context): AmneziaWgCoreEngine? {
-            // In com.zaneschepke:amneziawg-android:2.3.7, JNI methods live on org.amnezia.awg.GoBackend
-            val awgJni = runCatching {
-                Class.forName("org.amnezia.awg.GoBackend", false, context.classLoader)
-            }.getOrNull()
-            if (awgJni != null) return AmneziaWgCoreEngine(context.applicationContext, awgJni, isAmneziaFork = true)
+            // Check both Maven fork (`org.amnezia.awg.GoBackend`) and official `amnezia-vpn/amneziawg-android`
+            // (`org.amnezia.awg.backend.GoBackend`) without running JNI static initializers.
+            val candidateClasses = listOf(
+                "org.amnezia.awg.GoBackend",
+                "org.amnezia.awg.backend.GoBackend"
+            )
+            for (className in candidateClasses) {
+                val cls = runCatching {
+                    Class.forName(className, false, context.classLoader)
+                }.getOrNull()
+                if (cls != null) {
+                    val hasJni = cls.declaredMethods.any { it.name == "awgTurnOn" || it.name == "wgTurnOn" }
+                    if (hasJni) {
+                        return AmneziaWgCoreEngine(
+                            appContext = context.applicationContext,
+                            jniClass = cls,
+                            isAmneziaFork = true,
+                            isLocalAar = BuildConfig.AMNEZIAWG_LOCAL_AAR
+                        )
+                    }
+                }
+            }
 
             val wg = runCatching {
                 Class.forName("com.wireguard.android.backend.GoBackend", false, context.classLoader)
             }.getOrNull()
-            if (wg != null) return AmneziaWgCoreEngine(context.applicationContext, wg, isAmneziaFork = false)
+            if (wg != null) {
+                return AmneziaWgCoreEngine(
+                    appContext = context.applicationContext,
+                    jniClass = wg,
+                    isAmneziaFork = false,
+                    isLocalAar = BuildConfig.AMNEZIAWG_LOCAL_AAR
+                )
+            }
 
             return null
         }
 
-        fun filterAwgIniKeys(rawIni: String): Pair<String, List<String>> {
+        fun filterAwgIniKeys(
+            rawIni: String,
+            preserveExtendedKeys: Boolean = false
+        ): Pair<String, List<String>> {
             val canonicalInterface = mapOf(
                 "privatekey" to "PrivateKey",
                 "private_key" to "PrivateKey",
@@ -1034,6 +1090,9 @@ class AmneziaWgCoreEngine private constructor(
                             }
                             if (canonicalKey != null && value.isNotEmpty()) {
                                 appendLine("$canonicalKey = $value")
+                            } else if (preserveExtendedKeys && value.isNotEmpty() && section in setOf("interface", "peer")) {
+                                // Keep AWG 3.x / custom keys intact for self-built official AmneziaWG AARs
+                                appendLine("$rawKey = $value")
                             } else if (value.isNotEmpty() && section in setOf("interface", "peer")) {
                                 // Only record key name — NEVER record values (could contain secrets)
                                 droppedKeys.add(rawKey)

@@ -150,19 +150,33 @@ class HybridMasqueCoreEngine(
         ),
         SupportedCoreEntry(
             id = "amneziawg_go",
-            name = "AmneziaWG / WireGuard Go (резерв)",
+            name = if (BuildConfig.AMNEZIAWG_LOCAL_AAR) {
+                "AmneziaWG (локальный .aar)"
+            } else {
+                "AmneziaWG / WireGuard Go (резерв)"
+            },
             protocols = listOf(VpnProtocol.AMNEZIA_WG, VpnProtocol.WIREGUARD),
             isBundled = amneziaWgEngine != null,
-            aarFileName = AmneziaWgCoreEngine.MAVEN_ARTIFACT,
+            aarFileName = if (BuildConfig.AMNEZIAWG_LOCAL_AAR) {
+                BuildConfig.AMNEZIAWG_AAR_NAME.ifBlank { "amneziawg.aar" }
+            } else {
+                AmneziaWgCoreEngine.MAVEN_ARTIFACT
+            },
             repoUrl = AmneziaWgCoreEngine.REPO_URL,
             statusLabel = when {
+                amneziaWgEngine != null && BuildConfig.AMNEZIAWG_LOCAL_AAR ->
+                    "Локальная сборка (${BuildConfig.AMNEZIAWG_AAR_NAME}) · Maven 2.3.7 автоматически отключён"
                 amneziaWgEngine != null && singBoxEngine != null ->
                     "Резервный форк Maven 2.3.7; при наличии sing-box-lx используется libbox"
                 amneziaWgEngine != null ->
-                    "Форк Maven Central 2.3.7 (официального amnezia-vpn в Maven нет)"
-                else -> "Отключено (vpn.core.enableAmneziaWg=false)"
+                    "Форк Maven Central 2.3.7; для своей сборки положите amneziawg*.aar в cores/libs/"
+                else -> "Отключено — положите amneziawg*.aar в cores/libs/ или включите vpn.core.enableAmneziaWg=true"
             },
-            source = CoreSourceType.MAVEN_CENTRAL,
+            source = if (BuildConfig.AMNEZIAWG_LOCAL_AAR) {
+                CoreSourceType.LOCAL_AAR
+            } else {
+                CoreSourceType.MAVEN_CENTRAL
+            },
             versionLabel = BuildConfig.AMNEZIAWG_VERSION
         ),
         SupportedCoreEntry(
@@ -285,6 +299,13 @@ class HybridMasqueCoreEngine(
             }
             VpnProtocol.AMNEZIA_WG -> {
                 when {
+                    amneziaWgEngine != null && BuildConfig.AMNEZIAWG_LOCAL_AAR -> {
+                        callbacks.onLog(
+                            LogLevel.INFO,
+                            "Маршрутизация AmneziaWG через локальную сборку (${BuildConfig.AMNEZIAWG_AAR_NAME.ifBlank { "amneziawg.aar" }})"
+                        )
+                        SelectionResult(amneziaWgEngine)
+                    }
                     singBoxEngine != null && settings.coreBackendMode != CoreBackendMode.XRAY -> {
                         callbacks.onLog(LogLevel.INFO, "Маршрутизация AmneziaWG 2.0/3.x через единое ядро sing-box-lx ($effectiveSingBoxAarName)")
                         SelectionResult(singBoxEngine)
@@ -298,6 +319,7 @@ class HybridMasqueCoreEngine(
             }
             VpnProtocol.WIREGUARD -> {
                 when {
+                    amneziaWgEngine != null && BuildConfig.AMNEZIAWG_LOCAL_AAR -> SelectionResult(amneziaWgEngine)
                     singBoxEngine != null && settings.coreBackendMode != CoreBackendMode.XRAY -> {
                         callbacks.onLog(LogLevel.INFO, "Маршрутизация WireGuard через единое ядро sing-box-lx ($effectiveSingBoxAarName)")
                         SelectionResult(singBoxEngine)

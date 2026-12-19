@@ -181,27 +181,31 @@ class AmneziaWgAndLaunchDiagnosticsTest {
 
         assertEquals(
             GoNativeRuntimeGuard.GoRuntimeFamily.AMNEZIA_LIBAMGO,
-            VpnProcessIpc.requiredGoFamilyForProfile(awg, autoSettings, singBoxBundled = false)
+            VpnProcessIpc.requiredGoFamilyForProfile(awg, autoSettings, singBoxBundled = false, localAmneziaBundled = false)
         )
         assertEquals(
             GoNativeRuntimeGuard.GoRuntimeFamily.GOMOBILE_LIBGOJNI,
-            VpnProcessIpc.requiredGoFamilyForProfile(awg, autoSettings, singBoxBundled = true)
+            VpnProcessIpc.requiredGoFamilyForProfile(awg, autoSettings, singBoxBundled = true, localAmneziaBundled = false)
         )
         assertEquals(
             GoNativeRuntimeGuard.GoRuntimeFamily.AMNEZIA_LIBAMGO,
-            VpnProcessIpc.requiredGoFamilyForProfile(awg, CoreSettings(coreBackendMode = CoreBackendMode.XRAY), singBoxBundled = true)
+            VpnProcessIpc.requiredGoFamilyForProfile(awg, autoSettings, singBoxBundled = true, localAmneziaBundled = true)
+        )
+        assertEquals(
+            GoNativeRuntimeGuard.GoRuntimeFamily.AMNEZIA_LIBAMGO,
+            VpnProcessIpc.requiredGoFamilyForProfile(awg, CoreSettings(coreBackendMode = CoreBackendMode.XRAY), singBoxBundled = true, localAmneziaBundled = false)
         )
         assertEquals(
             GoNativeRuntimeGuard.GoRuntimeFamily.GOMOBILE_LIBGOJNI,
-            VpnProcessIpc.requiredGoFamilyForProfile(vlessGrpc, autoSettings, singBoxBundled = true)
+            VpnProcessIpc.requiredGoFamilyForProfile(vlessGrpc, autoSettings, singBoxBundled = true, localAmneziaBundled = false)
         )
         assertEquals(
             GoNativeRuntimeGuard.GoRuntimeFamily.NONE,
-            VpnProcessIpc.requiredGoFamilyForProfile(masqueH2, autoSettings, singBoxBundled = true)
+            VpnProcessIpc.requiredGoFamilyForProfile(masqueH2, autoSettings, singBoxBundled = true, localAmneziaBundled = false)
         )
         assertEquals(
             GoNativeRuntimeGuard.GoRuntimeFamily.NONE,
-            VpnProcessIpc.requiredGoFamilyForProfile(masqueMtls, autoSettings, singBoxBundled = true)
+            VpnProcessIpc.requiredGoFamilyForProfile(masqueMtls, autoSettings, singBoxBundled = true, localAmneziaBundled = false)
         )
     }
 
@@ -262,6 +266,12 @@ class AmneziaWgAndLaunchDiagnosticsTest {
         assertTrue(filtered.contains("PreSharedKey = PSK_VAL"))
         assertEquals(listOf("HeaderProtectionKey", "J1"), dropped)
         assertFalse(dropped.contains("SECRET_HP_KEY"))
+
+        val (preserved, preservedDropped) = AmneziaWgCoreEngine.filterAwgIniKeys(rawIni, preserveExtendedKeys = true)
+        assertTrue(preserved.contains("PreSharedKey = PSK_VAL"))
+        assertTrue(preserved.contains("HeaderProtectionKey = SECRET_HP_KEY"))
+        assertTrue(preserved.contains("J1 = <r 64>"))
+        assertTrue(preservedDropped.isEmpty())
     }
 
     @Test

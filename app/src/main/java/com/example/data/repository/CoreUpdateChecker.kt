@@ -62,19 +62,32 @@ class CoreUpdateChecker {
 
         val awgDeferred = async(Dispatchers.IO) {
             val entry = byId["amneziawg_go"]
-            val installed = entry?.versionLabel?.takeIf { it.isNotBlank() } ?: "2.3.7"
+            val isLocalAar = entry?.source == com.example.data.model.CoreSourceType.LOCAL_AAR
+            val rawVersion = entry?.versionLabel?.trim().orEmpty()
+            val comparableVersion = rawVersion
+                .takeIf { it.isNotBlank() && !it.equals("local", ignoreCase = true) }
             val bundled = entry?.isBundled == true
+            val aarName = entry?.aarFileName?.takeIf { it.isNotBlank() } ?: "amneziawg.aar"
+            val installed = when {
+                isLocalAar && comparableVersion != null -> "$comparableVersion ($aarName)"
+                isLocalAar -> "локальный ($aarName, версия не в имени)"
+                else -> rawVersion.ifBlank { "2.3.7" }
+            }
             val latest = fetchGithubLatestTag(AMNEZIAWG_OFFICIAL_LATEST_API)
                 ?: fetchGithubLatestTag(AMNEZIAWG_OFFICIAL_LIST_API)
                 ?: fetchMavenLatestVersion(AMNEZIAWG_MAVEN_METADATA_URL)
             buildStatus(
                 coreId = "amneziawg_go",
-                name = "AmneziaWG / WireGuard (резерв)",
-                sourceLabel = "Maven $installed (форк) · GitHub (офиц.)",
+                name = if (isLocalAar) "AmneziaWG (локальный .aar)" else "AmneziaWG / WireGuard (резерв)",
+                sourceLabel = if (isLocalAar) {
+                    "Локальный .aar · GitHub (офиц.)"
+                } else {
+                    "Maven ${rawVersion.ifBlank { "2.3.7" }} (форк) · GitHub (офиц.)"
+                },
                 installedVersion = installed,
                 latestVersion = latest,
                 isBundled = bundled,
-                comparableInstalledVersion = installed
+                comparableInstalledVersion = comparableVersion
             )
         }
 

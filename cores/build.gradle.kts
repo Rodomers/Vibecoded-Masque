@@ -28,6 +28,55 @@ val abiFilter = providers.gradleProperty("vpn.core.abiFilter")
   .orElse("")
   .get()
 
+val amneziaPrefixes = listOf("amneziawg", "amnezia-wg", "awg", "tunnel-amnezia")
+val localAmneziaSearchDirs = listOf(
+  layout.projectDirectory.dir("libs").asFile,
+  rootProject.file("app/libs")
+)
+fun findLocalAmneziaAar(): File? {
+  for (dir in localAmneziaSearchDirs) {
+    if (!dir.isDirectory) continue
+    for (prefix in amneziaPrefixes) {
+      val exact = File(dir, "$prefix.aar")
+      if (exact.isFile) return exact
+      val versioned = dir.listFiles { f ->
+        val lower = f.name.lowercase()
+        f.isFile && lower.endsWith(".aar") && (lower.startsWith("$prefix-") || lower.startsWith("${prefix}_"))
+      }?.sortedByDescending { it.name }?.firstOrNull()
+      if (versioned != null) return versioned
+    }
+  }
+  return null
+}
+fun extractAmneziaVersion(file: File?): String {
+  if (file == null) return ""
+  var base = file.name.removeSuffix(".aar").removeSuffix(".AAR")
+  for (prefix in amneziaPrefixes) {
+    if (base.lowercase().startsWith("$prefix-")) {
+      base = base.substring(prefix.length + 1)
+      break
+    } else if (base.lowercase().startsWith("${prefix}_")) {
+      base = base.substring(prefix.length + 1)
+      break
+    } else if (base.equals(prefix, ignoreCase = true)) {
+      return ""
+    }
+  }
+  return base.trim('-', '_', ' ')
+}
+
+val localAmneziaAar = findLocalAmneziaAar()
+val hasLocalAmneziaAar = localAmneziaAar != null
+val localAmneziaVersion = if (hasLocalAmneziaAar) extractAmneziaVersion(localAmneziaAar) else ""
+val useMavenAmneziaWg = enableAmneziaWg && !hasLocalAmneziaAar
+
+if (hasLocalAmneziaAar) {
+  logger.lifecycle(
+    "[VbPN :cores] Local AmneziaWG AAR detected: ${localAmneziaAar!!.name} " +
+      "(version='${localAmneziaVersion.ifBlank { "unversioned" }}') — skipping Maven Central 2.3.7 fork."
+  )
+}
+
 android {
   namespace = "com.example.cores"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
@@ -35,8 +84,15 @@ android {
   defaultConfig {
     minSdk = 24
 
-    buildConfigField("String", "AMNEZIAWG_VERSION", "\"2.3.7\"")
-    buildConfigField("boolean", "AMNEZIAWG_MAVEN_ENABLED", enableAmneziaWg.toString())
+    val reportedAmneziaVersion = when {
+      hasLocalAmneziaAar -> localAmneziaVersion.ifBlank { "local" }
+      useMavenAmneziaWg -> "2.3.7"
+      else -> ""
+    }
+    buildConfigField("String", "AMNEZIAWG_VERSION", "\"$reportedAmneziaVersion\"")
+    buildConfigField("boolean", "AMNEZIAWG_LOCAL_AAR", hasLocalAmneziaAar.toString())
+    buildConfigField("String", "AMNEZIAWG_AAR_NAME", "\"${localAmneziaAar?.name.orEmpty()}\"")
+    buildConfigField("boolean", "AMNEZIAWG_MAVEN_ENABLED", useMavenAmneziaWg.toString())
     buildConfigField("String", "XRAY_RELEASE_TAG", "\"$xrayReleaseTag\"")
     buildConfigField("String", "ABI_FILTER", "\"$abiFilter\"")
 
@@ -60,8 +116,9 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
 
-  // Official AmneziaWG / WireGuard Go userspace core directly from Maven Central
-  if (enableAmneziaWg) {
+  // Fallback AmneziaWG / WireGuard Go backend from Maven Central (fork 2.3.7).
+  // Automatically skipped whenever you drop a custom `amneziawg*.aar` into `cores/libs/` or `app/libs/`.
+  if (useMavenAmneziaWg) {
     api(libs.amneziawg.android)
   }
 }
