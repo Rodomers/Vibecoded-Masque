@@ -1,6 +1,8 @@
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
+import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.provider.Property
@@ -12,9 +14,6 @@ plugins {
   alias(libs.plugins.android.library)
 }
 
-val enableAmneziaWg = providers.gradleProperty("vpn.core.enableAmneziaWg")
-  .map { !it.equals("false", ignoreCase = true) }
-  .getOrElse(true)
 val enableXrayAutoDownload = providers.gradleProperty("vpn.core.enableXrayAutoDownload")
   .map { !it.equals("false", ignoreCase = true) }
   .getOrElse(true)
@@ -65,15 +64,41 @@ fun extractAmneziaVersion(file: File?): String {
   return base.trim('-', '_', ' ')
 }
 
-val localAmneziaAar = findLocalAmneziaAar()
-val hasLocalAmneziaAar = localAmneziaAar != null
-val localAmneziaVersion = if (hasLocalAmneziaAar) extractAmneziaVersion(localAmneziaAar) else ""
-val useMavenAmneziaWg = enableAmneziaWg && !hasLocalAmneziaAar
+fun aarHasGoSeq(file: File): Boolean {
+  if (!file.isFile || !file.name.lowercase().endsWith(".aar")) return false
+  return runCatching {
+    ZipFile(file).use { zip ->
+      val classesEntry = zip.getEntry("classes.jar") ?: return@use false
+      zip.getInputStream(classesEntry).use { raw ->
+        ZipInputStream(raw).use { jis ->
+          var entry = jis.nextEntry
+          while (entry != null) {
+            if (entry.name == "go/Seq.class" || entry.name == "go/Seq\$GoObject.class") {
+              return@use true
+            }
+            entry = jis.nextEntry
+          }
+          false
+        }
+      }
+    }
+  }.getOrDefault(false)
+}
 
-if (hasLocalAmneziaAar) {
+val localAmneziaAar = findLocalAmneziaAar()
+val localAmneziaIsGomobile = localAmneziaAar != null && aarHasGoSeq(localAmneziaAar)
+val hasActiveLocalAmneziaAar = localAmneziaAar != null && !localAmneziaIsGomobile
+val localAmneziaVersion = if (hasActiveLocalAmneziaAar) extractAmneziaVersion(localAmneziaAar) else ""
+
+if (localAmneziaAar != null && localAmneziaIsGomobile) {
+  logger.warn(
+    "[VbPN :cores] ${localAmneziaAar.name} contains go.Seq (gomobile bind) and was skipped. " +
+      "Build :tunnel:assembleRelease from amnezia-vpn/amneziawg-android (libam-go.so, no go.Seq) to pair it with libbox.aar."
+  )
+} else if (hasActiveLocalAmneziaAar) {
   logger.lifecycle(
-    "[VbPN :cores] Local AmneziaWG AAR detected: ${localAmneziaAar!!.name} " +
-      "(version='${localAmneziaVersion.ifBlank { "unversioned" }}') — skipping Maven Central 2.3.7 fork."
+    "[VbPN :cores] Local AmneziaWG Android AAR detected: ${localAmneziaAar!!.name} " +
+      "(version='${localAmneziaVersion.ifBlank { "unversioned" }}')."
   )
 }
 
@@ -84,15 +109,10 @@ android {
   defaultConfig {
     minSdk = 24
 
-    val reportedAmneziaVersion = when {
-      hasLocalAmneziaAar -> localAmneziaVersion.ifBlank { "local" }
-      useMavenAmneziaWg -> "2.3.7"
-      else -> ""
-    }
+    val reportedAmneziaVersion = if (hasActiveLocalAmneziaAar) localAmneziaVersion.ifBlank { "local" } else ""
     buildConfigField("String", "AMNEZIAWG_VERSION", "\"$reportedAmneziaVersion\"")
-    buildConfigField("boolean", "AMNEZIAWG_LOCAL_AAR", hasLocalAmneziaAar.toString())
-    buildConfigField("String", "AMNEZIAWG_AAR_NAME", "\"${localAmneziaAar?.name.orEmpty()}\"")
-    buildConfigField("boolean", "AMNEZIAWG_MAVEN_ENABLED", useMavenAmneziaWg.toString())
+    buildConfigField("boolean", "AMNEZIAWG_LOCAL_AAR", hasActiveLocalAmneziaAar.toString())
+    buildConfigField("String", "AMNEZIAWG_AAR_NAME", "\"${if (hasActiveLocalAmneziaAar) localAmneziaAar?.name.orEmpty() else ""}\"")
     buildConfigField("String", "XRAY_RELEASE_TAG", "\"$xrayReleaseTag\"")
     buildConfigField("String", "ABI_FILTER", "\"$abiFilter\"")
 
@@ -115,12 +135,6 @@ dependencies {
   implementation(libs.androidx.core.ktx)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
-
-  // Fallback AmneziaWG / WireGuard Go backend from Maven Central (fork 2.3.7).
-  // Automatically skipped whenever you drop a custom `amneziawg*.aar` into `cores/libs/` or `app/libs/`.
-  if (useMavenAmneziaWg) {
-    api(libs.amneziawg.android)
-  }
 }
 
 /**

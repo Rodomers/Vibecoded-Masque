@@ -1,5 +1,7 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
 import java.io.File
+import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
 
 plugins {
   alias(libs.plugins.android.application)
@@ -106,19 +108,44 @@ dependencies {
   coreLibraryDesugaring(libs.desugar.jdk.libs)
   implementation(project(":cores"))
 
-  // Gomobile AARs (libbox.aar from Leadaxe/sing-box-lx, or optional libv2ray.aar from Xray-core)
-  // each bundle their own `go.Seq` + `libgojni.so`, so Android/Gradle can link at most ONE per APK.
-  // Leadaxe/sing-box-lx already unifies VLESS (incl. mlkem768x25519plus & XHTTP), Hysteria2, TUIC v5,
-  // AmneziaWG 2.0/3.x, WireGuard, VMess, Trojan, Shadowsocks, and MASQUE inside a single AAR.
+  // Any AAR that bundles `go/Seq.class` (from `gomobile bind` — e.g. libbox.aar, libv2ray.aar,
+  // or a gomobile-built amneziawg.aar from amneziawg-go) conflicts with every other `go.Seq` AAR.
+  // Android/Gradle can link at most ONE `go.Seq` / `libgojni.so` AAR per APK.
+  // By contrast, a Gradle-built AAR from `amnezia-vpn/amneziawg-android` (`libam-go.so`, NO `go/Seq.class`)
+  // CAN safely coexist alongside `libbox.aar`.
   val gomobileChoice = providers.gradleProperty("vpn.core.gomobileCore").orElse("auto").get().trim().lowercase()
-  val gomobilePrefixes = listOf("libbox", "sing-box-lx", "singbox-lx", "libv2ray")
-  fun isKnownGomobileAar(file: File): Boolean {
+  val knownGomobilePrefixes = listOf("libbox", "sing-box-lx", "singbox-lx", "libv2ray")
+  val amneziaPrefixes = listOf("amneziawg", "amnezia-wg", "awg", "tunnel-amnezia")
+  val coreSearchDirs = listOf(file("${rootDir}/cores/libs"), file("libs"))
+
+  fun aarHasGoSeq(file: File): Boolean {
+    if (!file.isFile || !file.name.lowercase().endsWith(".aar")) return false
+    return runCatching {
+      ZipFile(file).use { zip ->
+        val classesEntry = zip.getEntry("classes.jar") ?: return@use false
+        zip.getInputStream(classesEntry).use { raw ->
+          ZipInputStream(raw).use { jis ->
+            var entry = jis.nextEntry
+            while (entry != null) {
+              if (entry.name == "go/Seq.class" || entry.name == "go/Seq\$GoObject.class") {
+                return@use true
+              }
+              entry = jis.nextEntry
+            }
+            false
+          }
+        }
+      }
+    }.getOrDefault(false)
+  }
+
+  fun matchesPrefixes(file: File, prefixes: List<String>): Boolean {
     val lower = file.name.lowercase()
-    return file.isFile && lower.endsWith(".aar") && gomobilePrefixes.any {
+    return file.isFile && lower.endsWith(".aar") && prefixes.any {
       lower == "$it.aar" || lower.startsWith("$it-") || lower.startsWith("${it}_")
     }
   }
-  val coreSearchDirs = listOf(file("${rootDir}/cores/libs"), file("libs"))
+
   fun findCoreAar(vararg prefixes: String): File? {
     for (dir in coreSearchDirs) {
       if (!dir.isDirectory) continue
@@ -134,6 +161,7 @@ dependencies {
     }
     return null
   }
+
   fun extractSingBoxVersion(file: File?): String {
     if (file == null) return ""
     val base = file.name.removeSuffix(".aar").removeSuffix(".AAR")
@@ -145,53 +173,65 @@ dependencies {
       .trim('-', '_', ' ')
   }
 
+  val allLocalLibs = coreSearchDirs
+    .filter { it.isDirectory }
+    .flatMap { dir ->
+      dir.listFiles { f -> f.isFile && (f.extension.equals("aar", true) || f.extension.equals("jar", true)) }.orEmpty().toList()
+    }
+
+  val goSeqCache = allLocalLibs.filter { it.extension.equals("aar", true) }.associateWith { aarHasGoSeq(it) }
+  fun isGomobileAar(file: File): Boolean =
+    (goSeqCache[file] == true) || matchesPrefixes(file, knownGomobilePrefixes)
+
   val singBoxAar = findCoreAar("libbox", "sing-box-lx", "singbox-lx")
   val xrayAar = findCoreAar("libv2ray")
+  val localAmneziaAar = findCoreAar(*amneziaPrefixes.toTypedArray())
+  val localAmneziaIsGomobile = localAmneziaAar != null && (goSeqCache[localAmneziaAar] == true)
 
   val selectedGomobileAar = when (gomobileChoice) {
     "singbox", "libbox" -> singBoxAar ?: xrayAar
     "xray", "libv2ray" -> xrayAar ?: singBoxAar
     "none" -> null
-    else -> singBoxAar ?: xrayAar // auto: prefer unified sing-box-lx (VLESS/mlkem/XHTTP/Hy2/TUIC/AWG/MASQUE)
+    else -> singBoxAar ?: xrayAar // auto: prefer unified Leadaxe/sing-box-lx
   }
 
-  val selectedIsSingBox = selectedGomobileAar != null &&
-    (selectedGomobileAar.name.lowercase().startsWith("libbox") ||
-      selectedGomobileAar.name.lowercase().startsWith("sing-box-lx") ||
-      selectedGomobileAar.name.lowercase().startsWith("singbox-lx"))
+  val selectedIsSingBox = selectedGomobileAar != null && matchesPrefixes(selectedGomobileAar, listOf("libbox", "sing-box-lx", "singbox-lx"))
+  val activeLocalAmneziaAar = localAmneziaAar?.takeIf { !localAmneziaIsGomobile }
   val detectedSingBoxVersion = if (selectedIsSingBox) extractSingBoxVersion(selectedGomobileAar) else ""
-
-  val amneziaPrefixes = listOf("amneziawg", "amnezia-wg", "awg", "tunnel-amnezia")
-  val localAmneziaAar = findCoreAar(*amneziaPrefixes.toTypedArray())
 
   android.defaultConfig.apply {
     buildConfigField("boolean", "SINGBOX_BUNDLED", selectedIsSingBox.toString())
     buildConfigField("String", "SINGBOX_AAR_NAME", "\"${selectedGomobileAar?.name?.takeIf { selectedIsSingBox }.orEmpty()}\"")
     buildConfigField("String", "SINGBOX_BUNDLED_VERSION", "\"$detectedSingBoxVersion\"")
     buildConfigField("String", "ACTIVE_GOMOBILE_AAR_NAME", "\"${selectedGomobileAar?.name.orEmpty()}\"")
-    buildConfigField("boolean", "AMNEZIAWG_LOCAL_AAR", (localAmneziaAar != null).toString())
-    buildConfigField("String", "AMNEZIAWG_AAR_NAME", "\"${localAmneziaAar?.name.orEmpty()}\"")
+    buildConfigField("boolean", "AMNEZIAWG_LOCAL_AAR", (activeLocalAmneziaAar != null).toString())
+    buildConfigField("String", "AMNEZIAWG_AAR_NAME", "\"${activeLocalAmneziaAar?.name.orEmpty()}\"")
   }
 
   if (selectedGomobileAar != null) {
     logger.lifecycle(
-      "[VbPN :app] Active gomobile core: ${selectedGomobileAar.name} " +
+      "[VbPN :app] Active gomobile (go.Seq) core: ${selectedGomobileAar.name} " +
         "(version='${detectedSingBoxVersion.ifBlank { "unknown" }}', vpn.core.gomobileCore=$gomobileChoice)."
     )
     implementation(files(selectedGomobileAar))
   }
-  if (localAmneziaAar != null) {
-    logger.lifecycle("[VbPN :app] Active local AmneziaWG core: ${localAmneziaAar.name} (Maven 2.3.7 fork skipped).")
+
+  // Warn clearly if an accidental go.Seq AAR (e.g. from gomobile bind) is skipped
+  allLocalLibs.filter { isGomobileAar(it) && it.canonicalPath != selectedGomobileAar?.canonicalPath }.forEach { skipped ->
+    logger.warn(
+      "[VbPN :app] Skipping ${skipped.name}: contains go.Seq / libgojni.so (conflicts with ${selectedGomobileAar?.name ?: "gomobileCore=none"}). " +
+        "For AmneziaWG alongside libbox.aar, build :tunnel:assembleRelease from amnezia-vpn/amneziawg-android (no go.Seq)."
+    )
   }
 
-  // Include any non-gomobile local JARs/AARs from app/libs and cores/libs (including custom `amneziawg*.aar`)
-  coreSearchDirs.filter { it.isDirectory }.forEach { dir ->
-    val extraLibs = dir.listFiles { f ->
-      f.isFile && (f.extension == "jar" || f.extension == "aar") && !isKnownGomobileAar(f)
-    }.orEmpty()
-    if (extraLibs.isNotEmpty()) {
-      implementation(files(*extraLibs))
-    }
+  if (activeLocalAmneziaAar != null) {
+    logger.lifecycle("[VbPN :app] Active local AmneziaWG Android AAR: ${activeLocalAmneziaAar.name}.")
+  }
+
+  // Link ONLY non-gomobile (no go.Seq) local JARs/AARs alongside the single selected gomobile AAR
+  val extraLibs = allLocalLibs.filter { !isGomobileAar(it) }
+  if (extraLibs.isNotEmpty()) {
+    implementation(files(*extraLibs.toTypedArray()))
   }
 
   implementation(platform(libs.androidx.compose.bom))

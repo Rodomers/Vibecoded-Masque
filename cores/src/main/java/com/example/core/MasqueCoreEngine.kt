@@ -85,7 +85,7 @@ interface MasqueCoreEngine {
  * - Unified primary core: `Leadaxe/sing-box-lx` (`libbox*.aar`) — VLESS (incl. mlkem768x25519plus),
  *   XHTTP/WS/gRPC, Hysteria2, TUIC v5, AmneziaWG 2.0/3.x, WireGuard, VMess, Trojan, SS, MASQUE.
  * - MASQUE (RFC 9484): Built-in HTTP/2 Extended CONNECT-IP (zero-weight fallback for Basic Auth / no libbox).
- * - AmneziaWG / WireGuard fallback: Maven Central `com.zaneschepke:amneziawg-android:2.3.7` (third-party fork).
+ * - AmneziaWG / WireGuard native core: local `amneziawg*.aar` built from `amnezia-vpn/amneziawg-android`.
  * - Optional fallback: Xray-core `libv2ray.aar` (disabled by default to avoid core duplication).
  */
 class HybridMasqueCoreEngine(
@@ -150,33 +150,20 @@ class HybridMasqueCoreEngine(
         ),
         SupportedCoreEntry(
             id = "amneziawg_go",
-            name = if (BuildConfig.AMNEZIAWG_LOCAL_AAR) {
-                "AmneziaWG (локальный .aar)"
-            } else {
-                "AmneziaWG / WireGuard Go (резерв)"
-            },
+            name = "AmneziaWG (amneziawg-android)",
             protocols = listOf(VpnProtocol.AMNEZIA_WG, VpnProtocol.WIREGUARD),
             isBundled = amneziaWgEngine != null,
-            aarFileName = if (BuildConfig.AMNEZIAWG_LOCAL_AAR) {
-                BuildConfig.AMNEZIAWG_AAR_NAME.ifBlank { "amneziawg.aar" }
-            } else {
-                AmneziaWgCoreEngine.MAVEN_ARTIFACT
-            },
+            aarFileName = BuildConfig.AMNEZIAWG_AAR_NAME.ifBlank { "amneziawg.aar" },
             repoUrl = AmneziaWgCoreEngine.REPO_URL,
             statusLabel = when {
-                amneziaWgEngine != null && BuildConfig.AMNEZIAWG_LOCAL_AAR ->
-                    "Локальная сборка (${BuildConfig.AMNEZIAWG_AAR_NAME}) · Maven 2.3.7 автоматически отключён"
-                amneziaWgEngine != null && singBoxEngine != null ->
-                    "Резервный форк Maven 2.3.7; при наличии sing-box-lx используется libbox"
                 amneziaWgEngine != null ->
-                    "Форк Maven Central 2.3.7; для своей сборки положите amneziawg*.aar в cores/libs/"
-                else -> "Отключено — положите amneziawg*.aar в cores/libs/ или включите vpn.core.enableAmneziaWg=true"
+                    "Подключено (${BuildConfig.AMNEZIAWG_AAR_NAME.ifBlank { "amneziawg.aar" }})"
+                singBoxEngine != null ->
+                    "Не подключено — AmneziaWG/WG работает через libbox*.aar; свой amneziawg*.aar можно положить в cores/libs/"
+                else ->
+                    "Положите amneziawg*.aar в cores/libs/ (сборка из amnezia-vpn/amneziawg-android)"
             },
-            source = if (BuildConfig.AMNEZIAWG_LOCAL_AAR) {
-                CoreSourceType.LOCAL_AAR
-            } else {
-                CoreSourceType.MAVEN_CENTRAL
-            },
+            source = CoreSourceType.LOCAL_AAR,
             versionLabel = BuildConfig.AMNEZIAWG_VERSION
         ),
         SupportedCoreEntry(
@@ -208,7 +195,7 @@ class HybridMasqueCoreEngine(
         val activeCores = mutableListOf<String>()
         if (singBoxEngine != null) activeCores.add("sing-box-lx")
         activeCores.add("HTTP/2 CONNECT-IP")
-        if (amneziaWgEngine != null) activeCores.add("AWG 2.3.7")
+        if (amneziaWgEngine != null) activeCores.add("AmneziaWG")
         if (xrayEngine != null) activeCores.add("Xray-core")
 
         http2Engine.engineInfo.copy(
@@ -224,7 +211,7 @@ class HybridMasqueCoreEngine(
                     add("AmneziaWG 2.0/3.x")
                 }
                 add("HTTP/2 CONNECT-IP")
-                if (amneziaWgEngine != null) add("AWG Maven 2.3.7")
+                if (amneziaWgEngine != null) add("AmneziaWG (.aar)")
                 if (xrayEngine != null) add("Xray-core")
                 add("mTLS")
                 add("ECH")
@@ -311,7 +298,10 @@ class HybridMasqueCoreEngine(
                         SelectionResult(singBoxEngine)
                     }
                     amneziaWgEngine != null -> {
-                        callbacks.onLog(LogLevel.INFO, "Маршрутизация AmneziaWG через резервный Maven-модуль amneziawg-android (${BuildConfig.AMNEZIAWG_VERSION})")
+                        callbacks.onLog(
+                            LogLevel.INFO,
+                            "Маршрутизация AmneziaWG через локальное ядро (${BuildConfig.AMNEZIAWG_AAR_NAME.ifBlank { "amneziawg.aar" }})"
+                        )
                         SelectionResult(amneziaWgEngine)
                     }
                     else -> SelectionResult(null, buildMissingCoreErrorMessage(profile.vpnProtocol))
@@ -395,9 +385,9 @@ class HybridMasqueCoreEngine(
             VpnProtocol.HYSTERIA2, VpnProtocol.TUIC ->
                 "Протокол ${protocol.displayName} требует единое ядро Leadaxe/sing-box-lx: положите libbox*.aar в cores/libs/ (или app/libs/) и пересоберите проект."
             VpnProtocol.AMNEZIA_WG ->
-                "Протокол AmneziaWG требует libbox*.aar (Leadaxe/sing-box-lx, рекомендуется для AWG 2.0/3.x) либо включённого vpn.core.enableAmneziaWg=true."
+                "Протокол AmneziaWG требует cores/libs/amneziawg*.aar (сборка из amnezia-vpn/amneziawg-android) или libbox*.aar (Leadaxe/sing-box-lx)."
             VpnProtocol.WIREGUARD ->
-                "Протокол WireGuard требует libbox*.aar (Leadaxe/sing-box-lx) или vpn.core.enableAmneziaWg=true в gradle.properties."
+                "Протокол WireGuard требует cores/libs/amneziawg*.aar или libbox*.aar (Leadaxe/sing-box-lx)."
             else ->
                 "Протокол ${protocol.displayName} требует единое ядро Leadaxe/sing-box-lx: скачайте libbox*.aar с github.com/Leadaxe/sing-box-lx в cores/libs/ и пересоберите APK."
         }

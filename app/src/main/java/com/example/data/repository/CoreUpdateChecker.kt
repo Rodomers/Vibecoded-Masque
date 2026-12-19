@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit
 /**
  * Read-only upstream version checker for all non-MASQUE VPN cores bundled or supported in `:cores`:
  * - sing-box-lx (`Leadaxe/sing-box-lx` via GitHub Releases API, with pre-release fallback)
- * - AmneziaWG / WireGuard (`amnezia-vpn/amneziawg-android` official GitHub Releases vs Maven fork `2.3.7`)
+ * - AmneziaWG / WireGuard (`amnezia-vpn/amneziawg-android` via GitHub Releases API)
  * - Xray-core (`2dust/AndroidLibXrayLite` via GitHub Releases API — optional fallback)
  *
  * Intentionally never prompts to download or dynamically update native `.aar` / `.so` binaries.
@@ -62,32 +62,26 @@ class CoreUpdateChecker {
 
         val awgDeferred = async(Dispatchers.IO) {
             val entry = byId["amneziawg_go"]
-            val isLocalAar = entry?.source == com.example.data.model.CoreSourceType.LOCAL_AAR
             val rawVersion = entry?.versionLabel?.trim().orEmpty()
             val comparableVersion = rawVersion
                 .takeIf { it.isNotBlank() && !it.equals("local", ignoreCase = true) }
             val bundled = entry?.isBundled == true
             val aarName = entry?.aarFileName?.takeIf { it.isNotBlank() } ?: "amneziawg.aar"
             val installed = when {
-                isLocalAar && comparableVersion != null -> "$comparableVersion ($aarName)"
-                isLocalAar -> "локальный ($aarName, версия не в имени)"
-                else -> rawVersion.ifBlank { "2.3.7" }
+                !bundled -> "не подключено"
+                comparableVersion != null -> "$comparableVersion ($aarName)"
+                else -> "подключено ($aarName, версия не в имени)"
             }
             val latest = fetchGithubLatestTag(AMNEZIAWG_OFFICIAL_LATEST_API)
                 ?: fetchGithubLatestTag(AMNEZIAWG_OFFICIAL_LIST_API)
-                ?: fetchMavenLatestVersion(AMNEZIAWG_MAVEN_METADATA_URL)
             buildStatus(
                 coreId = "amneziawg_go",
-                name = if (isLocalAar) "AmneziaWG (локальный .aar)" else "AmneziaWG / WireGuard (резерв)",
-                sourceLabel = if (isLocalAar) {
-                    "Локальный .aar · GitHub (офиц.)"
-                } else {
-                    "Maven ${rawVersion.ifBlank { "2.3.7" }} (форк) · GitHub (офиц.)"
-                },
+                name = "AmneziaWG (amneziawg-android)",
+                sourceLabel = "amnezia-vpn/amneziawg-android",
                 installedVersion = installed,
                 latestVersion = latest,
                 isBundled = bundled,
-                comparableInstalledVersion = comparableVersion
+                comparableInstalledVersion = comparableVersion.takeIf { bundled }
             )
         }
 
@@ -141,20 +135,6 @@ class CoreUpdateChecker {
         )
     }
 
-    private suspend fun fetchMavenLatestVersion(url: String): String? = withContext(Dispatchers.IO) {
-        runCatching {
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", "VbPN-Android/1.0")
-                .get()
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                parseMavenReleaseVersion(resp.body?.string().orEmpty())
-            }
-        }.getOrNull()
-    }
-
     private suspend fun fetchGithubLatestTag(url: String): String? = withContext(Dispatchers.IO) {
         runCatching {
             val req = Request.Builder()
@@ -179,8 +159,6 @@ class CoreUpdateChecker {
             "https://api.github.com/repos/amnezia-vpn/amneziawg-android/releases/latest"
         const val AMNEZIAWG_OFFICIAL_LIST_API =
             "https://api.github.com/repos/amnezia-vpn/amneziawg-android/releases?per_page=1"
-        const val AMNEZIAWG_MAVEN_METADATA_URL =
-            "https://repo1.maven.org/maven2/com/zaneschepke/amneziawg-android/maven-metadata.xml"
         const val XRAY_RELEASES_API =
             "https://api.github.com/repos/2dust/AndroidLibXrayLite/releases/latest"
 
@@ -201,16 +179,6 @@ class CoreUpdateChecker {
                     else -> ""
                 }.trim().takeIf { it.isNotBlank() }
             }.getOrNull()
-        }
-
-        /**
-         * Extracts `<release>` (falling back to `<latest>`) from standard Maven metadata XML.
-         */
-        fun parseMavenReleaseVersion(xml: String): String? {
-            val release = Regex("""<release>\s*([^<\s]+)\s*</release>""").find(xml)?.groupValues?.getOrNull(1)
-            if (!release.isNullOrBlank()) return release.trim()
-            val latest = Regex("""<latest>\s*([^<\s]+)\s*</latest>""").find(xml)?.groupValues?.getOrNull(1)
-            return latest?.trim()?.takeIf { it.isNotBlank() }
         }
     }
 }

@@ -40,50 +40,35 @@ import java.io.File
 class AmneziaWgAndLaunchDiagnosticsTest {
 
     @Test
-    fun `amneziawg-android Config_parse and toAwgQuickStringResolved on AWG 2_0 config`() {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
-        val privKey = org.amnezia.awg.crypto.KeyPair().privateKey.toBase64()
-        val pubKey = org.amnezia.awg.crypto.KeyPair().publicKey.toBase64()
-        val psk = org.amnezia.awg.crypto.KeyPair().publicKey.toBase64()
-
-        val awg2Ini = """
-            [Interface]
-            Address = 10.8.1.13/32
-            DNS = 1.1.1.1, 1.0.0.1
-            MTU = 1360
-            PrivateKey = $privKey
-            Jc = 3
-            Jmin = 59
-            Jmax = 209
-            S1 = 128
-            S2 = 85
-            S3 = 49
-            S4 = 13
-            H1 = 1001-2000
-            H2 = 2002-3000
-            H3 = 3003-4000
-            H4 = 4004-5000
-            I1 = <r 231>
-
-            [Peer]
-            PublicKey = $pubKey
-            PreSharedKey = $psk
-            AllowedIPs = 0.0.0.0/0, ::/0
-            Endpoint = 185.100.100.100:33819
-            PersistentKeepalive = 25
-        """.trimIndent()
-
-        val parsed = org.amnezia.awg.config.Config.parse(awg2Ini.reader().buffered())
-        assertNotNull(parsed)
-        val quick = parsed.toAwgQuickStringResolved(false, false, true, ctx)
-        val userspace = parsed.toAwgUserspaceString(true, ctx)
-        assertTrue(quick.contains("[Interface]"))
-        assertTrue(quick.contains("[Peer]"))
-        assertTrue(quick.contains("I1 = <r 231>"))
-        assertTrue(quick.contains("S3 = 49"))
-        assertTrue(quick.contains("S4 = 13"))
-        assertTrue(quick.contains("PreSharedKey =") || quick.contains("PresharedKey ="))
-        assertTrue(userspace.contains("private_key="))
+    fun `CoreConfigGenerators buildWireGuardIni preserves AWG 2_0 fields without Maven fork`() {
+        val profile = VpnProfileSpec(
+            stableKey = "awg-ini-1",
+            name = "AWG 2.0",
+            protocol = VpnProtocol.AMNEZIA_WG.code,
+            serverHost = "185.100.100.100",
+            serverPort = 33819,
+            clientIpv4 = "10.8.1.13/32",
+            mtu = 1360,
+            dnsServers = "1.1.1.1, 1.0.0.1",
+            authToken = "PRIV_KEY_BASE64=",
+            serverPublicKey = "PUB_KEY_BASE64=",
+            protocolMetaJson = """{"psk":"PSK_BASE64=","jc":"3","jmin":"59","jmax":"209","s1":"128","s2":"85","s3":"49","s4":"13","h1":"1001-2000","h2":"2002-3000","h3":"3003-4000","h4":"4004-5000","i1":"<r 231>","keepalive":"25"}"""
+        )
+        val ini = com.example.core.CoreConfigGenerators.buildWireGuardIni(
+            profile,
+            CoreSettings(coreBackendMode = CoreBackendMode.AUTO, mtu = 1360)
+        )
+        val (filtered, dropped) = AmneziaWgCoreEngine.filterAwgIniKeys(ini, preserveExtendedKeys = true)
+        assertTrue(dropped.isEmpty())
+        assertTrue(filtered.contains("[Interface]"))
+        assertTrue(filtered.contains("[Peer]"))
+        assertTrue(filtered.contains("I1 = <r 231>"))
+        assertTrue(filtered.contains("S3 = 49"))
+        assertTrue(filtered.contains("S4 = 13"))
+        assertTrue(filtered.contains("PreSharedKey = PSK_BASE64="))
+        assertTrue(filtered.contains("Endpoint = 185.100.100.100:33819"))
+        val summary = AmneziaWgCoreEngine.summarizeAwgIni(filtered)
+        assertTrue(summary.contains("priv=ok, pub=ok, psk=ok"))
     }
 
     @Test
@@ -275,26 +260,7 @@ class AmneziaWgAndLaunchDiagnosticsTest {
     }
 
     @Test
-    fun `CoreUpdateChecker parses Maven Central metadata release and latest tags`() {
-        val xmlRelease = """
-            <metadata>
-              <versioning>
-                <latest>2.5.0</latest>
-                <release>2.4.1</release>
-              </versioning>
-            </metadata>
-        """.trimIndent()
-        assertEquals("2.4.1", CoreUpdateChecker.parseMavenReleaseVersion(xmlRelease))
-
-        val xmlLatestOnly = """
-            <metadata>
-              <versioning>
-                <latest>2.5.0</latest>
-              </versioning>
-            </metadata>
-        """.trimIndent()
-        assertEquals("2.5.0", CoreUpdateChecker.parseMavenReleaseVersion(xmlLatestOnly))
-        assertNull(CoreUpdateChecker.parseMavenReleaseVersion("<metadata/>"))
+    fun `CoreUpdateChecker parses GitHub release object and prerelease list tags`() {
         assertEquals(
             "v1.14.2-lx.3",
             CoreUpdateChecker.parseLatestTagFromReleasesJson("""{"tag_name":"v1.14.2-lx.3"}""")

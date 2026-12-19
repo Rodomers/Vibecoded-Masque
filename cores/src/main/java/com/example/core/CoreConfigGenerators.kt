@@ -9,7 +9,7 @@ import org.json.JSONObject
  * Generates clean, specification-compliant runtime configs for open-source Android VPN cores:
  * - sing-box-lx (`libbox*.aar` / Leadaxe/sing-box-lx)
  * - Xray-core (`libv2ray.aar` / 2dust/AndroidLibXrayLite — optional fallback)
- * - AmneziaWG / WireGuard (`com.zaneschepke:amneziawg-android` / Maven Central — fallback)
+ * - AmneziaWG / WireGuard (local `amneziawg*.aar` from `amnezia-vpn/amneziawg-android`)
  */
 object CoreConfigGenerators {
 
@@ -167,9 +167,14 @@ object CoreConfigGenerators {
             return existingIni
         }
 
-        val privateKey = meta.optString("privateKey").ifBlank { profile.clientKeyPem }
+        val privateKey = meta.optString("privateKey")
+            .ifBlank { profile.clientKeyPem }
+            .ifBlank { profile.authToken }
         val publicKey = meta.optString("publicKey").ifBlank { profile.serverPublicKey }
         val presharedKey = meta.optString("presharedKey")
+            .ifBlank { meta.optString("psk") }
+            .ifBlank { meta.optString("preshared_key") }
+            .ifBlank { meta.optString("pre_shared_key") }
         val addresses = buildList {
             add(profile.clientIpv4.ifBlank { "10.66.66.2/32" })
             if (settings.enableIpv6 && profile.clientIpv6.isNotBlank()) add(profile.clientIpv6)

@@ -525,7 +525,7 @@ class MasqueCoreAndParserTest {
         assertEquals(4, byId.size)
         org.junit.Assert.assertNull(byId["masque_go_aar"])
         assertEquals(com.example.data.model.CoreSourceType.BUILT_IN, byId.getValue("masque_builtin_h2").source)
-        assertEquals(com.example.data.model.CoreSourceType.MAVEN_CENTRAL, byId.getValue("amneziawg_go").source)
+        assertEquals(com.example.data.model.CoreSourceType.LOCAL_AAR, byId.getValue("amneziawg_go").source)
         assertEquals(com.example.data.model.CoreSourceType.GITHUB_RELEASE, byId.getValue("xray_libv2ray").source)
         assertEquals(com.example.data.model.CoreSourceType.LOCAL_AAR, byId.getValue("singbox_libbox").source)
         assertTrue(byId.getValue("masque_builtin_h2").isBundled)

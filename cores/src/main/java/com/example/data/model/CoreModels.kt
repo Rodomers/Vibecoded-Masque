@@ -30,7 +30,7 @@ enum class CoreBackendMode(val code: String, val labelRu: String, val descriptio
     AUTO(
         code = "auto",
         labelRu = "Авто",
-        descriptionRu = "Единое ядро Leadaxe/sing-box-lx (VLESS/mlkem/XHTTP, Hy2, TUIC v5, AmneziaWG 2.0/3.x); Xray и AWG 2.3.7 — резерв"
+        descriptionRu = "Автовыбор: единый Leadaxe/sing-box-lx (VLESS/mlkem/XHTTP, Hy2, TUIC v5, AWG) и локальный amneziawg*.aar"
     ),
     SINGBOX(
         code = "singbox",
@@ -56,7 +56,6 @@ enum class CoreBackendMode(val code: String, val labelRu: String, val descriptio
 
 enum class CoreSourceType(val badgeRu: String) {
     BUILT_IN("Встроено"),
-    MAVEN_CENTRAL("Maven Central"),
     GITHUB_RELEASE("GitHub Releases"),
     LOCAL_AAR("Локальный .aar")
 }
@@ -74,8 +73,8 @@ enum class VpnProtocol(
     SHADOWSOCKS("shadowsocks", "Shadowsocks (SS)", "SS", "libbox*.aar (sing-box-lx)"),
     HYSTERIA2("hysteria2", "Hysteria2", "Hy2", "libbox*.aar (sing-box-lx)"),
     TUIC("tuic", "TUIC v5", "TUIC", "libbox*.aar (sing-box-lx)"),
-    WIREGUARD("wireguard", "WireGuard", "WG", "libbox*.aar (sing-box-lx) / AWG 2.3.7"),
-    AMNEZIA_WG("amneziawg", "AmneziaWG (AWG)", "AWG", "libbox*.aar (sing-box-lx 2.0/3.x) / AWG 2.3.7"),
+    WIREGUARD("wireguard", "WireGuard", "WG", "amneziawg*.aar / libbox*.aar"),
+    AMNEZIA_WG("amneziawg", "AmneziaWG (AWG)", "AWG", "amneziawg*.aar / libbox*.aar"),
     SOCKS("socks", "SOCKS5", "SOCKS5", "libbox*.aar (sing-box-lx)"),
     HTTP("http", "HTTP / HTTPS Proxy", "HTTP", "libbox*.aar (sing-box-lx)");
 

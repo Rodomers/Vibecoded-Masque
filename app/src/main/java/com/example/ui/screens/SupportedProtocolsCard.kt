@@ -131,7 +131,7 @@ internal fun SupportedProtocolsCard(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "Рекомендуется единый libbox*.aar из Leadaxe/sing-box-lx (VLESS/mlkem/XHTTP, Hy2, TUIC v5, AmneziaWG 2.0/3.x, MASQUE). Maven AWG 2.3.7 и Xray-core оставлены как резерв.",
+                    text = "Единое ядро libbox*.aar из Leadaxe/sing-box-lx (VLESS/mlkem/XHTTP, Hy2, TUIC v5, AmneziaWG 2.0/3.x, MASQUE) и отдельный локальный amneziawg*.aar (сборка из amnezia-vpn/amneziawg-android). Xray-core опционален.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -178,7 +178,7 @@ internal fun SupportedProtocolsCard(
                                 Surface(
                                     shape = RoundedCornerShape(6.dp),
                                     color = when (core.source) {
-                                        CoreSourceType.BUILT_IN, CoreSourceType.MAVEN_CENTRAL ->
+                                        CoreSourceType.BUILT_IN ->
                                             MaterialTheme.colorScheme.secondaryContainer
                                         CoreSourceType.GITHUB_RELEASE ->
                                             MaterialTheme.colorScheme.tertiaryContainer
@@ -196,7 +196,7 @@ internal fun SupportedProtocolsCard(
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = when (core.source) {
-                                            CoreSourceType.BUILT_IN, CoreSourceType.MAVEN_CENTRAL ->
+                                            CoreSourceType.BUILT_IN ->
                                                 MaterialTheme.colorScheme.onSecondaryContainer
                                             CoreSourceType.GITHUB_RELEASE ->
                                                 MaterialTheme.colorScheme.onTertiaryContainer
