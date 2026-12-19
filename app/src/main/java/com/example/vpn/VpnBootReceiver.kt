@@ -68,7 +68,7 @@ class VpnBootReceiver : BroadcastReceiver() {
                     LogLevel.INFO,
                     "Автовосстановление VPN после события $action (${activeProfile.name})"
                 )
-                MasqueVpnService.startConnect(appContext, activeProfile.id)
+                VpnConnectionLauncher.startConnect(appContext, activeProfile.id)
             } finally {
                 pendingResult.finish()
             }

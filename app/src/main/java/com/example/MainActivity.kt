@@ -439,6 +439,12 @@ private fun MasqueVpnRoot(
                                 },
                                 onSyncAllSubscriptions = viewModel::syncAllSubscriptions,
                                 onClearLogs = viewModel::clearLogs,
+                                onCopyCrashReport = { report ->
+                                    val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("VbPN Crash Report", report))
+                                    viewModel.notifyMessage("Отчёт о сбое скопирован")
+                                },
+                                onDismissCrashReport = viewModel::dismissCrashReport,
                                 outdatedCoreBanner = outdatedCoreBanner,
                                 appUpdateBanner = appUpdateBanner
                             )

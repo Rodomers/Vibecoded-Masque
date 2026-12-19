@@ -38,17 +38,16 @@ class VpnQuickSettingsTileService : TileService() {
         when (state) {
             VpnConnectionState.CONNECTED,
             VpnConnectionState.CONNECTING -> {
-                MasqueVpnService.startDisconnect(this)
+                VpnConnectionLauncher.stopDisconnect(this)
             }
             VpnConnectionState.DISCONNECTING -> {
-                VpnRuntimeState.forceResetToDisconnected()
-                MasqueVpnService.startDisconnect(this)
+                VpnConnectionLauncher.forceReset(this)
             }
             VpnConnectionState.DISCONNECTED,
             VpnConnectionState.ERROR -> {
                 val prepareIntent = VpnService.prepare(this)
                 if (prepareIntent == null) {
-                    MasqueVpnService.startConnect(this, -1L)
+                    VpnConnectionLauncher.startConnect(this, -1L)
                 } else {
                     openAppForAutoConnect()
                 }

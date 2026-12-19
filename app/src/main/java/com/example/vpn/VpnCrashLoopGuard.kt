@@ -1,23 +1,19 @@
 package com.example.vpn
 
 import android.content.Context
+import java.io.File
+import java.io.FileOutputStream
 
 /**
- * Synchronous crash-loop circuit breaker persisted via SharedPreferences.commit()
+ * Cross-process synchronous crash-loop circuit breaker persisted to a dedicated file
  * right before invoking native VPN cores (`libam-go.so`, `libgojni.so`).
  *
- * If a native core crashes the Linux process (SIGSEGV/SIGABRT/Go panic) before
- * connecting cleanly, the `in_flight` marker remains on disk. On the next process start,
- * `MasqueVpnApp`, `MasqueVpnService`, and `VpnBootReceiver` all see the crash marker
- * (without any race condition via [trippedInThisProcess]) and refuse to auto-start VPN
- * so the user can NEVER be locked out of the app in a crash loop.
+ * Uses a plain file (not SharedPreferences) so both the isolated `:vpn` process
+ * and the main UI process always observe the exact same ground truth without
+ * per-process SharedPreferences caching races.
  */
 object VpnCrashLoopGuard {
-    private const val PREFS_NAME = "vbpn_crash_guard"
-    private const val KEY_IN_FLIGHT = "native_start_in_flight"
-    private const val KEY_PROTOCOL = "native_start_protocol"
-    private const val KEY_PROFILE_NAME = "native_start_profile_name"
-    private const val KEY_TIMESTAMP = "native_start_ts"
+    private const val MARKER_FILE_NAME = "vbpn_native_inflight.txt"
 
     // Only treat a stale marker as a crash if it was set within the last 10 minutes
     private const val MAX_STALE_MS = 10 * 60 * 1000L
@@ -28,28 +24,29 @@ object VpnCrashLoopGuard {
     @Volatile
     private var lastTrippedSummary: String? = null
 
+    private fun markerFile(context: Context): File =
+        File(context.applicationContext.filesDir, MARKER_FILE_NAME)
+
     fun markNativeStartAttempt(context: Context, protocolName: String, profileName: String) {
         trippedInThisProcess = false
         lastTrippedSummary = null
         runCatching {
-            context.applicationContext
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putBoolean(KEY_IN_FLIGHT, true)
-                .putString(KEY_PROTOCOL, protocolName)
-                .putString(KEY_PROFILE_NAME, profileName)
-                .putLong(KEY_TIMESTAMP, System.currentTimeMillis())
-                .commit() // MUST be synchronous before touching native JNI
+            val file = markerFile(context)
+            file.parentFile?.mkdirs()
+            val safeProto = protocolName.replace("|", "/").replace("\n", " ")
+            val safeName = profileName.replace("|", "/").replace("\n", " ")
+            val line = "${System.currentTimeMillis()}|$safeProto|$safeName"
+            FileOutputStream(file).use { out ->
+                out.write(line.toByteArray(Charsets.UTF_8))
+                out.flush()
+                runCatching { out.fd.sync() }
+            }
         }
     }
 
     fun clearInFlight(context: Context) {
         runCatching {
-            context.applicationContext
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putBoolean(KEY_IN_FLIGHT, false)
-                .commit()
+            markerFile(context).delete()
         }
     }
 
@@ -60,36 +57,36 @@ object VpnCrashLoopGuard {
 
     fun hasUncleanNativeCrash(context: Context): Boolean {
         if (trippedInThisProcess) return true
-        return runCatching {
-            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            if (!prefs.getBoolean(KEY_IN_FLIGHT, false)) return@runCatching false
-            val ts = prefs.getLong(KEY_TIMESTAMP, 0L)
-            (System.currentTimeMillis() - ts) in 0..MAX_STALE_MS
-        }.getOrDefault(false)
+        return readActiveMarker(context) != null
     }
 
     /**
-     * Checks whether the previous process died during native core startup and clears the disk marker.
-     * Also latches [trippedInThisProcess] so any subsequent component in the same cold start
-     * (e.g. MasqueVpnService right after MasqueVpnApp.onCreate) also sees the crash without races.
+     * Checks whether the `:vpn` process died during native core startup and clears the disk marker.
+     * Also latches [trippedInThisProcess] so subsequent components in the same start see the trip.
      */
     fun consumeUncleanNativeCrash(context: Context): String? {
         if (trippedInThisProcess) return lastTrippedSummary ?: "VPN"
+        val summary = readActiveMarker(context) ?: return null
+        clearInFlight(context)
+        trippedInThisProcess = true
+        lastTrippedSummary = summary
+        return summary
+    }
+
+    private fun readActiveMarker(context: Context): String? {
         return runCatching {
-            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            if (!prefs.getBoolean(KEY_IN_FLIGHT, false)) return@runCatching null
-            val ts = prefs.getLong(KEY_TIMESTAMP, 0L)
-            val proto = prefs.getString(KEY_PROTOCOL, "VPN").orEmpty()
-            val name = prefs.getString(KEY_PROFILE_NAME, "").orEmpty()
-            prefs.edit().putBoolean(KEY_IN_FLIGHT, false).commit()
-            if ((System.currentTimeMillis() - ts) in 0..MAX_STALE_MS) {
-                val summary = if (name.isNotBlank()) "$proto ($name)" else proto
-                trippedInThisProcess = true
-                lastTrippedSummary = summary
-                summary
-            } else {
-                null
+            val file = markerFile(context)
+            if (!file.isFile) return@runCatching null
+            val raw = file.readText(Charsets.UTF_8).trim()
+            val parts = raw.split("|", limit = 3)
+            val ts = parts.getOrNull(0)?.toLongOrNull() ?: return@runCatching null
+            if ((System.currentTimeMillis() - ts) !in 0..MAX_STALE_MS) {
+                file.delete()
+                return@runCatching null
             }
+            val proto = parts.getOrNull(1).orEmpty().ifBlank { "VPN" }
+            val name = parts.getOrNull(2).orEmpty()
+            if (name.isNotBlank()) "$proto ($name)" else proto
         }.getOrNull()
     }
 }

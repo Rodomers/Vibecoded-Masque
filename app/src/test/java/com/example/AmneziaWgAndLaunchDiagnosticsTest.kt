@@ -1,0 +1,222 @@
+package com.example
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.example.core.GoNativeRuntimeGuard
+import com.example.core.VpnProfileSpec
+import com.example.data.model.CoreBackendMode
+import com.example.data.model.CoreSettings
+import com.example.data.model.SplitTunnelMode
+import com.example.data.model.TunnelTrafficStats
+import com.example.data.model.VpnConnectionState
+import com.example.data.model.VpnProtocol
+import com.example.util.CrashReportStore
+import com.example.vpn.VpnCrashLoopGuard
+import com.example.vpn.VpnProcessIpc
+import com.example.vpn.VpnRuntimeState
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class AmneziaWgAndLaunchDiagnosticsTest {
+
+    @Test
+    fun `amneziawg-android Config_parse and toAwgQuickStringResolved on AWG 2_0 config`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val privKey = org.amnezia.awg.crypto.KeyPair().privateKey.toBase64()
+        val pubKey = org.amnezia.awg.crypto.KeyPair().publicKey.toBase64()
+        val psk = org.amnezia.awg.crypto.KeyPair().publicKey.toBase64()
+
+        val awg2Ini = """
+            [Interface]
+            Address = 10.8.1.13/32
+            DNS = 1.1.1.1, 1.0.0.1
+            MTU = 1360
+            PrivateKey = $privKey
+            Jc = 3
+            Jmin = 59
+            Jmax = 209
+            S1 = 128
+            S2 = 85
+            S3 = 49
+            S4 = 13
+            H1 = 1001-2000
+            H2 = 2002-3000
+            H3 = 3003-4000
+            H4 = 4004-5000
+            I1 = <r 231>
+
+            [Peer]
+            PublicKey = $pubKey
+            PreSharedKey = $psk
+            AllowedIPs = 0.0.0.0/0, ::/0
+            Endpoint = 185.100.100.100:33819
+            PersistentKeepalive = 25
+        """.trimIndent()
+
+        val parsed = org.amnezia.awg.config.Config.parse(awg2Ini.reader().buffered())
+        assertNotNull(parsed)
+        val quick = parsed.toAwgQuickStringResolved(false, false, true, ctx)
+        val userspace = parsed.toAwgUserspaceString(true, ctx)
+        assertTrue(quick.contains("[Interface]"))
+        assertTrue(quick.contains("[Peer]"))
+        assertTrue(quick.contains("I1 = <r 231>"))
+        assertTrue(quick.contains("S3 = 49"))
+        assertTrue(quick.contains("S4 = 13"))
+        assertTrue(quick.contains("PreSharedKey =") || quick.contains("PresharedKey ="))
+        assertTrue(userspace.contains("private_key="))
+    }
+
+    @Test
+    fun `VpnProcessIpc StartPayload and RuntimeSnapshot round-trip with 250 split apps`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val pkgs = (1..250).map { "com.example.splitapp$it" }
+        val profile = VpnProfileSpec(
+            stableKey = "awg-test-1",
+            name = "AmneziaWG Test",
+            protocol = VpnProtocol.AMNEZIA_WG.code,
+            serverHost = "185.100.100.100",
+            serverPort = 33819,
+            clientIpv4 = "10.8.1.2/32",
+            mtu = 1360,
+            dnsServers = "1.1.1.1, 1.0.0.1",
+            protocolMetaJson = """{"jc":"3","s1":"128","s3":"49","s4":"13","i1":"<r 231>"}"""
+        )
+        val settings = CoreSettings(
+            coreBackendMode = CoreBackendMode.AUTO,
+            mtu = 1360,
+            enableIpv6 = false,
+            autoReconnect = true
+        )
+        val payload = VpnProcessIpc.StartPayload(
+            profileId = 42L,
+            profile = profile,
+            settings = settings,
+            splitMode = SplitTunnelMode.INCLUDE,
+            splitPackages = pkgs
+        )
+
+        VpnProcessIpc.writeStartPayload(ctx, payload)
+        val restored = VpnProcessIpc.readStartPayload(ctx)
+        assertNotNull(restored)
+        assertEquals(42L, restored!!.profileId)
+        assertEquals("AmneziaWG Test", restored.profile.name)
+        assertEquals(VpnProtocol.AMNEZIA_WG, restored.profile.vpnProtocol)
+        assertEquals(SplitTunnelMode.INCLUDE, restored.splitMode)
+        assertEquals(250, restored.splitPackages.size)
+        assertEquals("com.example.splitapp250", restored.splitPackages.last())
+
+        val snapshot = VpnProcessIpc.RuntimeSnapshot(
+            state = VpnConnectionState.CONNECTED,
+            profileName = "AmneziaWG Test",
+            error = null,
+            serviceAlive = true,
+            vpnPid = 12345,
+            goRuntimeFamily = GoNativeRuntimeGuard.GoRuntimeFamily.AMNEZIA_LIBAMGO,
+            stats = TunnelTrafficStats(rxBytes = 4096L, txBytes = 1024L, activeTransport = "AWG"),
+            updatedAtMs = System.currentTimeMillis()
+        )
+        VpnProcessIpc.writeSnapshot(ctx, snapshot)
+        val restoredSnap = VpnProcessIpc.readSnapshot(ctx)
+        assertNotNull(restoredSnap)
+        assertEquals(VpnConnectionState.CONNECTED, restoredSnap!!.state)
+        assertEquals(GoNativeRuntimeGuard.GoRuntimeFamily.AMNEZIA_LIBAMGO, restoredSnap.goRuntimeFamily)
+        assertEquals(4096L, restoredSnap.stats.rxBytes)
+    }
+
+    @Test
+    fun `VpnProcessIpc maps Go runtime families accurately for seamless switching`() {
+        val autoSettings = CoreSettings(coreBackendMode = CoreBackendMode.AUTO)
+        val awg = VpnProfileSpec(
+            stableKey = "1",
+            name = "AWG",
+            protocol = VpnProtocol.AMNEZIA_WG.code,
+            serverHost = "1.2.3.4",
+            serverPort = 51820
+        )
+        val vlessGrpc = VpnProfileSpec(
+            stableKey = "2",
+            name = "VLESS gRPC",
+            protocol = VpnProtocol.VLESS.code,
+            serverHost = "example.com",
+            serverPort = 443
+        )
+        val masqueH2 = VpnProfileSpec(
+            stableKey = "3",
+            name = "MASQUE H2",
+            protocol = VpnProtocol.MASQUE.code,
+            serverHost = "example.com",
+            serverPort = 443,
+            authUsername = "u",
+            authToken = "p"
+        )
+        val masqueMtls = VpnProfileSpec(
+            stableKey = "4",
+            name = "MASQUE mTLS",
+            protocol = VpnProtocol.MASQUE.code,
+            serverHost = "example.com",
+            serverPort = 443,
+            clientCertPem = "-----BEGIN CERTIFICATE-----\nAAA\n-----END CERTIFICATE-----",
+            clientKeyPem = "-----BEGIN PRIVATE KEY-----\nBBB\n-----END PRIVATE KEY-----"
+        )
+
+        assertEquals(
+            GoNativeRuntimeGuard.GoRuntimeFamily.AMNEZIA_LIBAMGO,
+            VpnProcessIpc.requiredGoFamilyForProfile(awg, autoSettings)
+        )
+        assertEquals(
+            GoNativeRuntimeGuard.GoRuntimeFamily.GOMOBILE_LIBGOJNI,
+            VpnProcessIpc.requiredGoFamilyForProfile(vlessGrpc, autoSettings)
+        )
+        assertEquals(
+            GoNativeRuntimeGuard.GoRuntimeFamily.NONE,
+            VpnProcessIpc.requiredGoFamilyForProfile(masqueH2, autoSettings)
+        )
+        assertEquals(
+            GoNativeRuntimeGuard.GoRuntimeFamily.GOMOBILE_LIBGOJNI,
+            VpnProcessIpc.requiredGoFamilyForProfile(masqueMtls, autoSettings)
+        )
+    }
+
+    @Test
+    fun `VpnCrashLoopGuard and CrashReportStore persist and recover cleanly`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        VpnCrashLoopGuard.clearInFlight(ctx)
+        VpnCrashLoopGuard.resetProcessTrip()
+        assertFalse(VpnCrashLoopGuard.hasUncleanNativeCrash(ctx))
+
+        VpnCrashLoopGuard.markNativeStartAttempt(ctx, "AmneziaWG", "Server RU")
+        assertTrue(VpnCrashLoopGuard.hasUncleanNativeCrash(ctx))
+
+        // Reconciling VpnRuntimeState when :vpn is dead and crash marker is present must surface ERROR cleanly
+        VpnRuntimeState.setState(VpnConnectionState.CONNECTING, "Server RU")
+        VpnRuntimeState.reconcileIfServiceDead()
+        assertEquals(VpnConnectionState.ERROR, VpnRuntimeState.connectionState.value)
+        assertTrue(VpnRuntimeState.lastError.value.orEmpty().contains("AmneziaWG (Server RU)"))
+
+        VpnCrashLoopGuard.resetProcessTrip()
+        assertFalse(VpnCrashLoopGuard.hasUncleanNativeCrash(ctx))
+
+        // Stuck DISCONNECTING without crash marker resets cleanly to DISCONNECTED
+        VpnRuntimeState.setState(VpnConnectionState.DISCONNECTING, "Server RU")
+        VpnRuntimeState.reconcileIfServiceDead()
+        assertEquals(VpnConnectionState.DISCONNECTED, VpnRuntimeState.connectionState.value)
+
+        // CrashReportStore read/clear
+        CrashReportStore.clearCrashReport(ctx)
+        assertNull(CrashReportStore.readCrashReport(ctx))
+        File(ctx.filesDir, "vbpn_last_crash.txt").writeText("Time: test\nError: Boom", Charsets.UTF_8)
+        assertTrue(CrashReportStore.readCrashReport(ctx).orEmpty().contains("Error: Boom"))
+        CrashReportStore.clearCrashReport(ctx)
+        assertNull(CrashReportStore.readCrashReport(ctx))
+    }
+}

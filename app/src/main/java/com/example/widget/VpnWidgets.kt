@@ -13,7 +13,7 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.model.VpnConnectionState
 import com.example.util.AppLocaleManager
-import com.example.vpn.MasqueVpnService
+import com.example.vpn.VpnConnectionLauncher
 import com.example.vpn.VpnRuntimeState
 
 const val ACTION_WIDGET_TOGGLE = "com.example.widget.ACTION_WIDGET_TOGGLE"
@@ -49,17 +49,16 @@ open class BaseVpnWidgetProvider(
         when (state) {
             VpnConnectionState.CONNECTED,
             VpnConnectionState.CONNECTING -> {
-                MasqueVpnService.startDisconnect(context)
+                VpnConnectionLauncher.stopDisconnect(context)
             }
             VpnConnectionState.DISCONNECTING -> {
-                VpnRuntimeState.forceResetToDisconnected()
-                MasqueVpnService.startDisconnect(context)
+                VpnConnectionLauncher.forceReset(context)
             }
             VpnConnectionState.DISCONNECTED,
             VpnConnectionState.ERROR -> {
                 val prepareIntent = VpnService.prepare(context)
                 if (prepareIntent == null) {
-                    MasqueVpnService.startConnect(context, -1L)
+                    VpnConnectionLauncher.startConnect(context, -1L)
                 } else {
                     val launchIntent = Intent(context, MainActivity::class.java).apply {
                         action = MainActivity.ACTION_AUTO_CONNECT_VPN

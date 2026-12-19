@@ -38,6 +38,9 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Dns
@@ -117,6 +120,8 @@ fun TunnelScreen(
     onProbeActiveProfile: () -> Unit,
     onSyncAllSubscriptions: () -> Unit,
     onClearLogs: () -> Unit,
+    onCopyCrashReport: (String) -> Unit = {},
+    onDismissCrashReport: () -> Unit = {},
     outdatedCoreBanner: String? = null,
     appUpdateBanner: String? = null,
     modifier: Modifier = Modifier
@@ -245,6 +250,78 @@ fun TunnelScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            // Last Crash Diagnostic Banner (UI or isolated :vpn process)
+            val crashReport = uiState.lastCrashReport
+            if (crashReport != null) {
+                item {
+                    val preview = remember(crashReport) {
+                        crashReport.lineSequence().take(4).joinToString("\n")
+                    }
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.88f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("crash_report_banner")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.BugReport,
+                                    contentDescription = "Отчёт о сбое",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Отчёт о последнем сбое",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { onCopyCrashReport(crashReport) },
+                                    modifier = Modifier.testTag("copy_crash_report_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.ContentCopy,
+                                        contentDescription = "Скопировать отчёт о сбое",
+                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onDismissCrashReport,
+                                    modifier = Modifier.testTag("dismiss_crash_report_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Скрыть отчёт о сбое",
+                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = preview,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.9f),
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(end = 8.dp)
+                            )
                         }
                     }
                 }

@@ -31,7 +31,8 @@ import com.example.updater.AppUpdateState
 import com.example.updater.GitHubAppUpdater
 import com.example.util.AppLanguage
 import com.example.util.AppLocaleManager
-import com.example.vpn.MasqueVpnService
+import com.example.util.CrashReportStore
+import com.example.vpn.VpnConnectionLauncher
 import com.example.vpn.VpnRuntimeState
 import com.example.widget.VpnWidgetUpdater
 import kotlinx.coroutines.Dispatchers
@@ -79,7 +80,8 @@ data class MasqueUiState(
     val pingingProfileIds: Set<Long> = emptySet(),
     val splitDirtyWhileConnected: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val appLanguage: AppLanguage = AppLanguage.SYSTEM
+    val appLanguage: AppLanguage = AppLanguage.SYSTEM,
+    val lastCrashReport: String? = null
 )
 
 class MasqueViewModel(application: Application) : AndroidViewModel(application) {
@@ -93,6 +95,7 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
     private val pingingIds = MutableStateFlow<Set<Long>>(emptySet())
     private val splitDirty = MutableStateFlow(false)
     private val _appLanguage = MutableStateFlow(AppLocaleManager.getSavedLanguage(application))
+    private val _lastCrashReport = MutableStateFlow(CrashReportStore.readCrashReport(application))
 
     private val _installedApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
     val installedApps: StateFlow<List<InstalledAppInfo>> = _installedApps.asStateFlow()
@@ -141,13 +144,20 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
         FlagsBundle(syncing, adding, pinging, dirty, settings)
     }
 
+    private val prefsFlow = combine(
+        repository.themeMode,
+        _appLanguage,
+        _lastCrashReport
+    ) { themeMode, appLang, crashReport ->
+        PrefsBundle(themeMode, appLang, crashReport)
+    }
+
     val uiState: StateFlow<MasqueUiState> = combine(
         vpnStateFlow,
         dataStateFlow,
         uiFlagsFlow,
-        repository.themeMode,
-        _appLanguage
-    ) { vpn, data, flags, themeMode, appLang ->
+        prefsFlow
+    ) { vpn, data, flags, prefs ->
         val activeProfile = data.profiles.firstOrNull { it.id == data.activeProfileId }
             ?: data.profiles.firstOrNull()
         MasqueUiState(
@@ -167,8 +177,9 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
             isAddingSubscription = flags.adding,
             pingingProfileIds = flags.pingingIds,
             splitDirtyWhileConnected = flags.splitDirty && vpn.state == VpnConnectionState.CONNECTED,
-            themeMode = themeMode,
-            appLanguage = appLang
+            themeMode = prefs.themeMode,
+            appLanguage = prefs.appLanguage,
+            lastCrashReport = prefs.lastCrashReport
         )
     }.stateIn(
         scope = viewModelScope,
@@ -176,7 +187,8 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
         initialValue = MasqueUiState(
             coreEngineInfo = coreEngine.engineInfo,
             supportedCores = coreEngine.supportedCores,
-            appLanguage = _appLanguage.value
+            appLanguage = _appLanguage.value,
+            lastCrashReport = _lastCrashReport.value
         )
     )
 
@@ -192,26 +204,34 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
     fun startVpnConnection() {
         val active = uiState.value.activeProfile
         if (active == null) {
-            emitMessage("Сначала добавьте подписку или профиль MASQUE")
+            emitMessage("Сначала добавьте подписку или профиль VPN")
             return
         }
         splitDirty.value = false
-        MasqueVpnService.startConnect(app, active.id)
+        VpnConnectionLauncher.startConnect(app, active.id)
     }
 
     fun stopVpnConnection() {
         splitDirty.value = false
-        MasqueVpnService.startDisconnect(app)
+        VpnConnectionLauncher.stopDisconnect(app)
     }
 
     fun forceResetVpnState() {
         splitDirty.value = false
-        VpnRuntimeState.forceResetToDisconnected()
-        MasqueVpnService.startDisconnect(app)
+        VpnConnectionLauncher.forceReset(app)
     }
 
     fun reconcileServiceState() {
         VpnRuntimeState.reconcileIfServiceDead()
+        val latestCrash = CrashReportStore.readCrashReport(app)
+        if (latestCrash != _lastCrashReport.value) {
+            _lastCrashReport.value = latestCrash
+        }
+    }
+
+    fun dismissCrashReport() {
+        CrashReportStore.clearCrashReport(app)
+        _lastCrashReport.value = null
     }
 
     fun setAppLanguage(language: AppLanguage) {
@@ -224,14 +244,14 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
         val active = uiState.value.activeProfile ?: return
         splitDirty.value = false
         VpnRuntimeState.appendLog(LogLevel.INFO, "Переподключение туннеля с обновлёнными правилами…")
-        MasqueVpnService.startConnect(app, active.id)
+        VpnConnectionLauncher.startConnect(app, active.id)
     }
 
     fun selectProfile(profile: MasqueProfileEntity) {
         viewModelScope.launch {
             repository.selectProfile(profile.id)
             if (uiState.value.connectionState == VpnConnectionState.CONNECTED) {
-                MasqueVpnService.startConnect(app, profile.id)
+                VpnConnectionLauncher.startConnect(app, profile.id)
                 emitMessage("Переключение на ${profile.name}…")
             }
         }
@@ -614,6 +634,12 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
         val pingingIds: Set<Long>,
         val splitDirty: Boolean,
         val settings: CoreSettings
+    )
+
+    private data class PrefsBundle(
+        val themeMode: ThemeMode,
+        val appLanguage: AppLanguage,
+        val lastCrashReport: String?
     )
 }
 

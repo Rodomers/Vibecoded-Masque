@@ -14,17 +14,20 @@ import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.Process
+import android.system.OsConstants
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.MasqueVpnApp
 import com.example.R
 import com.example.core.CoreEventCallbacks
+import com.example.core.GoNativeRuntimeGuard
 import com.example.core.MasqueCoreEngine
 import com.example.core.MasqueTunnelConfig
 import com.example.core.SocketProtector
 import com.example.core.TunFactory
 import com.example.core.TunParams
-import com.example.data.local.MasqueProfileEntity
+import com.example.core.VpnProfileSpec
 import com.example.data.model.CoreSettings
 import com.example.data.model.LogLevel
 import com.example.data.model.SplitTunnelMode
@@ -46,6 +49,17 @@ import java.io.File
 import java.net.DatagramSocket
 import java.net.Socket
 
+/**
+ * Isolated Android [VpnService] running in dedicated `:vpn` process.
+ *
+ * Key safety invariants:
+ * 1. NEVER touches Room DB or DataStore (all config arrives via [VpnProcessIpc.StartPayload]).
+ * 2. Calls [startForegroundWithNotification] synchronously inside [onStartCommand] on
+ *    [ACTION_CONNECT] / [ACTION_RECONNECT] so Android can NEVER throw
+ *    `ForegroundServiceDidNotStartInTimeException`.
+ * 3. Supports [ACTION_STOP_AND_EXIT] to cleanly terminate ONLY `:vpn` when switching between
+ *    incompatible Go native runtimes (`libam-go.so` <-> `libgojni.so`).
+ */
 class MasqueVpnService : VpnService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -59,6 +73,18 @@ class MasqueVpnService : VpnService() {
 
     @Volatile
     private var currentActiveNetwork: Network? = null
+
+    @Volatile
+    private var currentState: VpnConnectionState = VpnConnectionState.DISCONNECTED
+
+    @Volatile
+    private var currentProfileName: String? = null
+
+    @Volatile
+    private var lastStats: TunnelTrafficStats = TunnelTrafficStats()
+
+    @Volatile
+    private var isInForeground: Boolean = false
 
     private val networkReadySignal = MutableStateFlow(true)
     private val networkRegainCounter = MutableStateFlow(0L)
@@ -76,50 +102,46 @@ class MasqueVpnService : VpnService() {
 
     override fun onCreate() {
         super.onCreate()
-        VpnRuntimeState.setServiceAlive(true)
         createNotificationChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        VpnRuntimeState.setServiceAlive(true)
         when (intent?.action) {
             ACTION_DISCONNECT -> {
-                stopVpnTunnel(userInitiated = true)
+                stopVpnTunnel(exitProcessAfterStop = false)
+                return START_NOT_STICKY
+            }
+            ACTION_STOP_AND_EXIT -> {
+                stopVpnTunnel(exitProcessAfterStop = true)
                 return START_NOT_STICKY
             }
             ACTION_CONNECT, ACTION_RECONNECT -> {
+                // CRITICAL: Must promote to foreground SYNCHRONOUSLY inside onStartCommand
+                // right after Context.startForegroundService() to avoid ForegroundServiceDidNotStartInTimeException.
+                val quickPayload = VpnProcessIpc.readStartPayload(this)
+                val initialProfileName = quickPayload?.profile?.name ?: getString(R.string.app_name)
+                val initialSubtitle = quickPayload?.profile?.let {
+                    "${it.vpnProtocol.shortBadge} · ${it.serverHost}:${it.serverPort}"
+                } ?: getString(R.string.status_connecting)
+                startForegroundWithNotification(
+                    title = getString(R.string.notification_vpn_connecting, initialProfileName),
+                    subtitle = initialSubtitle
+                )
+
                 VpnCrashLoopGuard.resetProcessTrip()
-                val profileId = intent.getLongExtra(EXTRA_PROFILE_ID, -1L)
-                startVpnTunnel(profileId)
+                startVpnTunnel()
                 return START_NOT_STICKY
             }
             null -> {
-                // System restarted the STICKY service after process kill — NEVER restart if the previous run crashed natively!
                 val crashedSummary = VpnCrashLoopGuard.consumeUncleanNativeCrash(this)
                 if (crashedSummary != null) {
-                    serviceScope.launch {
-                        runCatching { app.repository.setShouldRestoreVpn(false) }
-                    }
                     val msg = "Аварийное завершение нативного ядра $crashedSummary — автовосстановление отключено для защиты от циклического вылета."
-                    VpnRuntimeState.appendLog(LogLevel.ERROR, msg)
-                    VpnRuntimeState.setState(VpnConnectionState.ERROR, error = msg)
-                    stopSelf()
-                    return START_NOT_STICKY
+                    reportLog(LogLevel.ERROR, msg)
+                    reportState(VpnConnectionState.ERROR, currentProfileName, msg, serviceAlive = false)
+                } else {
+                    reportState(VpnConnectionState.DISCONNECTED, currentProfileName, null, serviceAlive = false)
                 }
-                serviceScope.launch {
-                    val settings = app.repository.getCoreSettingsNow()
-                    val shouldRestore = app.repository.getShouldRestoreVpnNow()
-                    if (settings.autoReconnect && shouldRestore) {
-                        VpnRuntimeState.appendLog(
-                            LogLevel.INFO,
-                            "Система перезапустила VPN-сервис — восстанавливаем туннель"
-                        )
-                        startVpnTunnel(-1L)
-                    } else {
-                        VpnRuntimeState.setState(VpnConnectionState.DISCONNECTED)
-                        stopSelf()
-                    }
-                }
+                stopSelf()
                 return START_NOT_STICKY
             }
             else -> return START_NOT_STICKY
@@ -127,8 +149,8 @@ class MasqueVpnService : VpnService() {
     }
 
     override fun onRevoke() {
-        VpnRuntimeState.appendLog(LogLevel.WARN, "Системное разрешение VPN отозвано")
-        stopVpnTunnel(userInitiated = true)
+        reportLog(LogLevel.WARN, "Системное разрешение VPN отозвано")
+        stopVpnTunnel(exitProcessAfterStop = false)
         super.onRevoke()
     }
 
@@ -138,48 +160,64 @@ class MasqueVpnService : VpnService() {
         closeTunInterface()
         vpnJob?.cancel()
         vpnJob = null
-        // Immediately release state synchronously BEFORE cancelling serviceScope so UI can NEVER freeze in DISCONNECTING
-        VpnRuntimeState.setState(VpnConnectionState.DISCONNECTED)
-        VpnRuntimeState.setServiceAlive(false)
+        if (currentState != VpnConnectionState.ERROR) {
+            reportState(VpnConnectionState.DISCONNECTED, currentProfileName, null, serviceAlive = false)
+        }
         val engineToStop = coreEngine
         CoroutineScope(Dispatchers.IO).launch {
             runCatching {
-                withTimeoutOrNull(1_200L) { engineToStop.stopTunnel() }
+                withTimeoutOrNull(1_000L) { engineToStop.stopTunnel() }
             }
         }
         serviceScope.cancel()
         super.onDestroy()
     }
 
-    private fun startVpnTunnel(requestedProfileId: Long) {
+    private fun startVpnTunnel() {
         userWantsConnected = true
         vpnJob?.cancel()
         vpnJob = serviceScope.launch {
-            coreEngine.stopTunnel()
+            runCatching { withTimeoutOrNull(1_200L) { coreEngine.stopTunnel() } }
             closeTunInterface()
 
-            val repository = app.repository
-            val profile = if (requestedProfileId > 0L) {
-                repository.getProfileById(requestedProfileId)
-            } else {
-                repository.getActiveProfileNow()
-            }
-
-            if (profile == null) {
+            val payload = VpnProcessIpc.readStartPayload(this@MasqueVpnService)
+            if (payload == null) {
                 userWantsConnected = false
-                repository.setShouldRestoreVpn(false)
-                VpnRuntimeState.setState(
-                    VpnConnectionState.ERROR,
-                    error = "Не выбран VPN-профиль для подключения"
-                )
-                VpnRuntimeState.appendLog(LogLevel.ERROR, "Подключение отменено: нет активного профиля")
+                val msg = "Не выбран VPN-профиль для подключения"
+                reportLog(LogLevel.ERROR, "Подключение отменено: $msg")
+                reportState(VpnConnectionState.ERROR, null, msg, serviceAlive = false)
+                stopForegroundCompat()
                 stopSelf()
                 return@launch
             }
 
-            // Never mark shouldRestoreVpn=true until the tunnel actually connects cleanly!
-            // This prevents START_STICKY crash loops if a native core crashes during startup.
-            repository.setShouldRestoreVpn(false)
+            val profile = payload.profile
+            val settings = payload.settings
+            val splitMode = payload.splitMode
+            val splitPackages = payload.splitPackages
+            currentProfileName = profile.name
+
+            // Safety net: if `:vpn` somehow already loaded the incompatible Go runtime family,
+            // exit cleanly and let the UI process immediately spawn a fresh `:vpn` process!
+            val neededFamily = VpnProcessIpc.requiredGoFamilyForProfile(profile, settings)
+            val loadedFamily = GoNativeRuntimeGuard.current()
+            if (loadedFamily != GoNativeRuntimeGuard.GoRuntimeFamily.NONE &&
+                neededFamily != GoNativeRuntimeGuard.GoRuntimeFamily.NONE &&
+                loadedFamily != neededFamily
+            ) {
+                reportLog(
+                    LogLevel.INFO,
+                    "Перезапуск изолированного VPN-процесса для смены ядра (${loadedFamily.label} → ${neededFamily.label})…"
+                )
+                userWantsConnected = false
+                reportState(VpnConnectionState.CONNECTING, profile.name, null, serviceAlive = false)
+                VpnProcessIpc.broadcastCoreSwitchReady(this@MasqueVpnService, payload.profileId)
+                stopForegroundCompat()
+                stopSelf()
+                scheduleProcessExit()
+                return@launch
+            }
+
             registerNetworkMonitor()
 
             val profilesDir = File(filesDir, "profiles").apply { mkdirs() }.absolutePath
@@ -187,48 +225,45 @@ class MasqueVpnService : VpnService() {
 
             while (isActive && userWantsConnected) {
                 attempt++
-                val settings = repository.getCoreSettingsNow()
-                val splitMode = repository.getSplitTunnelModeNow()
-                val splitPackages = repository.getSelectedSplitPackagesNow()
+                // Re-read payload on reconnect in case settings changed
+                val latestPayload = VpnProcessIpc.readStartPayload(this@MasqueVpnService) ?: payload
+                val curProfile = latestPayload.profile
+                val curSettings = latestPayload.settings
+                val curSplitMode = latestPayload.splitMode
+                val curSplitPackages = latestPayload.splitPackages
+                currentProfileName = curProfile.name
 
-                VpnRuntimeState.setState(VpnConnectionState.CONNECTING, profile.name)
+                reportState(VpnConnectionState.CONNECTING, curProfile.name, null, serviceAlive = true)
                 val subtitle = if (attempt == 1) {
-                    "${profile.vpnProtocol.shortBadge} · ${profile.serverHost}:${profile.serverPort}"
+                    "${curProfile.vpnProtocol.shortBadge} · ${curProfile.serverHost}:${curProfile.serverPort}"
                 } else {
                     "Восстановление соединения (попытка #$attempt)…"
                 }
-                if (attempt == 1) {
-                    startForegroundWithNotification(
-                        title = getString(R.string.notification_vpn_connecting, profile.name),
-                        subtitle = subtitle
-                    )
-                } else {
-                    updateNotification(
-                        title = getString(R.string.notification_vpn_connecting, profile.name),
-                        subtitle = subtitle
-                    )
-                }
+                updateNotification(
+                    title = getString(R.string.notification_vpn_connecting, curProfile.name),
+                    subtitle = subtitle
+                )
 
                 // Wait for a physical internet network before dialing if currently offline
                 if (!hasPhysicalInternetNow()) {
                     networkReadySignal.value = false
-                    VpnRuntimeState.appendLog(
+                    reportLog(
                         LogLevel.WARN,
                         "Нет доступа к сети — ожидание появления Wi-Fi или мобильного интернета…"
                     )
                     updateNotification(
-                        title = getString(R.string.notification_vpn_connecting, profile.name),
+                        title = getString(R.string.notification_vpn_connecting, curProfile.name),
                         subtitle = "Ожидание интернета…"
                     )
                     networkReadySignal.first { it }
                     if (!isActive || !userWantsConnected) break
-                    delay(800L) // Brief stabilization window after interface comes up
-                    VpnRuntimeState.appendLog(LogLevel.INFO, "Сеть восстановлена — переподключаем VPN…")
+                    delay(800L)
+                    reportLog(LogLevel.INFO, "Сеть восстановлена — переподключаем VPN…")
                 }
 
                 val tunnelConfig = MasqueTunnelConfig(
-                    profile = profile.toCoreProfile(),
-                    settings = settings,
+                    profile = curProfile,
+                    settings = curSettings,
                     profilesDirPath = profilesDir
                 )
 
@@ -253,20 +288,20 @@ class MasqueVpnService : VpnService() {
                     override fun establishTun(params: TunParams): ParcelFileDescriptor? {
                         closeTunInterface()
                         val established = buildTunInterface(
-                            profile = profile,
-                            settings = settings,
-                            splitMode = splitMode,
-                            splitPackages = splitPackages,
+                            profile = curProfile,
+                            settings = curSettings,
+                            splitMode = curSplitMode,
+                            splitPackages = curSplitPackages,
                             params = params
                         )
                         if (established != null) {
                             tunInterface = established
-                            VpnRuntimeState.appendLog(
+                            reportLog(
                                 LogLevel.INFO,
-                                "TUN-интерфейс создан (IP: ${params.ipv4Cidr}, MTU: ${params.mtu}, режим приложений: ${splitMode.code}, выбрано: ${splitPackages.size})"
+                                "TUN-интерфейс создан (IP: ${params.ipv4Cidr}, MTU: ${params.mtu}, режим приложений: ${curSplitMode.code}, выбрано: ${curSplitPackages.size})"
                             )
                         } else {
-                            VpnRuntimeState.appendLog(LogLevel.ERROR, "VpnService.Builder.establish() вернул null")
+                            reportLog(LogLevel.ERROR, "VpnService.Builder.establish() вернул null")
                         }
                         return established
                     }
@@ -277,49 +312,46 @@ class MasqueVpnService : VpnService() {
 
                 val callbacks = object : CoreEventCallbacks {
                     override fun onLog(level: LogLevel, message: String) {
-                        VpnRuntimeState.appendLog(level, message)
+                        reportLog(level, message)
                     }
 
                     override fun onStatsUpdated(stats: TunnelTrafficStats) {
-                        VpnRuntimeState.updateStats(stats)
+                        reportStats(stats)
                         updateNotification(
-                            title = getString(R.string.notification_vpn_connected, profile.name),
+                            title = getString(R.string.notification_vpn_connected, curProfile.name),
                             subtitle = "${stats.activeTransport} · ↓${formatRate(stats.rxBytesPerSec)} ↑${formatRate(stats.txBytesPerSec)}"
                         )
                     }
 
                     override fun onConnected(activeTransport: String, assignedIp: String) {
                         wasConnectedInAttempt = true
-                        attempt = 0 // Reset backoff counter once stable connection is established
+                        attempt = 0
                         VpnCrashLoopGuard.clearInFlight(this@MasqueVpnService)
-                        serviceScope.launch {
-                            runCatching { repository.setShouldRestoreVpn(true) }
-                        }
-                        VpnRuntimeState.setState(VpnConnectionState.CONNECTED, profile.name)
-                        VpnRuntimeState.appendLog(
+                        reportState(VpnConnectionState.CONNECTED, curProfile.name, null, serviceAlive = true)
+                        reportLog(
                             LogLevel.SUCCESS,
                             "Туннель активен ($activeTransport · IP: $assignedIp)"
                         )
                         updateNotification(
-                            title = getString(R.string.notification_vpn_connected, profile.name),
+                            title = getString(R.string.notification_vpn_connected, curProfile.name),
                             subtitle = "$activeTransport · $assignedIp"
                         )
                     }
 
                     override fun onError(message: String) {
                         lastErrorMessage = message
-                        VpnRuntimeState.appendLog(LogLevel.ERROR, message)
-                        if (!settings.autoReconnect || isFatalNonRetryableError(message)) {
-                            VpnRuntimeState.setState(VpnConnectionState.ERROR, profile.name, message)
+                        reportLog(LogLevel.ERROR, message)
+                        if (!curSettings.autoReconnect || isFatalNonRetryableError(message)) {
+                            reportState(VpnConnectionState.ERROR, curProfile.name, message, serviceAlive = false)
                         }
                     }
                 }
 
-                // Persist synchronous crash-loop marker BEFORE calling any native JNI engine
+                // Persist synchronous cross-process crash marker BEFORE touching native JNI
                 VpnCrashLoopGuard.markNativeStartAttempt(
                     context = this@MasqueVpnService,
-                    protocolName = profile.vpnProtocol.displayName,
-                    profileName = profile.name
+                    protocolName = curProfile.vpnProtocol.displayName,
+                    profileName = curProfile.name
                 )
                 try {
                     coreEngine.startTunnel(tunFactory, tunnelConfig, protector, callbacks)
@@ -328,7 +360,7 @@ class MasqueVpnService : VpnService() {
                 } catch (t: Throwable) {
                     val msg = t.message ?: t.javaClass.simpleName
                     lastErrorMessage = msg
-                    VpnRuntimeState.appendLog(LogLevel.ERROR, "Сбой цикла туннеля: $msg")
+                    reportLog(LogLevel.ERROR, "Сбой цикла туннеля: $msg")
                 } finally {
                     VpnCrashLoopGuard.clearInFlight(this@MasqueVpnService)
                     closeTunInterface()
@@ -337,26 +369,25 @@ class MasqueVpnService : VpnService() {
                 if (!isActive || !userWantsConnected) break
 
                 val fatal = lastErrorMessage?.let(::isFatalNonRetryableError) == true
-                if (!settings.autoReconnect || fatal) {
+                if (!curSettings.autoReconnect || fatal) {
                     if (lastErrorMessage != null) {
-                        VpnRuntimeState.setState(VpnConnectionState.ERROR, profile.name, lastErrorMessage)
+                        reportState(VpnConnectionState.ERROR, curProfile.name, lastErrorMessage, serviceAlive = false)
                     } else {
-                        VpnRuntimeState.setState(VpnConnectionState.DISCONNECTED, profile.name)
+                        reportState(VpnConnectionState.DISCONNECTED, curProfile.name, null, serviceAlive = false)
                     }
                     break
                 }
 
                 val backoffSeconds = computeReconnectBackoffSeconds(if (wasConnectedInAttempt) 1 else attempt)
-                VpnRuntimeState.setState(VpnConnectionState.CONNECTING, profile.name)
-                VpnRuntimeState.appendLog(
+                reportState(VpnConnectionState.CONNECTING, curProfile.name, null, serviceAlive = true)
+                reportLog(
                     LogLevel.WARN,
                     "Соединение потеряно. Автовосстановление через ${backoffSeconds}с…"
                 )
                 updateNotification(
-                    title = getString(R.string.notification_vpn_connecting, profile.name),
-                    subtitle = getString(R.string.notification_vpn_reconnecting, profile.name)
+                    title = getString(R.string.notification_vpn_connecting, curProfile.name),
+                    subtitle = getString(R.string.notification_vpn_reconnecting, curProfile.name)
                 )
-                // Wake up immediately if a new physical network comes online during backoff
                 val marker = networkRegainCounter.value
                 withTimeoutOrNull(backoffSeconds * 1_000L) {
                     networkRegainCounter.first { it > marker }
@@ -365,54 +396,99 @@ class MasqueVpnService : VpnService() {
 
             unregisterNetworkMonitor()
             closeTunInterface()
-            if (!userWantsConnected && VpnRuntimeState.connectionState.value != VpnConnectionState.ERROR) {
-                VpnRuntimeState.setState(VpnConnectionState.DISCONNECTED, profile.name)
+            if (!userWantsConnected && currentState != VpnConnectionState.ERROR) {
+                reportState(VpnConnectionState.DISCONNECTED, currentProfileName, null, serviceAlive = false)
             }
             stopForegroundCompat()
             stopSelf()
         }
     }
 
-    private fun stopVpnTunnel(userInitiated: Boolean) {
+    private fun stopVpnTunnel(exitProcessAfterStop: Boolean) {
         userWantsConnected = false
         unregisterNetworkMonitor()
 
-        if (userInitiated) {
-            CoroutineScope(Dispatchers.IO).launch {
-                runCatching { app.repository.setShouldRestoreVpn(false) }
-            }
-        }
-
-        if (VpnRuntimeState.connectionState.value == VpnConnectionState.DISCONNECTED &&
+        if (!exitProcessAfterStop &&
+            currentState == VpnConnectionState.DISCONNECTED &&
             vpnJob == null &&
             tunInterface == null
         ) {
+            reportState(VpnConnectionState.DISCONNECTED, currentProfileName, null, serviceAlive = false)
             stopForegroundCompat()
             stopSelf()
             return
         }
-        VpnRuntimeState.setState(VpnConnectionState.DISCONNECTING)
-        VpnRuntimeState.appendLog(LogLevel.INFO, "Остановка VPN-туннеля…")
+
+        if (!exitProcessAfterStop) {
+            reportState(VpnConnectionState.DISCONNECTING, currentProfileName, null, serviceAlive = true)
+            reportLog(LogLevel.INFO, "Остановка VPN-туннеля…")
+        }
+
         // Close TUN immediately first so blocking tunIn.read() unblocks right away
         closeTunInterface()
         vpnJob?.cancel()
         vpnJob = null
 
         val engineToStop = coreEngine
-        // Run teardown on an independent IO scope so serviceScope cancellation can never prevent DISCONNECTED transition
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                withTimeoutOrNull(1_200L) {
+                withTimeoutOrNull(1_000L) {
                     engineToStop.stopTunnel()
                 }
             } finally {
                 closeTunInterface()
-                VpnRuntimeState.setState(VpnConnectionState.DISCONNECTED)
-                VpnRuntimeState.appendLog(LogLevel.INFO, "Туннель отключён")
+                if (!exitProcessAfterStop) {
+                    reportState(VpnConnectionState.DISCONNECTED, currentProfileName, null, serviceAlive = false)
+                    reportLog(LogLevel.INFO, "Туннель отключён")
+                } else {
+                    // Keep state CONNECTING while UI spawns the fresh `:vpn` process
+                    reportState(VpnConnectionState.CONNECTING, currentProfileName, null, serviceAlive = false)
+                }
                 runCatching { stopForegroundCompat() }
                 runCatching { stopSelf() }
+                if (exitProcessAfterStop) {
+                    scheduleProcessExit()
+                }
             }
         }
+    }
+
+    private fun scheduleProcessExit() {
+        CoroutineScope(Dispatchers.IO).launch {
+            delay(150L)
+            Process.killProcess(Process.myPid())
+        }
+    }
+
+    private fun reportState(
+        state: VpnConnectionState,
+        profileName: String?,
+        error: String?,
+        serviceAlive: Boolean
+    ) {
+        currentState = state
+        if (profileName != null) currentProfileName = profileName
+        if (state == VpnConnectionState.DISCONNECTED) {
+            lastStats = TunnelTrafficStats()
+        }
+        VpnProcessIpc.broadcastState(
+            context = this,
+            state = state,
+            profileName = profileName ?: currentProfileName,
+            error = error,
+            serviceAlive = serviceAlive,
+            goFamily = GoNativeRuntimeGuard.current(),
+            stats = lastStats
+        )
+    }
+
+    private fun reportLog(level: LogLevel, message: String) {
+        VpnProcessIpc.broadcastLog(this, level, message)
+    }
+
+    private fun reportStats(stats: TunnelTrafficStats) {
+        lastStats = stats
+        VpnProcessIpc.broadcastStats(this, stats)
     }
 
     private fun registerNetworkMonitor() {
@@ -437,15 +513,14 @@ class MasqueVpnService : VpnService() {
                     runCatching { setUnderlyingNetworks(arrayOf(network)) }
                 }
 
-                // Keep TUN alive — notify active core for instantaneous socket reset / roaming (like v2rayNG / sing-box)
                 if (wasOffline || (previous != null && previous != network)) {
                     val eventMsg = if (wasOffline) {
                         "Сеть восстановлена — мгновенное обновление маршрута без отключения VPN"
                     } else {
                         "Смена сети (Wi-Fi ↔ LTE) — плавное переключение без разрыва TUN"
                     }
-                    VpnRuntimeState.appendLog(LogLevel.INFO, eventMsg)
-                    if (VpnRuntimeState.connectionState.value == VpnConnectionState.CONNECTED) {
+                    reportLog(LogLevel.INFO, eventMsg)
+                    if (currentState == VpnConnectionState.CONNECTED) {
                         serviceScope.launch {
                             coreEngine.onNetworkChanged(hasNetwork = true)
                         }
@@ -460,12 +535,11 @@ class MasqueVpnService : VpnService() {
                 val stillOnline = hasPhysicalInternetNow()
                 networkReadySignal.value = stillOnline
                 if (!stillOnline && userWantsConnected) {
-                    // Do NOT tear down the TUN interface on transient signal loss — keep VPN up so recovery is instant!
-                    VpnRuntimeState.appendLog(
+                    reportLog(
                         LogLevel.WARN,
                         "Интернет временно пропал — VPN остаётся активным и восстановится сразу при появлении сети"
                     )
-                    val activeName = VpnRuntimeState.activeProfileName.value ?: "VbPN"
+                    val activeName = currentProfileName ?: "VbPN"
                     updateNotification(
                         title = getString(R.string.notification_vpn_connected, activeName),
                         subtitle = getString(R.string.notification_vpn_waiting_network)
@@ -531,7 +605,11 @@ class MasqueVpnService : VpnService() {
             lower.contains("no such method") ||
             lower.contains("другое go-ядро") ||
             lower.contains("аварийного сбоя") ||
-            lower.contains("ошибка разбора конфига")
+            lower.contains("ошибка разбора конфига") ||
+            lower.contains("код ошибки") ||
+            lower.contains("вернуло код ошибки") ||
+            lower.contains("awgturnon") ||
+            lower.contains("wgturnon")
     }
 
     private fun computeReconnectBackoffSeconds(attempt: Int): Long {
@@ -545,7 +623,7 @@ class MasqueVpnService : VpnService() {
     }
 
     private fun buildTunInterface(
-        profile: MasqueProfileEntity,
+        profile: VpnProfileSpec,
         settings: CoreSettings,
         splitMode: SplitTunnelMode,
         splitPackages: List<String>,
@@ -556,6 +634,10 @@ class MasqueVpnService : VpnService() {
                 .setSession("VbPN · ${profile.name}")
                 .setMtu(params.mtu.coerceIn(1200, 1500))
                 .setBlocking(params.blocking)
+
+            // Match official AmneziaWG / WireGuard GoBackend family allowances
+            runCatching { builder.allowFamily(OsConstants.AF_INET) }
+            runCatching { builder.allowFamily(OsConstants.AF_INET6) }
 
             val (ipv4Addr, ipv4Prefix) = parseCidr(
                 params.ipv4Cidr.ifBlank { profile.clientIpv4 },
@@ -687,15 +769,20 @@ class MasqueVpnService : VpnService() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
+        isInForeground = true
     }
 
     private fun updateNotification(title: String, subtitle: String) {
+        if (!isInForeground) return
         val nm = getSystemService(NotificationManager::class.java)
         nm.notify(NOTIFICATION_ID, buildNotification(title, subtitle))
     }
 
     private fun stopForegroundCompat() {
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        if (isInForeground) {
+            isInForeground = false
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        }
     }
 
     private fun formatRate(bytesPerSec: Long): String = when {
@@ -711,6 +798,7 @@ class MasqueVpnService : VpnService() {
         const val ACTION_CONNECT = "com.example.vpn.ACTION_CONNECT"
         const val ACTION_DISCONNECT = "com.example.vpn.ACTION_DISCONNECT"
         const val ACTION_RECONNECT = "com.example.vpn.ACTION_RECONNECT"
+        const val ACTION_STOP_AND_EXIT = "com.example.vpn.ACTION_STOP_AND_EXIT"
         const val EXTRA_PROFILE_ID = "extra_profile_id"
 
         fun startConnect(context: Context, profileId: Long) {
@@ -725,8 +813,16 @@ class MasqueVpnService : VpnService() {
             }
         }
 
+        fun requestStopAndExitForSwitch(context: Context, pendingProfileId: Long) {
+            val intent = Intent(context, MasqueVpnService::class.java).apply {
+                action = ACTION_STOP_AND_EXIT
+                putExtra(EXTRA_PROFILE_ID, pendingProfileId)
+            }
+            runCatching { context.startService(intent) }
+        }
+
         fun startDisconnect(context: Context) {
-            if (!VpnRuntimeState.isServiceAlive()) {
+            if (!VpnProcessIpc.isVpnProcessAlive(context) && !VpnRuntimeState.isServiceAlive()) {
                 VpnRuntimeState.forceResetToDisconnected()
                 return
             }

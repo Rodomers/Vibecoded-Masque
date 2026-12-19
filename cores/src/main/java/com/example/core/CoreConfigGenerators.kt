@@ -212,7 +212,7 @@ object CoreConfigGenerators {
             appendLine()
             appendLine("[Peer]")
             appendLine("PublicKey = $publicKey")
-            if (presharedKey.isNotBlank()) appendLine("PresharedKey = $presharedKey")
+            if (presharedKey.isNotBlank()) appendLine("PreSharedKey = $presharedKey")
             appendLine("Endpoint = ${profile.serverHost}:${profile.serverPort}")
             appendLine("AllowedIPs = $allowedIps")
             if (keepalive > 0) appendLine("PersistentKeepalive = $keepalive")

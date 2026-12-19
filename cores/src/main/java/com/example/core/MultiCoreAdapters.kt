@@ -526,15 +526,14 @@ class AmneziaWgCoreEngine private constructor(
         protector: SocketProtector,
         callbacks: CoreEventCallbacks
     ) = withContext(Dispatchers.IO) {
-        GoNativeRuntimeGuard.tryAcquire(GoNativeRuntimeGuard.GoRuntimeFamily.AMNEZIA_LIBAMGO)?.let { conflict ->
-            callbacks.onError(conflict)
-            return@withContext
-        }
-
         val profile = config.profile
         val rawIni = CoreConfigGenerators.buildWireGuardIni(profile, config.settings)
 
-        // 1. Resolve endpoint hostname & prepare config BEFORE establishing TUN (so DNS uses the real physical network!)
+        // 1. Initialize OkHttp Android context BEFORE toAwgQuickStringResolved() and resolve endpoint DNS
+        //    BEFORE establishing TUN (so DNS queries use the real physical network).
+        if (isAmneziaFork) {
+            initOkHttpPlatformContext()
+        }
         val resolvedIni = resolveEndpointInIni(rawIni, profile.serverHost, profile.serverPort, callbacks)
         val nativeConfigString = try {
             prepareNativeConfigString(resolvedIni, callbacks)
@@ -543,6 +542,9 @@ class AmneziaWgCoreEngine private constructor(
             callbacks.onError("Ошибка разбора конфига ${profile.vpnProtocol.displayName}: ${root.message ?: root.javaClass.simpleName}")
             return@withContext
         }
+
+        // Log non-secret config summary to aid troubleshooting
+        callbacks.onLog(LogLevel.INFO, summarizeSanitizedIni(nativeConfigString))
 
         // 2. Establish Android TUN interface
         val tunPfd = tunFactory.establishTun(
@@ -558,18 +560,32 @@ class AmneziaWgCoreEngine private constructor(
             return@withContext
         }
 
+        // 3. Acquire Go runtime guard right before loading libam-go.so
+        GoNativeRuntimeGuard.tryAcquire(GoNativeRuntimeGuard.GoRuntimeFamily.AMNEZIA_LIBAMGO)?.let { conflict ->
+            runCatching { tunPfd.close() }
+            callbacks.onError(conflict)
+            return@withContext
+        }
+
         running.set(true)
         activeProtector = protector
         var fdDetached = false
         try {
             if (isAmneziaFork) {
                 loadAmneziaNativeLibrary()
-                initOkHttpPlatformContext()
             }
 
             val initializedClass = Class.forName(jniClass.name, true, appContext.classLoader)
+            val coreVersion = runCatching {
+                initializedClass.declaredMethods.firstOrNull {
+                    (it.name == "awgVersion" || it.name == "wgVersion") && it.parameterTypes.isEmpty()
+                }?.apply { isAccessible = true }?.invoke(null)?.toString()
+            }.getOrNull()
 
-            callbacks.onLog(LogLevel.INFO, "Запуск ${engineInfo.engineName} (${profile.serverHost}:${profile.serverPort})…")
+            callbacks.onLog(
+                LogLevel.INFO,
+                "Запуск ${engineInfo.engineName}${if (!coreVersion.isNullOrBlank()) " ($coreVersion)" else ""} (${profile.serverHost}:${profile.serverPort})…"
+            )
 
             val awgTurnOn = initializedClass.declaredMethods.firstOrNull {
                 it.name == "awgTurnOn" && it.parameterTypes.size == 4
@@ -581,11 +597,15 @@ class AmneziaWgCoreEngine private constructor(
 
             val handle = when {
                 awgTurnOn != null -> {
-                    val uapiDir = File(appContext.filesDir, "awg_uapi").apply { mkdirs() }.absolutePath
+                    // Match official org.amnezia.awg.backend.GoBackend.configureAndStartTunnel:
+                    // pass appContext.dataDir and clear any stale unix socket left by a previous process.
+                    val uapiDirFile = runCatching { appContext.dataDir }.getOrElse { appContext.filesDir }
+                    runCatching { File(uapiDirFile, "awg0.sock").delete() }
+                    runCatching { File(uapiDirFile, "wireguard/awg0.sock").delete() }
                     val detachedFd = tunPfd.detachFd()
                     fdDetached = true
                     runCatching { tunPfd.close() }
-                    (awgTurnOn.invoke(null, "awg0", detachedFd, nativeConfigString, uapiDir) as? Number)?.toInt() ?: -1
+                    (awgTurnOn.invoke(null, "awg0", detachedFd, nativeConfigString, uapiDirFile.absolutePath) as? Number)?.toInt() ?: -1
                 }
                 wgTurnOn != null -> {
                     val detachedFd = tunPfd.detachFd()
@@ -597,10 +617,14 @@ class AmneziaWgCoreEngine private constructor(
             }
 
             if (handle < 0) {
-                throw IllegalStateException("Ядро AmneziaWG/WireGuard вернуло код ошибки $handle (проверьте ключи и параметры Jc/S1-S4/H1-H4)")
+                throw IllegalStateException("Ядро AmneziaWG/WireGuard вернуло код ошибки $handle (проверьте ключи, Endpoint и параметры Jc/S1-S4/H1-H4/I1)")
             }
             activeTunnelHandle = handle
-            protectActiveSockets(initializedClass, handle, protector)
+            val (v4Protected, v6Protected) = protectActiveSockets(initializedClass, handle, protector)
+            callbacks.onLog(
+                LogLevel.INFO,
+                "AmneziaWG интерфейс поднят (handle=$handle, protect v4=$v4Protected, v6=$v6Protected)"
+            )
 
             val connectedAt = System.currentTimeMillis()
             callbacks.onConnected(profile.vpnProtocol.shortBadge, profile.clientIpv4)
@@ -611,11 +635,16 @@ class AmneziaWgCoreEngine private constructor(
 
             var lastRx = 0L
             var lastTx = 0L
+            var handshakeLogged = false
+            var noHandshakeWarned = false
+            var elapsedSec = 0
 
             while (running.get() && coroutineContext.isActive) {
                 delay(1_000L)
+                elapsedSec++
                 var curRx = lastRx
                 var curTx = lastTx
+                var lastHandshakeSec = 0L
                 runCatching {
                     val uapiStatus = getConfigMethod?.invoke(null, handle) as? String
                     if (!uapiStatus.isNullOrBlank()) {
@@ -625,11 +654,25 @@ class AmneziaWgCoreEngine private constructor(
                             when {
                                 line.startsWith("rx_bytes=") -> sumRx += line.substringAfter("=").trim().toLongOrNull() ?: 0L
                                 line.startsWith("tx_bytes=") -> sumTx += line.substringAfter("=").trim().toLongOrNull() ?: 0L
+                                line.startsWith("last_handshake_time_sec=") -> {
+                                    val hs = line.substringAfter("=").trim().toLongOrNull() ?: 0L
+                                    if (hs > lastHandshakeSec) lastHandshakeSec = hs
+                                }
                             }
                         }
                         curRx = sumRx
                         curTx = sumTx
                     }
+                }
+                if (!handshakeLogged && (lastHandshakeSec > 0L || curRx > 0L)) {
+                    handshakeLogged = true
+                    callbacks.onLog(LogLevel.SUCCESS, "Рукопожатие AmneziaWG с сервером успешно установлено")
+                } else if (!handshakeLogged && !noHandshakeWarned && elapsedSec >= 12) {
+                    noHandshakeWarned = true
+                    callbacks.onLog(
+                        LogLevel.WARN,
+                        "За 12с не получено рукопожатие от сервера (TX=${curTx} Б, RX=0 Б). Проверьте UDP-доступность сервера или параметры S1–S4/H1–H4/I1."
+                    )
                 }
                 callbacks.onStatsUpdated(
                     TunnelTrafficStats(
@@ -715,18 +758,43 @@ class AmneziaWgCoreEngine private constructor(
         }
     }
 
-    private fun protectActiveSockets(cls: Class<*>, handle: Int, protector: SocketProtector) {
+    private fun protectActiveSockets(cls: Class<*>, handle: Int, protector: SocketProtector): Pair<Boolean, Boolean> {
+        var v4Ok = false
+        var v6Ok = false
         runCatching {
             val getV4 = cls.declaredMethods.firstOrNull { it.name == "awgGetSocketV4" || it.name == "wgGetSocketV4" }
                 ?.apply { isAccessible = true }
             val fd4 = (getV4?.invoke(null, handle) as? Number)?.toInt() ?: -1
-            if (fd4 >= 0) protector.protectFd(fd4)
+            if (fd4 >= 0) v4Ok = protector.protectFd(fd4)
 
             val getV6 = cls.declaredMethods.firstOrNull { it.name == "awgGetSocketV6" || it.name == "wgGetSocketV6" }
                 ?.apply { isAccessible = true }
             val fd6 = (getV6?.invoke(null, handle) as? Number)?.toInt() ?: -1
-            if (fd6 >= 0) protector.protectFd(fd6)
+            if (fd6 >= 0) v6Ok = protector.protectFd(fd6)
         }
+        return v4Ok to v6Ok
+    }
+
+    private fun summarizeSanitizedIni(ini: String): String {
+        val keys = mutableListOf<String>()
+        var endpoint = ""
+        ini.lineSequence().forEach { line ->
+            val trimmed = line.trim()
+            if (trimmed.contains("=") && !trimmed.startsWith("#")) {
+                val key = trimmed.substringBefore("=").trim()
+                val value = trimmed.substringAfter("=").trim()
+                if (key.equals("Endpoint", ignoreCase = true)) {
+                    endpoint = value
+                } else if (!key.equals("PrivateKey", ignoreCase = true) &&
+                    !key.equals("PublicKey", ignoreCase = true) &&
+                    !key.equals("PreSharedKey", ignoreCase = true)
+                ) {
+                    keys.add(key)
+                }
+            }
+        }
+        val keyList = keys.distinct().joinToString(",")
+        return "AWG конфиг подготовлен (Endpoint=$endpoint, поля: $keyList)"
     }
 
     /**
@@ -790,7 +858,7 @@ class AmneziaWgCoreEngine private constructor(
         }.getOrElse { firstErr ->
             callbacks.onLog(
                 LogLevel.WARN,
-                "Строгий парсер AWG отклонил часть параметров (${unwrapInvocationError(firstErr).message?.take(90) ?: "syntax"}); используем очищенный INI"
+                "Строгий парсер AWG отклонил часть параметров (${unwrapInvocationError(firstErr).message?.take(120) ?: "syntax"}); используем очищенный INI"
             )
             return sanitizedIni
         } ?: return sanitizedIni
@@ -803,7 +871,13 @@ class AmneziaWgCoreEngine private constructor(
             if (quickResolved != null) {
                 val res = runCatching {
                     quickResolved.invoke(parsed, false, false, true, appContext) as? String
-                }.getOrNull()
+                }.getOrElse { err ->
+                    callbacks.onLog(
+                        LogLevel.WARN,
+                        "toAwgQuickStringResolved fallback: ${unwrapInvocationError(err).message?.take(100) ?: err.javaClass.simpleName}"
+                    )
+                    null
+                }
                 if (!res.isNullOrBlank()) return res
             }
             val quickSimple = parsed.javaClass.methods.firstOrNull {
@@ -827,14 +901,39 @@ class AmneziaWgCoreEngine private constructor(
     }
 
     private fun filterSupportedIniKeys(rawIni: String): String {
-        val allowedInterface = setOf(
-            "privatekey", "address", "dns", "mtu", "listenport",
-            "jc", "jmin", "jmax", "s1", "s2", "s3", "s4",
-            "h1", "h2", "h3", "h4", "i1", "i2", "i3", "i4", "i5",
-            "j1", "j2", "j3", "itime"
+        val canonicalInterface = mapOf(
+            "privatekey" to "PrivateKey",
+            "address" to "Address",
+            "dns" to "DNS",
+            "mtu" to "MTU",
+            "listenport" to "ListenPort",
+            "jc" to "Jc",
+            "jmin" to "Jmin",
+            "jmax" to "Jmax",
+            "s1" to "S1",
+            "s2" to "S2",
+            "s3" to "S3",
+            "s4" to "S4",
+            "h1" to "H1",
+            "h2" to "H2",
+            "h3" to "H3",
+            "h4" to "H4",
+            "i1" to "I1",
+            "i2" to "I2",
+            "i3" to "I3",
+            "i4" to "I4",
+            "i5" to "I5",
+            "j1" to "J1",
+            "j2" to "J2",
+            "j3" to "J3",
+            "itime" to "Itime"
         )
-        val allowedPeer = setOf(
-            "publickey", "presharedkey", "endpoint", "allowedips", "persistentkeepalive"
+        val canonicalPeer = mapOf(
+            "publickey" to "PublicKey",
+            "presharedkey" to "PreSharedKey",
+            "endpoint" to "Endpoint",
+            "allowedips" to "AllowedIPs",
+            "persistentkeepalive" to "PersistentKeepalive"
         )
         var section = ""
         return buildString {
@@ -844,16 +943,23 @@ class AmneziaWgCoreEngine private constructor(
                     trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith(";") -> Unit
                     trimmed.startsWith("[") && trimmed.endsWith("]") -> {
                         section = trimmed.substring(1, trimmed.length - 1).trim().lowercase()
-                        appendLine(trimmed)
+                        when (section) {
+                            "interface" -> appendLine("[Interface]")
+                            "peer" -> appendLine("[Peer]")
+                            else -> appendLine(trimmed)
+                        }
                     }
                     trimmed.contains("=") -> {
-                        val key = trimmed.substringBefore("=").trim().lowercase()
-                        val keep = when (section) {
-                            "interface" -> key in allowedInterface
-                            "peer" -> key in allowedPeer
-                            else -> false
+                        val keyLower = trimmed.substringBefore("=").trim().lowercase()
+                        val value = trimmed.substringAfter("=").trim()
+                        val canonicalKey = when (section) {
+                            "interface" -> canonicalInterface[keyLower]
+                            "peer" -> canonicalPeer[keyLower]
+                            else -> null
                         }
-                        if (keep) appendLine(trimmed)
+                        if (canonicalKey != null && value.isNotEmpty()) {
+                            appendLine("$canonicalKey = $value")
+                        }
                     }
                 }
             }
