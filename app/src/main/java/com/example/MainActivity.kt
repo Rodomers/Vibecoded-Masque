@@ -2,6 +2,7 @@ package com.example
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -72,6 +73,10 @@ import com.example.ui.screens.SubscriptionsScreen
 import com.example.ui.screens.TunnelScreen
 import com.example.ui.theme.MasqueVpnTheme
 import com.example.updater.AppUpdateState
+import com.example.util.AppLanguage
+import com.example.util.AppLocaleManager
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 private enum class MainTab(
     val route: String,
@@ -88,14 +93,20 @@ private enum class MainTab(
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MasqueViewModel by viewModels()
+    private val _autoConnectRequests = MutableStateFlow(0)
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLocaleManager.wrapContext(newBase))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        handleIncomingDeepLink(intent)
+        handleIncomingIntent(intent)
 
         setContent {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val autoConnectTick by _autoConnectRequests.asStateFlow().collectAsStateWithLifecycle()
             val systemDark = isSystemInDarkTheme()
             val isDarkTheme = when (uiState.themeMode) {
                 ThemeMode.SYSTEM -> systemDark
@@ -122,29 +133,53 @@ class MainActivity : ComponentActivity() {
             MasqueVpnTheme(darkTheme = isDarkTheme) {
                 MasqueVpnRoot(
                     viewModel = viewModel,
-                    isDarkTheme = isDarkTheme
+                    isDarkTheme = isDarkTheme,
+                    autoConnectTick = autoConnectTick,
+                    onLanguageSelected = { lang ->
+                        viewModel.setAppLanguage(lang)
+                        recreate()
+                    }
                 )
             }
         }
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        handleIncomingDeepLink(intent)
+    override fun onResume() {
+        super.onResume()
+        viewModel.reconcileServiceState()
     }
 
-    private fun handleIncomingDeepLink(intent: Intent?) {
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.action == ACTION_AUTO_CONNECT_VPN) {
+            _autoConnectRequests.value = _autoConnectRequests.value + 1
+            return
+        }
         val data = intent?.data ?: return
-        if (data.scheme.equals("masque", ignoreCase = true)) {
+        if (data.scheme.equals("masque", ignoreCase = true) ||
+            data.scheme.equals("vless", ignoreCase = true) ||
+            data.scheme.equals("vpn", ignoreCase = true)
+        ) {
             viewModel.importManualConfig(data.toString())
         }
+    }
+
+    companion object {
+        const val ACTION_AUTO_CONNECT_VPN = "com.example.ACTION_AUTO_CONNECT_VPN"
     }
 }
 
 @Composable
 private fun MasqueVpnRoot(
     viewModel: MasqueViewModel,
-    isDarkTheme: Boolean
+    isDarkTheme: Boolean,
+    autoConnectTick: Int,
+    onLanguageSelected: (AppLanguage) -> Unit
 ) {
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -274,13 +309,19 @@ private fun MasqueVpnRoot(
     }
 
     fun requestStartOrStopVpn() {
+        viewModel.reconcileServiceState()
         val state = uiState.connectionState
+        if (state == VpnConnectionState.DISCONNECTING) {
+            // Never get stuck on Disconnecting: tapping resets immediately
+            viewModel.forceResetVpnState()
+            return
+        }
         if (state == VpnConnectionState.CONNECTED || state == VpnConnectionState.CONNECTING) {
             viewModel.stopVpnConnection()
             return
         }
         if (uiState.activeProfile == null) {
-            viewModel.notifyMessage("Добавьте подписку или профиль MASQUE перед подключением")
+            viewModel.notifyMessage(context.getString(R.string.add_profile_before_connect))
             currentTab = MainTab.SUBSCRIPTIONS
             return
         }
@@ -299,6 +340,21 @@ private fun MasqueVpnRoot(
             vpnPermissionLauncher.launch(prepareIntent)
         } else {
             viewModel.startVpnConnection()
+        }
+    }
+
+    // Handle 1-tap connect requests coming from Quick Settings Tile or Home Widget
+    LaunchedEffect(autoConnectTick) {
+        if (autoConnectTick > 0) {
+            val state = uiState.connectionState
+            if (state == VpnConnectionState.DISCONNECTED || state == VpnConnectionState.ERROR) {
+                val prepareIntent = VpnService.prepare(context)
+                if (prepareIntent != null) {
+                    vpnPermissionLauncher.launch(prepareIntent)
+                } else {
+                    viewModel.startVpnConnection()
+                }
+            }
         }
     }
 
@@ -431,6 +487,7 @@ private fun MasqueVpnRoot(
                                 coreReleaseState = coreReleaseState,
                                 appUpdateState = appUpdateState,
                                 onThemeModeChanged = viewModel::setThemeMode,
+                                onLanguageChanged = onLanguageSelected,
                                 onCoreBackendChanged = viewModel::updateCoreBackendMode,
                                 onCheckCoreUpdates = viewModel::checkCoreUpdates,
                                 onCheckAppUpdates = viewModel::checkAppUpdates,
@@ -444,7 +501,7 @@ private fun MasqueVpnRoot(
                                 onAutoReconnectChanged = viewModel::updateAutoReconnect,
                                 onAutoStartOnBootChanged = viewModel::updateAutoStartOnBoot,
                                 onExportJsonConfig = {
-                                    val fileName = "masque_${uiState.activeProfile?.name?.replace(Regex("[^a-zA-Z0-9_-]"), "_") ?: "profile"}.json"
+                                    val fileName = "vbpn_${uiState.activeProfile?.name?.replace(Regex("[^a-zA-Z0-9_-]"), "_") ?: "profile"}.json"
                                     exportConfigLauncher.launch(fileName)
                                 },
                                 onImportJsonConfig = {

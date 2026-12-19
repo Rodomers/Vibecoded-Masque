@@ -1,0 +1,123 @@
+<resources>
+    <string name="app_name">VbPN</string>
+    <string name="app_brand_full">Vibecoded Private Network</string>
+
+    <!-- Navigation -->
+    <string name="nav_tunnel">隧道</string>
+    <string name="nav_subscriptions">订阅</string>
+    <string name="nav_split_tunnel">应用</string>
+    <string name="nav_core">核心</string>
+
+    <!-- Tunnel Screen -->
+    <string name="status_disconnected">已断开</string>
+    <string name="status_connecting">连接中…</string>
+    <string name="status_connected">已保护 · VbPN</string>
+    <string name="status_disconnecting">断开中…</string>
+    <string name="status_error">连接错误</string>
+    <string name="action_connect">连接 VPN</string>
+    <string name="action_disconnect">断开 VPN</string>
+    <string name="orb_start">启动</string>
+    <string name="orb_disconnect">断开</string>
+    <string name="orb_stop">停止</string>
+    <string name="no_profile_selected">未选择节点</string>
+    <string name="add_subscription_hint">添加订阅或 VPN 配置</string>
+    <string name="add_profile_before_connect">连接前请先添加订阅或 VPN 配置</string>
+    <string name="action_add_sub_or_config">添加订阅或配置</string>
+    <string name="subscription_strip_title">订阅：%1$s</string>
+    <string name="subscription_strip_subtitle">自动更新：每 %1$s · %2$s</string>
+    <string name="metric_download">下载</string>
+    <string name="metric_upload">上传</string>
+    <string name="metric_session">时长</string>
+    <string name="metric_ping">延迟</string>
+    <string name="action_ping">测速</string>
+    <string name="split_summary_all">全部应用</string>
+    <string name="split_summary_bypass">绕过：%1$d</string>
+    <string name="split_summary_include">仅代理：%1$d</string>
+    <string name="logs_title">隧道日志</string>
+    <string name="logs_empty">连接事件将显示在此处</string>
+    <string name="action_clear_logs">清空</string>
+    <string name="vpn_permission_denied">未授予系统 VPN 权限</string>
+
+    <!-- Notification & Quick Settings & Widgets -->
+    <string name="notification_channel_vpn_name">VbPN 状态</string>
+    <string name="notification_channel_vpn_desc">VPN 隧道常驻通知</string>
+    <string name="notification_vpn_connected">VbPN 已连接：%1$s</string>
+    <string name="notification_vpn_connecting">正在连接 %1$s…</string>
+    <string name="notification_vpn_reconnecting">正在重连 %1$s…</string>
+    <string name="notification_vpn_waiting_network">等待网络恢复…</string>
+    <string name="notification_action_disconnect">断开</string>
+    <string name="qs_tile_connected">已连接</string>
+    <string name="widget_compact_label">VbPN 快捷开关 (2×1)</string>
+    <string name="widget_compact_desc">一键开关 VPN 的紧凑桌面小组件</string>
+    <string name="widget_status_label">VbPN 状态与流量 (4×2)</string>
+    <string name="widget_status_desc">显示连接状态、节点和实时流量的桌面小组件</string>
+
+    <!-- Subscriptions Screen -->
+    <string name="subscriptions_title">订阅与节点</string>
+    <string name="action_add_subscription">订阅</string>
+    <string name="action_add_manual_profile">节点</string>
+    <string name="action_sync_all">全部更新</string>
+    <string name="action_sync_now">更新</string>
+    <string name="subscription_dialog_title">添加 VbPN 订阅</string>
+    <string name="subscription_url_label">订阅链接 (https://…)</string>
+    <string name="subscription_name_label">名称（可选）</string>
+    <string name="subscription_interval_info">自动更新间隔会从订阅 HTTP 响应头或 URL 参数中自动识别。</string>
+    <string name="subscription_fallback_interval_label">默认更新间隔（分钟）</string>
+    <string name="action_paste_clipboard">粘贴</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_save">保存</string>
+    <string name="action_delete">删除</string>
+    <string name="empty_subscriptions_title">暂无订阅或配置</string>
+    <string name="empty_subscriptions_body">添加 3x-ui 订阅链接（/sub/ 或 /json/）以自动同步节点，或手动导入配置。</string>
+    <string name="nodes_section_title">VPN 节点 (%1$d)</string>
+    <string name="interval_source_header">HTTP 头</string>
+    <string name="interval_source_url">URL 参数</string>
+    <string name="interval_source_body">订阅内容</string>
+    <string name="interval_source_manual">默认</string>
+    <string name="manual_profile_dialog_title">导入 VbPN 配置</string>
+    <string name="manual_profile_input_label">URI (vless/vmess/trojan/hy2/tuic/wg/vpn/masque)、INI 或 JSON</string>
+
+    <!-- Split Tunneling Screen -->
+    <string name="split_title">分应用代理</string>
+    <string name="split_mode_all">全部</string>
+    <string name="split_mode_bypass">绕过所选</string>
+    <string name="split_mode_include">仅所选</string>
+    <string name="split_search_hint">搜索应用或包名…</string>
+    <string name="split_filter_all">全部</string>
+    <string name="split_filter_selected">已选</string>
+    <string name="split_add_custom_pkg">添加包名</string>
+    <string name="split_reset">重置</string>
+    <string name="split_reconnect_banner">规则更改将在重新连接后生效</string>
+    <string name="split_reconnect_action">重新连接</string>
+
+    <!-- Core & Settings Screen -->
+    <string name="core_title">VbPN 核心与网络</string>
+    <string name="core_active_engine">当前核心</string>
+    <string name="core_check_updates">检查更新</string>
+    <string name="core_open_release">打开发布页</string>
+    <string name="core_upgrade_guide">如何更新核心 (masque.aar)</string>
+    <string name="core_repo_label">GitHub 核心仓库 (owner/repo)</string>
+    <string name="settings_transport_title">MASQUE 传输</string>
+    <string name="settings_mtu_title">MTU 大小</string>
+    <string name="settings_congestion_title">拥塞控制</string>
+    <string name="settings_dns_title">DNS 服务器</string>
+    <string name="settings_ech_title">Encrypted Client Hello (ECH)</string>
+    <string name="settings_ech_desc">在 TLS/QUIC 握手期间隐藏 SNI</string>
+    <string name="settings_ipv6_title">IPv6 路由</string>
+    <string name="settings_ipv6_desc">通过 VPN 隧道转发 IPv6 流量</string>
+    <string name="settings_reconnect_title">断网与切换网络自动恢复</string>
+    <string name="settings_reconnect_desc">在断网、Wi-Fi ↔ 移动网络切换时保持隧道并快速恢复</string>
+    <string name="settings_autostart_title">开机自动启动</string>
+    <string name="settings_autostart_desc">设备重启后自动恢复上次活动的 VPN 隧道</string>
+    <string name="action_export_config">导出 JSON</string>
+    <string name="action_import_config">导入 JSON</string>
+    <string name="settings_appearance_title">外观</string>
+    <string name="settings_appearance_desc">选择浅色、深色或跟随系统</string>
+    <string name="theme_system">系统</string>
+    <string name="theme_light">浅色</string>
+    <string name="theme_dark">深色</string>
+    <string name="settings_language_title">应用语言</string>
+    <string name="settings_language_desc">应用界面、快捷磁贴和桌面小组件的显示语言</string>
+    <string name="settings_language_system">跟随系统</string>
+    <string name="action_toggle_theme">切换主题</string>
+</resources>

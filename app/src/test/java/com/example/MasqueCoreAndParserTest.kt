@@ -530,6 +530,105 @@ class MasqueCoreAndParserTest {
         assertTrue(byId.getValue("masque_builtin_h2").isBundled)
     }
 
+    @Test
+    fun `extracts vpn base64 AmneziaWG 2_0 profile alongside VLESS WS and gRPC from subscription and builds sing-box 1_14 JSON`() {
+        val awg2Ini = """
+            [Interface]
+            Address = 10.8.1.13/32
+            DNS = 1.1.1.1, 1.0.0.1
+            MTU = 1360
+            PrivateKey = cHJpdmF0ZUF3ZzJLZXk=
+            Jc = 3
+            Jmin = 59
+            Jmax = 209
+            S1 = 128
+            S2 = 85
+            S3 = 49
+            S4 = 13
+            H1 = 1001
+            H2 = 2002
+            H3 = 3003
+            H4 = 4004
+            I1 = <r 231>
+            HeaderProtectionKey = someExtraKey
+
+            # amnezia
+            [Peer]
+            PublicKey = cHVibGljQXdnMktleQ==
+            PresharedKey = cHNrQXdnMktleQ==
+            AllowedIPs = 0.0.0.0/0, ::/0
+            Endpoint = hs.rdsserver.ru:33819
+            PersistentKeepalive = 25
+        """.trimIndent()
+        val vpnUri = "vpn://" + Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(awg2Ini.toByteArray(Charsets.UTF_8))
+
+        val subLines = listOf(
+            "vless://11111111-2222-3333-4444-555555555555@hs.rdsserver.ru:8443?type=ws&encryption=none&path=%2Fhttpupath&host=fn.rdsserver.ru&security=tls&sni=fn.rdsserver.ru#websocket-test",
+            vpnUri,
+            "vless://11111111-2222-3333-4444-555555555555@hs.rdsserver.ru:443?type=grpc&encryption=none&serviceName=gcore-service&security=tls&sni=fn.rdsserver.ru#grpc"
+        ).joinToString("\n")
+        val subPayload = Base64.getEncoder().encodeToString(subLines.toByteArray(Charsets.UTF_8))
+
+        val parsed = MasqueConfigParser.parseSubscriptionResponse(
+            sourceUrl = "https://hs.rdsserver.ru:2096/sub/demo",
+            headers = emptyMap(),
+            rawBody = subPayload,
+            subscriptionId = 42L
+        )
+
+        assertEquals(3, parsed.profiles.size)
+
+        val awg = parsed.profiles.first { it.vpnProtocol == com.example.data.model.VpnProtocol.AMNEZIA_WG }
+        assertEquals("amnezia", awg.name)
+        assertEquals("hs.rdsserver.ru", awg.serverHost)
+        assertEquals(33819, awg.serverPort)
+        assertEquals(1360, awg.mtu)
+        val builtIni = com.example.core.CoreConfigGenerators.buildWireGuardIni(
+            awg.toCoreProfile(),
+            com.example.data.model.CoreSettings()
+        )
+        assertTrue(builtIni.contains("S3 = 49"))
+        assertTrue(builtIni.contains("S4 = 13"))
+        assertTrue(builtIni.contains("I1 = <r 231>"))
+
+        val settings = com.example.data.model.CoreSettings()
+        val wsNode = parsed.profiles.first { it.name == "websocket-test" }
+        val wsSingBoxJson = com.example.core.CoreConfigGenerators.buildSingBoxJson(
+            wsNode.toCoreProfile(),
+            settings,
+            useModernSchema = true
+        )
+        assertTrue(wsSingBoxJson.contains("\"address\": ["))
+        assertTrue(!wsSingBoxJson.contains("tun_fd"))
+        assertTrue(wsSingBoxJson.contains("\"action\": \"hijack-dns\""))
+        val wsObj = org.json.JSONObject(wsSingBoxJson)
+        val wsOutbound = wsObj.getJSONArray("outbounds").getJSONObject(0)
+        val wsTransport = wsOutbound.getJSONObject("transport")
+        assertEquals("ws", wsTransport.getString("type"))
+        assertEquals("/httpupath", wsTransport.getString("path"))
+        assertEquals("fn.rdsserver.ru", wsTransport.getJSONObject("headers").getString("Host"))
+
+        val grpcNode = parsed.profiles.first { it.name == "grpc" }
+        val grpcSingBoxJson = com.example.core.CoreConfigGenerators.buildSingBoxJson(
+            grpcNode.toCoreProfile(),
+            settings,
+            useModernSchema = true
+        )
+        val grpcObj = org.json.JSONObject(grpcSingBoxJson)
+        val grpcTransport = grpcObj.getJSONArray("outbounds").getJSONObject(0).getJSONObject("transport")
+        assertEquals("grpc", grpcTransport.getString("type"))
+        assertEquals("gcore-service", grpcTransport.getString("service_name"))
+
+        // Verify DISCONNECTING state can always be unstuck cleanly
+        com.example.vpn.VpnRuntimeState.setState(com.example.data.model.VpnConnectionState.DISCONNECTING)
+        com.example.vpn.VpnRuntimeState.forceResetToDisconnected()
+        assertEquals(
+            com.example.data.model.VpnConnectionState.DISCONNECTED,
+            com.example.vpn.VpnRuntimeState.connectionState.value
+        )
+    }
+
     private data class RawH2Frame(val type: Int, val flags: Int, val streamId: Int, val payload: ByteArray)
 
     private fun readRawH2Frame(input: DataInputStream): RawH2Frame {

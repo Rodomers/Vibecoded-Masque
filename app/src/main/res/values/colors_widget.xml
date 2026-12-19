@@ -1,0 +1,10 @@
+<resources>
+    <color name="widget_surface">#FFF3F6FB</color>
+    <color name="widget_surface_stroke">#FFD5DFEE</color>
+    <color name="widget_text_primary">#FF0F172A</color>
+    <color name="widget_text_secondary">#FF475569</color>
+    <color name="widget_accent">#FF2563EB</color>
+    <color name="widget_accent_on">#FFFFFFFF</color>
+    <color name="widget_idle_btn">#FFE2E8F0</color>
+    <color name="widget_idle_btn_on">#FF0F172A</color>
+</resources>

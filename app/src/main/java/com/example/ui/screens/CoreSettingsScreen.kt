@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.SystemUpdateAlt
@@ -44,6 +45,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -82,6 +84,7 @@ import com.example.ui.components.AnimatedIconSwap
 import com.example.ui.components.StaggeredReveal
 import com.example.updater.AppUpdateSectionCard
 import com.example.updater.AppUpdateState
+import com.example.util.AppLanguage
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -91,6 +94,7 @@ fun CoreSettingsScreen(
     coreReleaseState: CoreReleaseState,
     appUpdateState: AppUpdateState,
     onThemeModeChanged: (ThemeMode) -> Unit,
+    onLanguageChanged: (AppLanguage) -> Unit,
     onCoreBackendChanged: (CoreBackendMode) -> Unit,
     onCheckCoreUpdates: (String) -> Unit,
     onCheckAppUpdates: () -> Unit,
@@ -204,14 +208,90 @@ fun CoreSettingsScreen(
                                     .testTag("theme_mode_selector")
                             ) {
                                 ThemeMode.entries.forEachIndexed { idx, mode ->
+                                    val modeLabel = when (mode) {
+                                        ThemeMode.SYSTEM -> stringResource(R.string.theme_system)
+                                        ThemeMode.LIGHT -> stringResource(R.string.theme_light)
+                                        ThemeMode.DARK -> stringResource(R.string.theme_dark)
+                                    }
                                     SegmentedButton(
                                         selected = uiState.themeMode == mode,
                                         onClick = { onThemeModeChanged(mode) },
                                         shape = SegmentedButtonDefaults.itemShape(idx, ThemeMode.entries.size),
                                         modifier = Modifier.testTag("theme_mode_${mode.code}")
                                     ) {
-                                        Text(mode.labelRu, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(modeLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Language Picker Card (App + QS Tile + Widgets)
+            item {
+                StaggeredReveal(index = 1) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = MaterialTheme.shapes.large
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Language,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                                Column {
+                                    Text(
+                                        text = stringResource(R.string.settings_language_title),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.settings_language_desc),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("language_picker_row")
+                            ) {
+                                AppLanguage.entries.forEach { lang ->
+                                    val label = if (lang == AppLanguage.SYSTEM) {
+                                        stringResource(R.string.settings_language_system)
+                                    } else {
+                                        lang.nativeLabel
+                                    }
+                                    FilterChip(
+                                        selected = uiState.appLanguage == lang,
+                                        onClick = { onLanguageChanged(lang) },
+                                        label = { Text(label) },
+                                        modifier = Modifier.testTag("language_chip_${lang.code}")
+                                    )
                                 }
                             }
                         }
@@ -628,14 +708,14 @@ fun CoreSettingsScreen(
                             onCheckedChange = onIpv6Changed
                         )
                         SettingToggleRow(
-                            title = "Автовосстановление при обрыве и смене сети",
-                            description = "Переподключает VPN после пропажи интернета, переключения Wi-Fi ↔ LTE или перезапуска сервиса системой",
+                            title = stringResource(R.string.settings_reconnect_title),
+                            description = stringResource(R.string.settings_reconnect_desc),
                             checked = uiState.coreSettings.autoReconnect,
                             onCheckedChange = onAutoReconnectChanged
                         )
                         SettingToggleRow(
-                            title = "Автозапуск после перезагрузки устройства",
-                            description = "Поднимает последний активный VPN-туннель сразу после загрузки Android (если системное разрешение VPN уже выдано)",
+                            title = stringResource(R.string.settings_autostart_title),
+                            description = stringResource(R.string.settings_autostart_desc),
                             checked = uiState.coreSettings.autoStartOnBoot,
                             onCheckedChange = onAutoStartOnBootChanged
                         )

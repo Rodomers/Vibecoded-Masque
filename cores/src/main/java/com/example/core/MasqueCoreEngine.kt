@@ -63,6 +63,13 @@ interface MasqueCoreEngine {
 
     suspend fun stopTunnel()
 
+    /**
+     * Called when Android physical connectivity changes (Wi-Fi <-> LTE or regain after drop).
+     * Cores that support seamless network roaming (sing-box resetNetwork, AmneziaWG socket re-protect)
+     * recover instantaneously without tearing down the TUN interface.
+     */
+    suspend fun onNetworkChanged(hasNetwork: Boolean) {}
+
     suspend fun probeLatency(profile: VpnProfileSpec): Long?
 }
 
@@ -152,7 +159,7 @@ class HybridMasqueCoreEngine(
         ),
         SupportedCoreEntry(
             id = "singbox_libbox",
-            name = "sing-box (SagerNet/libbox)",
+            name = "sing-box (libbox)",
             protocols = listOf(
                 VpnProtocol.HYSTERIA2,
                 VpnProtocol.TUIC,
@@ -168,12 +175,12 @@ class HybridMasqueCoreEngine(
             aarFileName = SingBoxLibboxCoreEngine.AAR_FILE_NAME,
             repoUrl = SingBoxLibboxCoreEngine.REPO_URL,
             statusLabel = if (singBoxEngine != null) {
-                "Подключено · активно"
+                "Подключено · активно (CommandServer / libbox 1.12–1.14)"
             } else {
-                "Соберите libbox.aar (см. cores/README_CORES.md) и положите в cores/libs/"
+                "Положите libbox.aar в cores/libs/ (см. cores/README_CORES.md)"
             },
             source = CoreSourceType.LOCAL_AAR,
-            versionLabel = "gomobile"
+            versionLabel = "libbox"
         )
     )
 
@@ -234,6 +241,10 @@ class HybridMasqueCoreEngine(
         if (current !== http2Engine) {
             http2Engine.stopTunnel()
         }
+    }
+
+    override suspend fun onNetworkChanged(hasNetwork: Boolean) {
+        runCatching { activeDelegate?.onNetworkChanged(hasNetwork) }
     }
 
     override suspend fun probeLatency(profile: VpnProfileSpec): Long? {

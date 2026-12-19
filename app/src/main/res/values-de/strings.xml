@@ -1,0 +1,123 @@
+<resources>
+    <string name="app_name">VbPN</string>
+    <string name="app_brand_full">Vibecoded Private Network</string>
+
+    <!-- Navigation -->
+    <string name="nav_tunnel">Tunnel</string>
+    <string name="nav_subscriptions">Abos</string>
+    <string name="nav_split_tunnel">Apps</string>
+    <string name="nav_core">Kern</string>
+
+    <!-- Tunnel Screen -->
+    <string name="status_disconnected">Getrennt</string>
+    <string name="status_connecting">Verbinde…</string>
+    <string name="status_connected">Geschützt · VbPN</string>
+    <string name="status_disconnecting">Trenne…</string>
+    <string name="status_error">Verbindungsfehler</string>
+    <string name="action_connect">VPN verbinden</string>
+    <string name="action_disconnect">VPN trennen</string>
+    <string name="orb_start">START</string>
+    <string name="orb_disconnect">AUS</string>
+    <string name="orb_stop">STOPP</string>
+    <string name="no_profile_selected">Kein Profil gewählt</string>
+    <string name="add_subscription_hint">Abo oder VPN-Konfiguration hinzufügen</string>
+    <string name="add_profile_before_connect">Fügen Sie zuerst ein Abo oder VPN-Profil hinzu</string>
+    <string name="action_add_sub_or_config">Abo oder Konfiguration hinzufügen</string>
+    <string name="subscription_strip_title">Abo: %1$s</string>
+    <string name="subscription_strip_subtitle">Auto-Update: alle %1$s · %2$s</string>
+    <string name="metric_download">Download</string>
+    <string name="metric_upload">Upload</string>
+    <string name="metric_session">Sitzung</string>
+    <string name="metric_ping">Ping</string>
+    <string name="action_ping">Ping</string>
+    <string name="split_summary_all">Alle Apps</string>
+    <string name="split_summary_bypass">Umgehen: %1$d</string>
+    <string name="split_summary_include">Nur: %1$d</string>
+    <string name="logs_title">Tunnel-Protokoll</string>
+    <string name="logs_empty">Verbindungsereignisse erscheinen hier</string>
+    <string name="action_clear_logs">Leeren</string>
+    <string name="vpn_permission_denied">System-VPN-Berechtigung wurde verweigert</string>
+
+    <!-- Notification & Quick Settings & Widgets -->
+    <string name="notification_channel_vpn_name">VbPN-Status</string>
+    <string name="notification_channel_vpn_desc">Dauerhafte Benachrichtigung für aktiven VPN-Tunnel</string>
+    <string name="notification_vpn_connected">VbPN aktiv: %1$s</string>
+    <string name="notification_vpn_connecting">Verbinde mit %1$s…</string>
+    <string name="notification_vpn_reconnecting">Verbinde neu mit %1$s…</string>
+    <string name="notification_vpn_waiting_network">Warte auf Netzwerk…</string>
+    <string name="notification_action_disconnect">Trennen</string>
+    <string name="qs_tile_connected">Verbunden</string>
+    <string name="widget_compact_label">VbPN Schnellschalter (2×1)</string>
+    <string name="widget_compact_desc">Kompaktes Widget zum Ein-/Ausschalten des VPN</string>
+    <string name="widget_status_label">VbPN Status &amp; Daten (4×2)</string>
+    <string name="widget_status_desc">Ausführliches Widget für Status, Server und Datenverkehr</string>
+
+    <!-- Subscriptions Screen -->
+    <string name="subscriptions_title">Abos &amp; Server</string>
+    <string name="action_add_subscription">Abo</string>
+    <string name="action_add_manual_profile">Profil</string>
+    <string name="action_sync_all">Alle aktualisieren</string>
+    <string name="action_sync_now">Aktualisieren</string>
+    <string name="subscription_dialog_title">VbPN-Abo hinzufügen</string>
+    <string name="subscription_url_label">Abo-URL (https://…)</string>
+    <string name="subscription_name_label">Name (optional)</string>
+    <string name="subscription_interval_info">Das Auto-Update-Intervall wird automatisch aus HTTP-Headern oder URL-Parametern erkannt.</string>
+    <string name="subscription_fallback_interval_label">Standardintervall (Min.)</string>
+    <string name="action_paste_clipboard">Einfügen</string>
+    <string name="action_cancel">Abbrechen</string>
+    <string name="action_save">Speichern</string>
+    <string name="action_delete">Löschen</string>
+    <string name="empty_subscriptions_title">Keine Abos oder Profile</string>
+    <string name="empty_subscriptions_body">Fügen Sie eine 3x-ui Abo-URL (/sub/ oder /json/) hinzu oder importieren Sie eine Konfiguration manuell.</string>
+    <string name="nodes_section_title">VPN-Server (%1$d)</string>
+    <string name="interval_source_header">HTTP-Header</string>
+    <string name="interval_source_url">URL-Parameter</string>
+    <string name="interval_source_body">Abo-Inhalt</string>
+    <string name="interval_source_manual">Standard</string>
+    <string name="manual_profile_dialog_title">VbPN-Profil importieren</string>
+    <string name="manual_profile_input_label">URI (vless/vmess/trojan/hy2/tuic/wg/vpn/masque), INI oder JSON</string>
+
+    <!-- Split Tunneling Screen -->
+    <string name="split_title">Split-Tunneling</string>
+    <string name="split_mode_all">Alle</string>
+    <string name="split_mode_bypass">Ausschließen</string>
+    <string name="split_mode_include">Nur ausgewählte</string>
+    <string name="split_search_hint">App oder Paket suchen…</string>
+    <string name="split_filter_all">Alle</string>
+    <string name="split_filter_selected">Ausgewählt</string>
+    <string name="split_add_custom_pkg">Paket hinzufügen</string>
+    <string name="split_reset">Zurücksetzen</string>
+    <string name="split_reconnect_banner">Regeländerungen gelten nach erneutem Verbinden</string>
+    <string name="split_reconnect_action">Neu verbinden</string>
+
+    <!-- Core & Settings Screen -->
+    <string name="core_title">VbPN-Kerne &amp; Netzwerk</string>
+    <string name="core_active_engine">Aktiver Kern</string>
+    <string name="core_check_updates">Updates prüfen</string>
+    <string name="core_open_release">Release öffnen</string>
+    <string name="core_upgrade_guide">Kern aktualisieren (masque.aar)</string>
+    <string name="core_repo_label">GitHub Kern-Repository (owner/repo)</string>
+    <string name="settings_transport_title">MASQUE-Transport</string>
+    <string name="settings_mtu_title">MTU-Größe</string>
+    <string name="settings_congestion_title">Überlastungskontrolle</string>
+    <string name="settings_dns_title">DNS-Server</string>
+    <string name="settings_ech_title">Encrypted Client Hello (ECH)</string>
+    <string name="settings_ech_desc">Verbirgt SNI beim TLS/QUIC-Handshake</string>
+    <string name="settings_ipv6_title">IPv6-Routing</string>
+    <string name="settings_ipv6_desc">IPv6-Datenverkehr über den VPN-Tunnel leiten</string>
+    <string name="settings_reconnect_title">Nahtlose Wiederverbindung</string>
+    <string name="settings_reconnect_desc">Hält den Tunnel bei Netzverlust oder WLAN ↔ LTE-Wechsel aktiv</string>
+    <string name="settings_autostart_title">Autostart nach Neustart</string>
+    <string name="settings_autostart_desc">Startet den letzten VPN-Tunnel direkt nach dem Android-Start</string>
+    <string name="action_export_config">JSON exportieren</string>
+    <string name="action_import_config">JSON importieren</string>
+    <string name="settings_appearance_title">Darstellung</string>
+    <string name="settings_appearance_desc">Helles, dunkles oder Systemdesign wählen</string>
+    <string name="theme_system">System</string>
+    <string name="theme_light">Hell</string>
+    <string name="theme_dark">Dunkel</string>
+    <string name="settings_language_title">Sprache</string>
+    <string name="settings_language_desc">Sprache für App, Schnelleinstellung und Widgets</string>
+    <string name="settings_language_system">System</string>
+    <string name="action_toggle_theme">Design wechseln</string>
+</resources>

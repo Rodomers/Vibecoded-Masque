@@ -158,8 +158,8 @@ class XrayLibV2rayCoreEngine private constructor(
 }
 
 /**
- * Reflection-bridged adapter for official open-source sing-box Android library:
- * `libbox.aar` (`SagerNet/sing-box`, placed in `cores/libs/libbox.aar` or configured via `vpn.core.singBoxAarUrl`).
+ * Reflection-bridged adapter for sing-box Android library `libbox.aar`
+ * (`singbox-android/libbox` 1.12–1.14+ CommandServer API AND legacy `SagerNet/sing-box` 1.10–1.11 `Libbox.newService`).
  */
 class SingBoxLibboxCoreEngine private constructor(
     private val appContext: Context,
@@ -168,15 +168,22 @@ class SingBoxLibboxCoreEngine private constructor(
 
     private val running = AtomicBoolean(false)
     @Volatile
-    private var activeService: Any? = null
+    private var activeCommandServer: Any? = null
+    @Volatile
+    private var activeLegacyService: Any? = null
+    @Volatile
+    private var activeTunPfd: android.os.ParcelFileDescriptor? = null
 
     override val engineInfo: CoreEngineInfo = CoreEngineInfo(
         engineName = "sing-box (libbox.aar)",
-        version = "SagerNet/sing-box",
+        version = runCatching {
+            libboxClass.methods.firstOrNull { it.name == "version" && it.parameterTypes.isEmpty() }
+                ?.invoke(null)?.toString()?.takeIf { it.isNotBlank() }
+        }.getOrNull() ?: "libbox",
         protocolSpec = "Hysteria2 · TUIC v5 · VLESS · VMess · Trojan · SS · WireGuard",
         isExternalGomobileAar = true,
         abi = "native",
-        capabilities = listOf("Hysteria2", "TUIC v5", "VLESS/Reality", "VMess", "Trojan", "Shadowsocks", "WireGuard")
+        capabilities = listOf("Hysteria2", "TUIC v5", "VLESS/Reality", "WS/gRPC", "VMess", "Trojan", "Shadowsocks", "WireGuard")
     )
 
     override suspend fun startTunnel(
@@ -186,24 +193,42 @@ class SingBoxLibboxCoreEngine private constructor(
         callbacks: CoreEventCallbacks
     ) = withContext(Dispatchers.IO) {
         val profile = config.profile
-        val tunPfd = tunFactory.establishTun(
-            TunParams(
-                ipv4Cidr = profile.clientIpv4.ifBlank { "172.19.0.1/30" },
-                ipv6Cidr = profile.clientIpv6.takeIf { it.isNotBlank() },
-                mtu = profile.mtu.coerceIn(1200, 1500),
-                blocking = false
-            )
-        )
-        if (tunPfd == null) {
-            callbacks.onError("Не удалось создать TUN-интерфейс для sing-box")
+        val loader = appContext.classLoader
+
+        // Detect whether this libbox.aar uses sing-box 1.12–1.14+ CommandServer API or legacy newService API
+        val newCommandServerMethod = libboxClass.methods.firstOrNull {
+            it.name == "newCommandServer" && it.parameterTypes.size == 2
+        }
+        val legacyNewServiceMethod = libboxClass.methods.firstOrNull {
+            it.name == "newService" && it.parameterTypes.size == 2
+        }
+
+        if (newCommandServerMethod == null && legacyNewServiceMethod == null) {
+            callbacks.onError("Несовместимый libbox.aar: не найдены ни Libbox.newCommandServer, ни Libbox.newService")
             return@withContext
+        }
+
+        val useModernApi = newCommandServerMethod != null
+
+        // Warn clearly if a VLESS link uses Xray-only post-quantum encryption (mlkem768x25519plus) on sing-box
+        val metaJson = runCatching {
+            if (profile.protocolMetaJson.isNotBlank()) org.json.JSONObject(profile.protocolMetaJson) else null
+        }.getOrNull()
+        val vlessEnc = metaJson?.optString("encryption").orEmpty().trim()
+        if (profile.vpnProtocol == com.example.data.model.VpnProtocol.VLESS &&
+            vlessEnc.isNotBlank() &&
+            !vlessEnc.equals("none", ignoreCase = true)
+        ) {
+            callbacks.onLog(
+                LogLevel.WARN,
+                "VLESS использует Xray-шифрование ($vlessEnc). sing-box поддерживает только encryption=none — для постквантового VLESS используйте Xray-core (libv2ray.aar)."
+            )
         }
 
         running.set(true)
         try {
-            // Initialize sing-box writable directories (required on sing-box 1.10+ / Android)
+            // 1. Initialize sing-box writable directories (mandatory on Android / sing-box 1.10–1.14+)
             runCatching {
-                val loader = appContext.classLoader
                 val baseDir = File(appContext.filesDir, "singbox").apply { mkdirs() }.absolutePath
                 val workDir = File(appContext.filesDir, "singbox/work").apply { mkdirs() }.absolutePath
                 val tempDir = File(appContext.cacheDir, "singbox").apply { mkdirs() }.absolutePath
@@ -212,17 +237,49 @@ class SingBoxLibboxCoreEngine private constructor(
                 optClass.methods.firstOrNull { it.name.equals("setBasePath", ignoreCase = true) }?.invoke(opts, baseDir)
                 optClass.methods.firstOrNull { it.name.equals("setWorkingPath", ignoreCase = true) }?.invoke(opts, workDir)
                 optClass.methods.firstOrNull { it.name.equals("setTempPath", ignoreCase = true) }?.invoke(opts, tempDir)
+                optClass.methods.firstOrNull { it.name.equals("setFixAndroidStack", ignoreCase = true) }?.invoke(opts, true)
                 libboxClass.methods.firstOrNull { it.name == "setup" && it.parameterTypes.size == 1 }?.invoke(null, opts)
             }
 
-            val singBoxJson = CoreConfigGenerators.buildSingBoxJson(profile, config.settings, tunPfd.fd)
-            val platformIface = Class.forName("io.nekohasekai.libbox.PlatformInterface")
+            // 2. Build PlatformInterface proxy (creates TUN cleanly when sing-box calls openTun)
+            val platformIface = Class.forName("io.nekohasekai.libbox.PlatformInterface", true, loader)
+            val emptyInterfaceIterator: Any? = runCatching {
+                val iterIface = Class.forName("io.nekohasekai.libbox.NetworkInterfaceIterator", true, loader)
+                Proxy.newProxyInstance(loader, arrayOf(iterIface)) { _, m, _ ->
+                    when (m.name) {
+                        "hasNext" -> false
+                        else -> defaultReturnValue(m.returnType)
+                    }
+                }
+            }.getOrNull()
+
             val platformProxy = Proxy.newProxyInstance(
-                platformIface.classLoader,
+                loader,
                 arrayOf(platformIface)
             ) { _, method, args ->
                 when (method.name) {
-                    "openTun" -> tunPfd.fd
+                    "openTun" -> {
+                        val existing = activeTunPfd
+                        if (existing != null) {
+                            existing.fd
+                        } else {
+                            val requestedMtu = runCatching {
+                                val opts = args?.getOrNull(0)
+                                (opts?.javaClass?.methods?.firstOrNull { it.name == "getMTU" }?.invoke(opts) as? Number)?.toInt()
+                            }.getOrNull()?.takeIf { it in 1200..1500 } ?: profile.mtu.coerceIn(1200, 1500)
+
+                            val established = tunFactory.establishTun(
+                                TunParams(
+                                    ipv4Cidr = profile.clientIpv4.ifBlank { "172.19.0.1/30" },
+                                    ipv6Cidr = profile.clientIpv6.takeIf { it.isNotBlank() },
+                                    mtu = requestedMtu,
+                                    blocking = false
+                                )
+                            ) ?: throw IllegalStateException("VpnService.Builder.establish() вернул null для sing-box")
+                            activeTunPfd = established
+                            established.fd
+                        }
+                    }
                     "autoDetectInterfaceControl" -> {
                         val fd = (args?.getOrNull(0) as? Number)?.toInt()
                         if (fd != null) protector.protectFd(fd)
@@ -235,22 +292,103 @@ class SingBoxLibboxCoreEngine private constructor(
                         if (msg.isNotBlank()) callbacks.onLog(LogLevel.INFO, "[sing-box] $msg")
                         null
                     }
-                    "underNetworkExtension" -> false
-                    "includeAllNetworks" -> false
+                    "getInterfaces" -> emptyInterfaceIterator
+                    "startDefaultInterfaceMonitor" -> {
+                        // Immediately inform sing-box of the active physical network interface if possible
+                        val listener = args?.getOrNull(0)
+                        if (listener != null) {
+                            notifyDefaultInterface(listener)
+                        }
+                        null
+                    }
+                    "closeDefaultInterfaceMonitor", "startNeighborMonitor", "closeNeighborMonitor",
+                    "clearDNSCache", "registerMyInterface", "sendNotification", "cancelNotification" -> null
+                    "underNetworkExtension", "underAppStore", "includeAllNetworks",
+                    "usePlatformBridge", "usePlatformShell" -> false
+                    "localDNSTransport", "readWIFIState", "findConnectionOwner" -> null
+                    "tailscaleHostname" -> ""
                     else -> defaultReturnValue(method.returnType)
                 }
             }
 
-            val newService = libboxClass.methods.firstOrNull {
-                it.name == "newService" && it.parameterTypes.size == 2
-            } ?: throw IllegalStateException("Метод Libbox.newService не найден в libbox.aar")
+            callbacks.onLog(
+                LogLevel.INFO,
+                "Запуск sing-box (${if (useModernApi) "CommandServer" else "BoxService"} · ${profile.vpnProtocol.displayName} → ${profile.serverHost}:${profile.serverPort})…"
+            )
 
-            val service = newService.invoke(null, singBoxJson, platformProxy)
-                ?: throw IllegalStateException("Libbox.newService вернул null")
-            activeService = service
+            if (useModernApi) {
+                val singBoxJson = CoreConfigGenerators.buildSingBoxJson(
+                    profile = profile,
+                    settings = config.settings,
+                    tunFd = null,
+                    useModernSchema = true
+                )
 
-            callbacks.onLog(LogLevel.INFO, "Запуск sing-box (${profile.vpnProtocol.displayName} → ${profile.serverHost}:${profile.serverPort})…")
-            service.javaClass.methods.firstOrNull { it.name == "start" && it.parameterTypes.isEmpty() }?.invoke(service)
+                val handlerIface = Class.forName("io.nekohasekai.libbox.CommandServerHandler", true, loader)
+                val systemProxyStatus = runCatching {
+                    Class.forName("io.nekohasekai.libbox.SystemProxyStatus", true, loader)
+                        .getDeclaredConstructor().newInstance()
+                }.getOrNull()
+
+                val handlerProxy = Proxy.newProxyInstance(
+                    loader,
+                    arrayOf(handlerIface)
+                ) { _, method, args ->
+                    when (method.name) {
+                        "writeDebugMessage" -> {
+                            val msg = args?.getOrNull(0)?.toString().orEmpty()
+                            if (msg.isNotBlank()) callbacks.onLog(LogLevel.INFO, "[sing-box] $msg")
+                            null
+                        }
+                        "getSystemProxyStatus" -> systemProxyStatus
+                        "serviceStop" -> {
+                            running.set(false)
+                            null
+                        }
+                        "serviceReload", "setSystemProxyEnabled", "triggerNativeCrash" -> null
+                        "connectSSHAgent" -> -1
+                        else -> defaultReturnValue(method.returnType)
+                    }
+                }
+
+                val server = newCommandServerMethod!!.invoke(null, handlerProxy, platformProxy)
+                    ?: throw IllegalStateException("Libbox.newCommandServer вернул null")
+                activeCommandServer = server
+
+                server.javaClass.methods.firstOrNull { it.name == "start" && it.parameterTypes.isEmpty() }
+                    ?.invoke(server)
+
+                val overrideOptions = Class.forName("io.nekohasekai.libbox.OverrideOptions", true, loader)
+                    .getDeclaredConstructor().newInstance()
+                val startOrReload = server.javaClass.methods.firstOrNull {
+                    it.name == "startOrReloadService" && it.parameterTypes.size == 2
+                } ?: throw IllegalStateException("Метод CommandServer.startOrReloadService не найден в libbox.aar")
+
+                startOrReload.invoke(server, singBoxJson, overrideOptions)
+            } else {
+                // Legacy sing-box 1.10 / 1.11 path
+                val established = tunFactory.establishTun(
+                    TunParams(
+                        ipv4Cidr = profile.clientIpv4.ifBlank { "172.19.0.1/30" },
+                        ipv6Cidr = profile.clientIpv6.takeIf { it.isNotBlank() },
+                        mtu = profile.mtu.coerceIn(1200, 1500),
+                        blocking = false
+                    )
+                ) ?: throw IllegalStateException("Не удалось создать TUN-интерфейс для sing-box")
+                activeTunPfd = established
+
+                val singBoxJson = CoreConfigGenerators.buildSingBoxJson(
+                    profile = profile,
+                    settings = config.settings,
+                    tunFd = established.fd,
+                    useModernSchema = false
+                )
+                val service = legacyNewServiceMethod!!.invoke(null, singBoxJson, platformProxy)
+                    ?: throw IllegalStateException("Libbox.newService вернул null")
+                activeLegacyService = service
+                service.javaClass.methods.firstOrNull { it.name == "start" && it.parameterTypes.isEmpty() }
+                    ?.invoke(service)
+            }
 
             val connectedAt = System.currentTimeMillis()
             callbacks.onConnected("sing-box · ${profile.vpnProtocol.shortBadge}", profile.clientIpv4)
@@ -266,23 +404,67 @@ class SingBoxLibboxCoreEngine private constructor(
                 )
             }
         } catch (t: Throwable) {
-            callbacks.onError("Ошибка ядра sing-box: ${t.cause?.message ?: t.message ?: t.javaClass.simpleName}")
+            val rootCause = unwrapInvocationError(t)
+            callbacks.onError("Ошибка ядра sing-box: ${rootCause.message ?: rootCause.javaClass.simpleName}")
         } finally {
             stopTunnel()
-            runCatching { tunPfd.close() }
+        }
+    }
+
+    override suspend fun onNetworkChanged(hasNetwork: Boolean) {
+        if (!hasNetwork) return
+        val server = activeCommandServer ?: return
+        runCatching {
+            server.javaClass.methods.firstOrNull { it.name == "resetNetwork" && it.parameterTypes.isEmpty() }
+                ?.invoke(server)
         }
     }
 
     override suspend fun stopTunnel() {
         running.set(false)
-        val svc = activeService
-        activeService = null
-        runCatching {
-            svc?.javaClass?.methods?.firstOrNull { it.name == "close" && it.parameterTypes.isEmpty() }?.invoke(svc)
+        val server = activeCommandServer
+        activeCommandServer = null
+        if (server != null) {
+            runCatching {
+                server.javaClass.methods.firstOrNull { it.name == "closeService" && it.parameterTypes.isEmpty() }
+                    ?.invoke(server)
+            }
+            runCatching {
+                server.javaClass.methods.firstOrNull { it.name == "close" && it.parameterTypes.isEmpty() }
+                    ?.invoke(server)
+            }
         }
+        val legacy = activeLegacyService
+        activeLegacyService = null
+        if (legacy != null) {
+            runCatching {
+                legacy.javaClass.methods.firstOrNull { it.name == "close" && it.parameterTypes.isEmpty() }
+                    ?.invoke(legacy)
+            }
+        }
+        val pfd = activeTunPfd
+        activeTunPfd = null
+        runCatching { pfd?.close() }
     }
 
     override suspend fun probeLatency(profile: VpnProfileSpec): Long? = tcpProbe(profile)
+
+    private fun notifyDefaultInterface(listener: Any) {
+        runCatching {
+            val cm = appContext.getSystemService(android.net.ConnectivityManager::class.java) ?: return
+            val active = cm.activeNetwork ?: return
+            val lp = cm.getLinkProperties(active) ?: return
+            val ifName = lp.interfaceName ?: return
+            val ifIndex = java.net.NetworkInterface.getByName(ifName)?.index ?: 0
+            val updateMethod = listener.javaClass.methods.firstOrNull {
+                it.name == "updateDefaultInterface"
+            } ?: return
+            when (updateMethod.parameterTypes.size) {
+                2 -> updateMethod.invoke(listener, ifName, ifIndex)
+                4 -> updateMethod.invoke(listener, ifName, ifIndex, false, false)
+            }
+        }
+    }
 
     private fun defaultReturnValue(type: Class<*>): Any? = when (type) {
         Boolean::class.javaPrimitiveType -> false
@@ -293,7 +475,7 @@ class SingBoxLibboxCoreEngine private constructor(
 
     companion object {
         const val AAR_FILE_NAME = "libbox.aar"
-        const val REPO_URL = "https://github.com/SagerNet/sing-box"
+        const val REPO_URL = "https://github.com/singbox-android/libbox"
 
         fun tryCreate(context: Context): SingBoxLibboxCoreEngine? {
             return runCatching {
@@ -305,28 +487,30 @@ class SingBoxLibboxCoreEngine private constructor(
 }
 
 /**
- * Lazy, reflection-safe adapter for AmneziaWG / WireGuard Go userspace backend:
- * Pulled automatically from Maven Central (`com.zaneschepke:amneziawg-android:2.3.7`)
- * or fallback `com.wireguard.android.backend.GoBackend`.
- * Never initializes native JNI until `startTunnel()` is actually invoked.
+ * Native adapter for AmneziaWG / WireGuard Go userspace backend:
+ * Uses `com.zaneschepke:amneziawg-android:2.3.7` from Maven Central (`org.amnezia.awg.GoBackend` + `libam-go.so`)
+ * with full support for AmneziaWG 1.0 / 1.5 / 2.0 parameters (Jc, Jmin, Jmax, S1–S4, H1–H4, I1–I5)
+ * and fallback to classic `com.wireguard.android.backend.GoBackend`.
  */
 class AmneziaWgCoreEngine private constructor(
     private val appContext: Context,
-    private val backendClass: Class<*>,
+    private val jniClass: Class<*>,
     private val isAmneziaFork: Boolean
 ) : MasqueCoreEngine {
 
     private val running = AtomicBoolean(false)
     @Volatile
     private var activeTunnelHandle: Int = -1
+    @Volatile
+    private var activeProtector: SocketProtector? = null
 
     override val engineInfo: CoreEngineInfo = CoreEngineInfo(
         engineName = if (isAmneziaFork) "AmneziaWG (Maven Central)" else "WireGuard Go",
         version = if (isAmneziaFork) "amneziawg-android 2.3.7" else "wireguard-go",
-        protocolSpec = if (isAmneziaFork) "AmneziaWG (Jc/Jmin/Jmax/S1/S2/H1-H4) · WireGuard" else "WireGuard",
+        protocolSpec = if (isAmneziaFork) "AmneziaWG (Jc/Jmin/Jmax/S1-S4/H1-H4/I1-I5) · WireGuard" else "WireGuard",
         isExternalGomobileAar = true,
         abi = "native",
-        capabilities = if (isAmneziaFork) listOf("AmneziaWG", "WireGuard") else listOf("WireGuard")
+        capabilities = if (isAmneziaFork) listOf("AmneziaWG 2.0", "WireGuard") else listOf("WireGuard")
     )
 
     override suspend fun startTunnel(
@@ -336,13 +520,13 @@ class AmneziaWgCoreEngine private constructor(
         callbacks: CoreEventCallbacks
     ) = withContext(Dispatchers.IO) {
         val profile = config.profile
-        val iniConfig = CoreConfigGenerators.buildWireGuardIni(profile, config.settings)
+        val rawIni = CoreConfigGenerators.buildWireGuardIni(profile, config.settings)
         val tunPfd = tunFactory.establishTun(
             TunParams(
                 ipv4Cidr = profile.clientIpv4.ifBlank { "10.66.66.2/32" },
                 ipv6Cidr = profile.clientIpv6.takeIf { it.isNotBlank() },
                 mtu = profile.mtu.coerceIn(1200, 1500),
-                blocking = false
+                blocking = true
             )
         )
         if (tunPfd == null) {
@@ -351,43 +535,54 @@ class AmneziaWgCoreEngine private constructor(
         }
 
         running.set(true)
+        activeProtector = protector
+        var fdDetached = false
         try {
-            // Trigger class static init / JNI library load lazily right before dialing
-            val initializedClass = Class.forName(backendClass.name, true, appContext.classLoader)
-            val turnOn = initializedClass.declaredMethods.firstOrNull {
-                it.name == "wgTurnOn" && it.parameterTypes.size == 3
-            }?.apply { isAccessible = true }
-                ?: throw IllegalStateException("Метод wgTurnOn не найден в ${initializedClass.name}")
+            if (isAmneziaFork) {
+                loadAmneziaNativeLibrary()
+            }
 
-            // Convert INI to userspace UAPI format if the backend expects UAPI key=value lines
-            val wgSettings = runCatching { convertIniToUapiIfAvailable(initializedClass, iniConfig) }
-                .getOrDefault(iniConfig)
+            val initializedClass = Class.forName(jniClass.name, true, appContext.classLoader)
+            val uapiSettings = convertIniToUapi(rawIni, callbacks)
 
             callbacks.onLog(LogLevel.INFO, "Запуск ${engineInfo.engineName} (${profile.serverHost}:${profile.serverPort})…")
-            val handle = (turnOn.invoke(null, "awg0", tunPfd.fd, wgSettings) as? Number)?.toInt() ?: -1
+
+            val awgTurnOn = initializedClass.declaredMethods.firstOrNull {
+                it.name == "awgTurnOn" && it.parameterTypes.size == 4
+            }?.apply { isAccessible = true }
+
+            val wgTurnOn = initializedClass.declaredMethods.firstOrNull {
+                it.name == "wgTurnOn" && it.parameterTypes.size == 3
+            }?.apply { isAccessible = true }
+
+            val handle = when {
+                awgTurnOn != null -> {
+                    val uapiPath = appContext.dataDir.absolutePath
+                    val detachedFd = tunPfd.detachFd()
+                    fdDetached = true
+                    (awgTurnOn.invoke(null, "awg0", detachedFd, uapiSettings, uapiPath) as? Number)?.toInt() ?: -1
+                }
+                wgTurnOn != null -> {
+                    val detachedFd = tunPfd.detachFd()
+                    fdDetached = true
+                    (wgTurnOn.invoke(null, "wg0", detachedFd, uapiSettings) as? Number)?.toInt() ?: -1
+                }
+                else -> throw IllegalStateException("Не найден метод awgTurnOn/wgTurnOn в ${initializedClass.name}")
+            }
+
             if (handle < 0) {
-                throw IllegalStateException("wgTurnOn вернул код ошибки $handle")
+                throw IllegalStateException("Ядро AmneziaWG/WireGuard вернуло код ошибки $handle (проверьте ключи и параметры Jc/S1-S4/H1-H4)")
             }
             activeTunnelHandle = handle
-
-            // Protect AmneziaWG/WireGuard outbound UDP sockets against VPN routing loops
-            runCatching {
-                val getSocketV4 = initializedClass.declaredMethods.firstOrNull { it.name == "wgGetSocketV4" }
-                    ?.apply { isAccessible = true }
-                val fd4 = (getSocketV4?.invoke(null, handle) as? Number)?.toInt() ?: -1
-                if (fd4 >= 0) protector.protectFd(fd4)
-
-                val getSocketV6 = initializedClass.declaredMethods.firstOrNull { it.name == "wgGetSocketV6" }
-                    ?.apply { isAccessible = true }
-                val fd6 = (getSocketV6?.invoke(null, handle) as? Number)?.toInt() ?: -1
-                if (fd6 >= 0) protector.protectFd(fd6)
-            }
+            protectActiveSockets(initializedClass, handle, protector)
 
             val connectedAt = System.currentTimeMillis()
             callbacks.onConnected(profile.vpnProtocol.shortBadge, profile.clientIpv4)
 
-            val getConfigMethod = initializedClass.declaredMethods.firstOrNull { it.name == "wgGetConfig" }
-                ?.apply { isAccessible = true }
+            val getConfigMethod = initializedClass.declaredMethods.firstOrNull {
+                it.name == "awgGetConfig" || it.name == "wgGetConfig"
+            }?.apply { isAccessible = true }
+
             var lastRx = 0L
             var lastTx = 0L
 
@@ -425,20 +620,38 @@ class AmneziaWgCoreEngine private constructor(
                 lastTx = curTx
             }
         } catch (t: Throwable) {
-            callbacks.onError("Ошибка ядра ${engineInfo.engineName}: ${t.cause?.message ?: t.message ?: t.javaClass.simpleName}")
+            val rootCause = unwrapInvocationError(t)
+            callbacks.onError("Ошибка ядра ${engineInfo.engineName}: ${rootCause.message ?: rootCause.javaClass.simpleName}")
         } finally {
             stopTunnel()
-            runCatching { tunPfd.close() }
+            if (!fdDetached) {
+                runCatching { tunPfd.close() }
+            }
+        }
+    }
+
+    override suspend fun onNetworkChanged(hasNetwork: Boolean) {
+        if (!hasNetwork) return
+        val handle = activeTunnelHandle
+        val protector = activeProtector
+        if (handle >= 0 && protector != null) {
+            runCatching {
+                val cls = Class.forName(jniClass.name, true, appContext.classLoader)
+                protectActiveSockets(cls, handle, protector)
+            }
         }
     }
 
     override suspend fun stopTunnel() {
         running.set(false)
+        activeProtector = null
         val handle = activeTunnelHandle
         activeTunnelHandle = -1
         if (handle >= 0) {
             runCatching {
-                backendClass.declaredMethods.firstOrNull { it.name == "wgTurnOff" }?.apply {
+                jniClass.declaredMethods.firstOrNull {
+                    it.name == "awgTurnOff" || it.name == "wgTurnOff"
+                }?.apply {
                     isAccessible = true
                     invoke(null, handle)
                 }
@@ -448,18 +661,114 @@ class AmneziaWgCoreEngine private constructor(
 
     override suspend fun probeLatency(profile: VpnProfileSpec): Long? = tcpProbe(profile)
 
-    private fun convertIniToUapiIfAvailable(initializedClass: Class<*>, iniConfig: String): String {
-        val pkgPrefix = initializedClass.name.substringBefore(".backend.")
-        val configClass = Class.forName("$pkgPrefix.config.Config", true, appContext.classLoader)
+    private fun loadAmneziaNativeLibrary() {
+        val relinkerLoaded = runCatching {
+            val reLinker = Class.forName("com.getkeepsafe.relinker.ReLinker", true, appContext.classLoader)
+            val m = reLinker.methods.firstOrNull {
+                it.name == "loadLibrary" && it.parameterTypes.size == 2 &&
+                    it.parameterTypes[0].name == "android.content.Context" &&
+                    it.parameterTypes[1] == String::class.java
+            }
+            if (m != null) {
+                m.invoke(null, appContext, "am-go")
+                true
+            } else false
+        }.getOrDefault(false)
+        if (!relinkerLoaded) {
+            System.loadLibrary("am-go")
+        }
+    }
+
+    private fun protectActiveSockets(cls: Class<*>, handle: Int, protector: SocketProtector) {
+        runCatching {
+            val getV4 = cls.declaredMethods.firstOrNull { it.name == "awgGetSocketV4" || it.name == "wgGetSocketV4" }
+                ?.apply { isAccessible = true }
+            val fd4 = (getV4?.invoke(null, handle) as? Number)?.toInt() ?: -1
+            if (fd4 >= 0) protector.protectFd(fd4)
+
+            val getV6 = cls.declaredMethods.firstOrNull { it.name == "awgGetSocketV6" || it.name == "wgGetSocketV6" }
+                ?.apply { isAccessible = true }
+            val fd6 = (getV6?.invoke(null, handle) as? Number)?.toInt() ?: -1
+            if (fd6 >= 0) protector.protectFd(fd6)
+        }
+    }
+
+    /**
+     * Converts WireGuard / AmneziaWG INI to Go userspace UAPI key=value format using `Config.parse(...)`.
+     * Automatically filters unknown experimental keys (e.g. HeaderProtectionKey / RandomTrailers) if strict parsing rejects them.
+     */
+    private fun convertIniToUapi(rawIni: String, callbacks: CoreEventCallbacks): String {
+        val configClassName = if (isAmneziaFork) "org.amnezia.awg.config.Config" else "com.wireguard.config.Config"
+        val configClass = runCatching {
+            Class.forName(configClassName, true, appContext.classLoader)
+        }.getOrNull() ?: return rawIni
+
         val parseMethod = configClass.methods.firstOrNull {
             it.name == "parse" && it.parameterTypes.size == 1 &&
                 it.parameterTypes[0].name == "java.io.BufferedReader"
-        } ?: return iniConfig
-        val parsedConfig = parseMethod.invoke(null, iniConfig.reader().buffered()) ?: return iniConfig
-        val toUapi = parsedConfig.javaClass.methods.firstOrNull {
+        } ?: return rawIni
+
+        val parsed = runCatching {
+            parseMethod.invoke(null, rawIni.reader().buffered())
+        }.getOrElse { firstErr ->
+            val sanitized = filterSupportedIniKeys(rawIni)
+            callbacks.onLog(
+                LogLevel.INFO,
+                "Фильтрация нестандартных ключей AWG INI (${unwrapInvocationError(firstErr).message?.take(80) ?: "unknown key"})"
+            )
+            parseMethod.invoke(null, sanitized.reader().buffered())
+        } ?: return rawIni
+
+        // Prefer toAwgUserspaceString(Boolean, Context) on amneziawg-android 2.3.7
+        val awgUserspace = parsed.javaClass.methods.firstOrNull {
+            it.name == "toAwgUserspaceString" && it.parameterTypes.size == 2
+        }
+        if (awgUserspace != null) {
+            val str = awgUserspace.invoke(parsed, false, appContext) as? String
+            if (!str.isNullOrBlank()) return str
+        }
+        val wgUserspace = parsed.javaClass.methods.firstOrNull {
             it.name == "toWgUserspaceString" && it.parameterTypes.isEmpty()
-        } ?: return iniConfig
-        return (toUapi.invoke(parsedConfig) as? String)?.takeIf { it.isNotBlank() } ?: iniConfig
+        }
+        if (wgUserspace != null) {
+            val str = wgUserspace.invoke(parsed) as? String
+            if (!str.isNullOrBlank()) return str
+        }
+        return rawIni
+    }
+
+    private fun filterSupportedIniKeys(rawIni: String): String {
+        val allowedInterface = setOf(
+            "privatekey", "address", "dns", "mtu", "listenport",
+            "jc", "jmin", "jmax", "s1", "s2", "s3", "s4",
+            "h1", "h2", "h3", "h4", "i1", "i2", "i3", "i4", "i5",
+            "j1", "j2", "j3", "itime"
+        )
+        val allowedPeer = setOf(
+            "publickey", "presharedkey", "endpoint", "allowedips", "persistentkeepalive"
+        )
+        var section = ""
+        return buildString {
+            rawIni.lineSequence().forEach { line ->
+                val trimmed = line.trim()
+                when {
+                    trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith(";") -> Unit
+                    trimmed.startsWith("[") && trimmed.endsWith("]") -> {
+                        section = trimmed.substring(1, trimmed.length - 1).trim().lowercase()
+                        appendLine(trimmed)
+                    }
+                    trimmed.contains("=") -> {
+                        val key = trimmed.substringBefore("=").trim().lowercase()
+                        val keep = when (section) {
+                            "interface" -> key in allowedInterface
+                            "peer" -> key in allowedPeer
+                            else -> false
+                        }
+                        if (keep) appendLine(trimmed)
+                    }
+                }
+            }
+        }
     }
 
     companion object {
@@ -467,10 +776,11 @@ class AmneziaWgCoreEngine private constructor(
         const val REPO_URL = "https://github.com/amnezia-vpn/amneziawg-android"
 
         fun tryCreate(context: Context): AmneziaWgCoreEngine? {
-            val awg = runCatching {
-                Class.forName("org.amnezia.awg.backend.GoBackend", false, context.classLoader)
+            // In com.zaneschepke:amneziawg-android:2.3.7, JNI methods live on org.amnezia.awg.GoBackend
+            val awgJni = runCatching {
+                Class.forName("org.amnezia.awg.GoBackend", false, context.classLoader)
             }.getOrNull()
-            if (awg != null) return AmneziaWgCoreEngine(context.applicationContext, awg, isAmneziaFork = true)
+            if (awgJni != null) return AmneziaWgCoreEngine(context.applicationContext, awgJni, isAmneziaFork = true)
 
             val wg = runCatching {
                 Class.forName("com.wireguard.android.backend.GoBackend", false, context.classLoader)
@@ -480,6 +790,14 @@ class AmneziaWgCoreEngine private constructor(
             return null
         }
     }
+}
+
+private fun unwrapInvocationError(t: Throwable): Throwable {
+    var cur: Throwable = t
+    while (cur is java.lang.reflect.InvocationTargetException && cur.targetException != null) {
+        cur = cur.targetException
+    }
+    return cur.cause ?: cur
 }
 
 private suspend fun tcpProbe(profile: VpnProfileSpec): Long? = withContext(Dispatchers.IO) {

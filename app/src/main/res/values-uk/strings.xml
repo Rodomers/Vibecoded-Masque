@@ -1,0 +1,123 @@
+<resources>
+    <string name="app_name">VbPN</string>
+    <string name="app_brand_full">Vibecoded Private Network</string>
+
+    <!-- Navigation -->
+    <string name="nav_tunnel">Тунель</string>
+    <string name="nav_subscriptions">Підписки</string>
+    <string name="nav_split_tunnel">Додатки</string>
+    <string name="nav_core">Ядро</string>
+
+    <!-- Tunnel Screen -->
+    <string name="status_disconnected">Відключено</string>
+    <string name="status_connecting">Підключення…</string>
+    <string name="status_connected">Захищено · VbPN</string>
+    <string name="status_disconnecting">Відключення…</string>
+    <string name="status_error">Помилка підключення</string>
+    <string name="action_connect">Підключити VPN</string>
+    <string name="action_disconnect">Відключити VPN</string>
+    <string name="orb_start">СТАРТ</string>
+    <string name="orb_disconnect">ВИМК</string>
+    <string name="orb_stop">СТОП</string>
+    <string name="no_profile_selected">Профіль не вибрано</string>
+    <string name="add_subscription_hint">Додайте підписку або VPN-конфіг</string>
+    <string name="add_profile_before_connect">Додайте підписку або профіль VPN перед підключенням</string>
+    <string name="action_add_sub_or_config">Додати підписку або конфіг</string>
+    <string name="subscription_strip_title">Підписка: %1$s</string>
+    <string name="subscription_strip_subtitle">Автооновлення: кожні %1$s · %2$s</string>
+    <string name="metric_download">Прийом</string>
+    <string name="metric_upload">Віддача</string>
+    <string name="metric_session">Сесія</string>
+    <string name="metric_ping">Пінг</string>
+    <string name="action_ping">Пінг</string>
+    <string name="split_summary_all">Усі додатки</string>
+    <string name="split_summary_bypass">Виключено: %1$d</string>
+    <string name="split_summary_include">Тільки: %1$d</string>
+    <string name="logs_title">Журнал тунелю</string>
+    <string name="logs_empty">Події підключення з\'являться тут</string>
+    <string name="action_clear_logs">Очистити</string>
+    <string name="vpn_permission_denied">Не надано системний дозвіл VPN</string>
+
+    <!-- Notification & Quick Settings & Widgets -->
+    <string name="notification_channel_vpn_name">Статус VbPN</string>
+    <string name="notification_channel_vpn_desc">Постійне сповіщення активного VPN-тунелю</string>
+    <string name="notification_vpn_connected">VbPN активний: %1$s</string>
+    <string name="notification_vpn_connecting">Підключення до %1$s…</string>
+    <string name="notification_vpn_reconnecting">Перепідключення до %1$s…</string>
+    <string name="notification_vpn_waiting_network">Очікування мережі…</string>
+    <string name="notification_action_disconnect">Відключити</string>
+    <string name="qs_tile_connected">Підключено</string>
+    <string name="widget_compact_label">VbPN Швидка кнопка (2×1)</string>
+    <string name="widget_compact_desc">Компактний віджет керування VPN в один дотик</string>
+    <string name="widget_status_label">VbPN Статус і трафік (4×2)</string>
+    <string name="widget_status_desc">Детальний віджет статусу, сервера та трафіку VPN</string>
+
+    <!-- Subscriptions Screen -->
+    <string name="subscriptions_title">Підписки та вузли</string>
+    <string name="action_add_subscription">Підписка</string>
+    <string name="action_add_manual_profile">Профіль</string>
+    <string name="action_sync_all">Оновити всі</string>
+    <string name="action_sync_now">Оновити</string>
+    <string name="subscription_dialog_title">Додати підписку VbPN</string>
+    <string name="subscription_url_label">URL підписки (https://…)</string>
+    <string name="subscription_name_label">Назва (необов\'язково)</string>
+    <string name="subscription_interval_info">Інтервал автооновлення визначається автоматично із заголовків або параметрів підписки.</string>
+    <string name="subscription_fallback_interval_label">Інтервал за замовчуванням (хв)</string>
+    <string name="action_paste_clipboard">Вставити</string>
+    <string name="action_cancel">Скасувати</string>
+    <string name="action_save">Зберегти</string>
+    <string name="action_delete">Видалити</string>
+    <string name="empty_subscriptions_title">Немає підписок і профілів</string>
+    <string name="empty_subscriptions_body">Додайте посилання на підписку 3x-ui (/sub/ або /json/) або імпортуйте конфігурацію вручну.</string>
+    <string name="nodes_section_title">Вузли VPN (%1$d)</string>
+    <string name="interval_source_header">Заголовок HTTP</string>
+    <string name="interval_source_url">Параметр URL</string>
+    <string name="interval_source_body">Тіло підписки</string>
+    <string name="interval_source_manual">За замовчуванням</string>
+    <string name="manual_profile_dialog_title">Імпорт профілю VbPN</string>
+    <string name="manual_profile_input_label">URI (vless/vmess/trojan/hy2/tuic/wg/vpn/masque), INI або JSON</string>
+
+    <!-- Split Tunneling Screen -->
+    <string name="split_title">Роздільне тунелювання</string>
+    <string name="split_mode_all">Усі</string>
+    <string name="split_mode_bypass">Виключити</string>
+    <string name="split_mode_include">Тільки вибрані</string>
+    <string name="split_search_hint">Пошук додатка або пакета…</string>
+    <string name="split_filter_all">Усі</string>
+    <string name="split_filter_selected">Вибрані</string>
+    <string name="split_add_custom_pkg">Додати пакет</string>
+    <string name="split_reset">Скинути</string>
+    <string name="split_reconnect_banner">Зміни правил набудуть чинності після перепідключення</string>
+    <string name="split_reconnect_action">Перепідключити</string>
+
+    <!-- Core & Settings Screen -->
+    <string name="core_title">Ядра VbPN і мережа</string>
+    <string name="core_active_engine">Активне ядро</string>
+    <string name="core_check_updates">Перевірити оновлення</string>
+    <string name="core_open_release">Відкрити реліз</string>
+    <string name="core_upgrade_guide">Як оновити ядро (masque.aar)</string>
+    <string name="core_repo_label">Репозиторій ядра GitHub (owner/repo)</string>
+    <string name="settings_transport_title">Транспорт MASQUE</string>
+    <string name="settings_mtu_title">Розмір MTU</string>
+    <string name="settings_congestion_title">Контроль перевантаження</string>
+    <string name="settings_dns_title">DNS-сервери</string>
+    <string name="settings_ech_title">Encrypted Client Hello (ECH)</string>
+    <string name="settings_ech_desc">Приховує SNI під час TLS/QUIC-рукостискання</string>
+    <string name="settings_ipv6_title">Маршрутизація IPv6</string>
+    <string name="settings_ipv6_desc">Спрямовувати IPv6-трафік через VPN-тунель</string>
+    <string name="settings_reconnect_title">Автовідновлення при обриві та зміні мережі</string>
+    <string name="settings_reconnect_desc">Зберігає тунель під час втрати зв\'язку, перемикання Wi-Fi ↔ LTE та перезапуску сервісу</string>
+    <string name="settings_autostart_title">Автозапуск після перезавантаження</string>
+    <string name="settings_autostart_desc">Відновлює останній активний VPN-тунель одразу після завантаження Android</string>
+    <string name="action_export_config">Експорт JSON</string>
+    <string name="action_import_config">Імпорт JSON</string>
+    <string name="settings_appearance_title">Оформлення</string>
+    <string name="settings_appearance_desc">Виберіть світлу, темну або системну тему</string>
+    <string name="theme_system">Система</string>
+    <string name="theme_light">Світла</string>
+    <string name="theme_dark">Темна</string>
+    <string name="settings_language_title">Мова додатка</string>
+    <string name="settings_language_desc">Мова інтерфейсу, плитки у шторці та віджетів</string>
+    <string name="settings_language_system">Системна</string>
+    <string name="action_toggle_theme">Змінити тему</string>
+</resources>

@@ -9,6 +9,7 @@ import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.zip.Inflater
 
 /**
  * Multi-protocol VPN profile parser covering all major 3x-ui / Xray / sing-box / WireGuard / AmneziaWG
@@ -27,6 +28,7 @@ object MultiProtocolConfigParser {
         "wireguard://",
         "wg://",
         "awg://",
+        "vpn://",
         "socks://",
         "socks5://"
     )
@@ -51,9 +53,113 @@ object MultiProtocolConfigParser {
             "hy2://", "hysteria2://" -> parseHysteria2Uri(line, subscriptionId, fallbackName)
             "tuic://" -> parseTuicUri(line, subscriptionId, fallbackName)
             "wireguard://", "wg://", "awg://" -> parseWireGuardUri(line, subscriptionId, fallbackName, forceAwg = matched == "awg://")
+            "vpn://" -> parseAmneziaVpnUri(line, subscriptionId, fallbackName)
             "socks://", "socks5://" -> parseSocksUri(line, subscriptionId, fallbackName)
             else -> null
         }
+    }
+
+    /**
+     * Parses AmneziaVPN / AmneziaWG `vpn://` links from subscriptions or direct shares.
+     * Supports:
+     * 1. `vpn://<base64url-of-INI>` (used by 3x-ui / Remnawave / Marzban subscriptions)
+     * 2. Official AmneziaVPN `vpn://<base64url-of-Qt-qCompress-JSON>` (4-byte BE length + zlib JSON)
+     * 3. `vpn://<base64url-of-plain-JSON>` containing `last_config` or `containers[].awg.last_config`
+     */
+    private fun parseAmneziaVpnUri(
+        line: String,
+        subscriptionId: Long?,
+        fallbackName: String
+    ): MasqueProfileEntity? {
+        return runCatching {
+            val withoutScheme = line.substring("vpn://".length).trim()
+            val fragmentName = withoutScheme.substringAfter("#", "").let(::decodeUrl).trim().ifBlank { null }
+            val encodedPayload = withoutScheme.substringBefore("#").trim()
+            val rawBytes = decodeBase64Bytes(encodedPayload) ?: return@runCatching null
+
+            // Case 1: Plain UTF-8 WireGuard / AmneziaWG INI directly inside base64
+            val directUtf8 = String(rawBytes, StandardCharsets.UTF_8)
+            if (isWireGuardIni(directUtf8)) {
+                return@runCatching parseWireGuardIni(directUtf8, subscriptionId, fragmentName ?: fallbackName)
+            }
+
+            // Case 2: Plain JSON or Qt qCompress (4-byte big-endian length header + zlib stream)
+            val jsonCandidate = if (directUtf8.trimStart().startsWith("{")) {
+                directUtf8
+            } else {
+                inflateAmneziaPayload(rawBytes)
+            } ?: return@runCatching null
+
+            if (isWireGuardIni(jsonCandidate)) {
+                return@runCatching parseWireGuardIni(jsonCandidate, subscriptionId, fragmentName ?: fallbackName)
+            }
+
+            val root = JSONObject(jsonCandidate)
+            val descName = fragmentName
+                ?: root.optString("description").trim().ifBlank { null }
+                ?: root.optString("name").trim().ifBlank { null }
+                ?: fallbackName
+
+            val extractedIni = extractIniFromAmneziaJson(root)
+            if (!extractedIni.isNullOrBlank()) {
+                return@runCatching parseWireGuardIni(extractedIni, subscriptionId, descName)
+            }
+            null
+        }.getOrNull()
+    }
+
+    private fun inflateAmneziaPayload(bytes: ByteArray): String? {
+        if (bytes.size < 6) return null
+        // Try Qt qCompress (skip 4-byte BE uncompressed size header) first, then raw zlib from offset 0
+        for (offset in listOf(4, 0)) {
+            if (bytes.size <= offset) continue
+            val result = runCatching {
+                val inflater = Inflater()
+                try {
+                    inflater.setInput(bytes, offset, bytes.size - offset)
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(4096)
+                    var safety = 0
+                    while (!inflater.finished() && safety < 256) {
+                        val n = inflater.inflate(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        safety++
+                    }
+                    out.toString("UTF-8").takeIf { it.isNotBlank() }
+                } finally {
+                    inflater.end()
+                }
+            }.getOrNull()
+            if (result != null) return result
+        }
+        return null
+    }
+
+    private fun extractIniFromAmneziaJson(root: JSONObject): String? {
+        fun tryExtractFromLastConfig(rawLastConfig: String?): String? {
+            if (rawLastConfig.isNullOrBlank()) return null
+            if (isWireGuardIni(rawLastConfig)) return rawLastConfig
+            return runCatching {
+                val inner = JSONObject(rawLastConfig)
+                val cfg = inner.optString("config")
+                if (isWireGuardIni(cfg)) cfg else null
+            }.getOrNull()
+        }
+
+        tryExtractFromLastConfig(root.optString("last_config"))?.let { return it }
+        tryExtractFromLastConfig(root.optString("config"))?.let { return it }
+
+        val containers = root.optJSONArray("containers") ?: return null
+        for (i in 0 until containers.length()) {
+            val container = containers.optJSONObject(i) ?: continue
+            for (protoKey in listOf("awg", "wireguard", "wg")) {
+                val protoObj = container.optJSONObject(protoKey) ?: continue
+                tryExtractFromLastConfig(protoObj.optString("last_config"))?.let { return it }
+                tryExtractFromLastConfig(protoObj.optString("config"))?.let { return it }
+            }
+        }
+        return null
     }
 
     /**
@@ -107,7 +213,13 @@ object MultiProtocolConfigParser {
         if (!isValidHost(host)) return null
         val effectivePort = port?.takeIf { it in 1..65535 } ?: 51820
 
-        val awgKeys = listOf("jc", "jmin", "jmax", "s1", "s2", "h1", "h2", "h3", "h4")
+        val awgKeys = listOf(
+            "jc", "jmin", "jmax",
+            "s1", "s2", "s3", "s4",
+            "h1", "h2", "h3", "h4",
+            "i1", "i2", "i3", "i4", "i5",
+            "j1", "j2", "j3", "itime"
+        )
         val hasAwgParams = awgKeys.any { !iface[it].isNullOrBlank() }
         val protocol = if (hasAwgParams) VpnProtocol.AMNEZIA_WG else VpnProtocol.WIREGUARD
 
@@ -741,14 +853,19 @@ object MultiProtocolConfigParser {
     }
 
     private fun decodeBase64(input: String): String? {
+        val bytes = decodeBase64Bytes(input) ?: return null
+        return String(bytes, StandardCharsets.UTF_8)
+    }
+
+    private fun decodeBase64Bytes(input: String): ByteArray? {
         return runCatching {
-            val cleaned = input.trim().replace('-', '+').replace('_', '/')
+            val cleaned = input.trim().replace("\\s+".toRegex(), "").replace('-', '+').replace('_', '/')
             val padded = when (cleaned.length % 4) {
                 2 -> "$cleaned=="
                 3 -> "$cleaned="
                 else -> cleaned
             }
-            String(Base64.getDecoder().decode(padded), StandardCharsets.UTF_8)
+            Base64.getDecoder().decode(padded)
         }.getOrNull()
     }
 

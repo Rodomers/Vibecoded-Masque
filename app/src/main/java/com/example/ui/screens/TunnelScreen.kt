@@ -591,14 +591,18 @@ fun TunnelScreen(
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Подписка: ${primarySub.name}",
+                                        text = stringResource(R.string.subscription_strip_title, primarySub.name),
                                         style = MaterialTheme.typography.titleSmall,
                                         color = MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "Автообновление: каждые ${formatInterval(primarySub.effectiveIntervalMinutes())} · ${primarySub.lastSyncStatus}",
+                                        text = stringResource(
+                                            R.string.subscription_strip_subtitle,
+                                            formatInterval(primarySub.effectiveIntervalMinutes()),
+                                            primarySub.lastSyncStatus
+                                        ),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -732,7 +736,7 @@ fun TunnelScreen(
                                 .testTag("empty_home_add_sub_button"),
                             shape = MaterialTheme.shapes.medium
                         ) {
-                            Text("Добавить подписку или конфиг")
+                            Text(stringResource(R.string.action_add_sub_or_config))
                         }
                     }
                 }
@@ -791,10 +795,10 @@ private fun OpticPowerOrb(
     val surfaceBg = MaterialTheme.colorScheme.surface
     val surfaceVariant = MaterialTheme.colorScheme.surfaceVariant
     val orbLabel = when (state) {
-        VpnConnectionState.CONNECTED -> "ОТКЛ"
+        VpnConnectionState.CONNECTED -> stringResource(R.string.orb_disconnect)
         VpnConnectionState.CONNECTING -> "…"
-        VpnConnectionState.DISCONNECTING -> "СТОП"
-        else -> "СТАРТ"
+        VpnConnectionState.DISCONNECTING -> stringResource(R.string.orb_stop)
+        else -> stringResource(R.string.orb_start)
     }
 
     Box(
@@ -805,7 +809,6 @@ private fun OpticPowerOrb(
             .testTag("vpn_power_orb_button")
             .clip(CircleShape)
             .clickable(
-                enabled = state != VpnConnectionState.DISCONNECTING,
                 interactionSource = interactionSource,
                 indication = ripple(bounded = true),
                 role = Role.Button,

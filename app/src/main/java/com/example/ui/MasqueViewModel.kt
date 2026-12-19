@@ -29,8 +29,11 @@ import com.example.data.subscription.MasqueConfigParser
 import com.example.updater.AppUpdateConfig
 import com.example.updater.AppUpdateState
 import com.example.updater.GitHubAppUpdater
+import com.example.util.AppLanguage
+import com.example.util.AppLocaleManager
 import com.example.vpn.MasqueVpnService
 import com.example.vpn.VpnRuntimeState
+import com.example.widget.VpnWidgetUpdater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -75,7 +78,8 @@ data class MasqueUiState(
     val isAddingSubscription: Boolean = false,
     val pingingProfileIds: Set<Long> = emptySet(),
     val splitDirtyWhileConnected: Boolean = false,
-    val themeMode: ThemeMode = ThemeMode.SYSTEM
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val appLanguage: AppLanguage = AppLanguage.SYSTEM
 )
 
 class MasqueViewModel(application: Application) : AndroidViewModel(application) {
@@ -88,6 +92,7 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
     private val addingSubscription = MutableStateFlow(false)
     private val pingingIds = MutableStateFlow<Set<Long>>(emptySet())
     private val splitDirty = MutableStateFlow(false)
+    private val _appLanguage = MutableStateFlow(AppLocaleManager.getSavedLanguage(application))
 
     private val _installedApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
     val installedApps: StateFlow<List<InstalledAppInfo>> = _installedApps.asStateFlow()
@@ -140,8 +145,9 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
         vpnStateFlow,
         dataStateFlow,
         uiFlagsFlow,
-        repository.themeMode
-    ) { vpn, data, flags, themeMode ->
+        repository.themeMode,
+        _appLanguage
+    ) { vpn, data, flags, themeMode, appLang ->
         val activeProfile = data.profiles.firstOrNull { it.id == data.activeProfileId }
             ?: data.profiles.firstOrNull()
         MasqueUiState(
@@ -161,14 +167,16 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
             isAddingSubscription = flags.adding,
             pingingProfileIds = flags.pingingIds,
             splitDirtyWhileConnected = flags.splitDirty && vpn.state == VpnConnectionState.CONNECTED,
-            themeMode = themeMode
+            themeMode = themeMode,
+            appLanguage = appLang
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = MasqueUiState(
             coreEngineInfo = coreEngine.engineInfo,
-            supportedCores = coreEngine.supportedCores
+            supportedCores = coreEngine.supportedCores,
+            appLanguage = _appLanguage.value
         )
     )
 
@@ -194,6 +202,22 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
     fun stopVpnConnection() {
         splitDirty.value = false
         MasqueVpnService.startDisconnect(app)
+    }
+
+    fun forceResetVpnState() {
+        splitDirty.value = false
+        VpnRuntimeState.forceResetToDisconnected()
+        MasqueVpnService.startDisconnect(app)
+    }
+
+    fun reconcileServiceState() {
+        VpnRuntimeState.reconcileIfServiceDead()
+    }
+
+    fun setAppLanguage(language: AppLanguage) {
+        _appLanguage.value = language
+        AppLocaleManager.applyLanguage(app, language)
+        VpnWidgetUpdater.updateAll(app)
     }
 
     fun reconnectVpn() {

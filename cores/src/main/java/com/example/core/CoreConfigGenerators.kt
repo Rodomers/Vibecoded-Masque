@@ -49,7 +49,16 @@ object CoreConfigGenerators {
         return root.toString(2)
     }
 
-    fun buildSingBoxJson(profile: VpnProfileSpec, settings: CoreSettings, tunFd: Int? = null): String {
+    /**
+     * Generates a sing-box JSON config compatible with sing-box 1.12–1.14+ (`singbox-android/libbox`)
+     * as well as optional legacy mode (`useModernSchema = false` for sing-box 1.10/1.11).
+     */
+    fun buildSingBoxJson(
+        profile: VpnProfileSpec,
+        settings: CoreSettings,
+        tunFd: Int? = null,
+        useModernSchema: Boolean = true
+    ): String {
         val meta = runCatching {
             if (profile.protocolMetaJson.isNotBlank()) JSONObject(profile.protocolMetaJson) else JSONObject()
         }.getOrDefault(JSONObject())
@@ -57,45 +66,90 @@ object CoreConfigGenerators {
         val dnsServers = parseDnsList(profile.dnsServers.ifBlank { settings.dnsServers })
         val outbound = buildSingBoxOutbound(profile, meta)
 
+        val tunAddresses = JSONArray().apply {
+            put(profile.clientIpv4.ifBlank { "172.19.0.1/30" })
+            if (settings.enableIpv6 && profile.clientIpv6.isNotBlank()) {
+                put(profile.clientIpv6)
+            }
+        }
+
         val root = JSONObject().apply {
             put("log", JSONObject().put("level", "info").put("timestamp", true))
             put("dns", JSONObject().apply {
                 put("servers", JSONArray().apply {
                     dnsServers.forEachIndexed { idx, server ->
+                        if (useModernSchema) {
+                            put(JSONObject().apply {
+                                put("tag", "dns-$idx")
+                                put("type", "udp")
+                                put("server", server)
+                                put("server_port", 53)
+                                put("detour", "proxy")
+                            })
+                        } else {
+                            put(JSONObject().apply {
+                                put("tag", "dns-$idx")
+                                put("address", server)
+                                put("detour", "proxy")
+                            })
+                        }
+                    }
+                    if (useModernSchema) {
                         put(JSONObject().apply {
-                            put("tag", "dns-$idx")
-                            put("address", server)
-                            put("detour", "proxy")
+                            put("tag", "dns-direct")
+                            put("type", "udp")
+                            put("server", dnsServers.firstOrNull() ?: "1.1.1.1")
+                            put("server_port", 53)
                         })
                     }
                 })
+                if (useModernSchema) {
+                    put("strategy", if (settings.enableIpv6) "prefer_ipv4" else "ipv4_only")
+                }
             })
             put("inbounds", JSONArray().apply {
                 put(JSONObject().apply {
                     put("type", "tun")
                     put("tag", "tun-in")
-                    put("inet4_address", profile.clientIpv4.ifBlank { "172.19.0.1/30" })
-                    if (settings.enableIpv6 && profile.clientIpv6.isNotBlank()) {
-                        put("inet6_address", profile.clientIpv6)
+                    if (useModernSchema) {
+                        put("address", tunAddresses)
+                    } else {
+                        put("inet4_address", profile.clientIpv4.ifBlank { "172.19.0.1/30" })
+                        if (settings.enableIpv6 && profile.clientIpv6.isNotBlank()) {
+                            put("inet6_address", profile.clientIpv6)
+                        }
+                        if (tunFd != null) put("tun_fd", tunFd)
                     }
                     put("mtu", profile.mtu.coerceIn(1200, 1500))
                     put("auto_route", true)
                     put("strict_route", true)
-                    put("sniff", true)
-                    if (tunFd != null) put("tun_fd", tunFd)
+                    put("stack", "gvisor")
+                    if (!useModernSchema) {
+                        put("sniff", true)
+                    }
                 })
             })
             put("outbounds", JSONArray().apply {
                 put(outbound)
                 put(JSONObject().put("type", "direct").put("tag", "direct"))
-                put(JSONObject().put("type", "dns").put("tag", "dns-out"))
+                if (!useModernSchema) {
+                    put(JSONObject().put("type", "dns").put("tag", "dns-out"))
+                }
             })
             put("route", JSONObject().apply {
                 put("rules", JSONArray().apply {
-                    put(JSONObject().put("protocol", "dns").put("outbound", "dns-out"))
+                    if (useModernSchema) {
+                        put(JSONObject().put("action", "sniff"))
+                        put(JSONObject().put("protocol", "dns").put("action", "hijack-dns"))
+                    } else {
+                        put(JSONObject().put("protocol", "dns").put("outbound", "dns-out"))
+                    }
                 })
                 put("final", "proxy")
                 put("auto_detect_interface", true)
+                if (useModernSchema) {
+                    put("default_domain_resolver", "dns-direct")
+                }
             })
         }
         return root.toString(2)
@@ -136,10 +190,21 @@ object CoreConfigGenerators {
                 "jmax" to "Jmax",
                 "s1" to "S1",
                 "s2" to "S2",
+                "s3" to "S3",
+                "s4" to "S4",
                 "h1" to "H1",
                 "h2" to "H2",
                 "h3" to "H3",
-                "h4" to "H4"
+                "h4" to "H4",
+                "i1" to "I1",
+                "i2" to "I2",
+                "i3" to "I3",
+                "i4" to "I4",
+                "i5" to "I5",
+                "j1" to "J1",
+                "j2" to "J2",
+                "j3" to "J3",
+                "itime" to "Itime"
             ).forEach { (key, label) ->
                 val value = meta.optString(key).trim()
                 if (value.isNotBlank()) appendLine("$label = $value")
@@ -319,6 +384,7 @@ object CoreConfigGenerators {
         }
 
         val sni = profile.sni.ifBlank { profile.serverHost }
+        val fp = meta.optString("fp").trim()
         val baseTls = JSONObject().apply {
             put("enabled", true)
             put("server_name", sni)
@@ -327,7 +393,11 @@ object CoreConfigGenerators {
             if (alpn.isNotBlank()) {
                 put("alpn", JSONArray(alpn.split(",").map { it.trim() }.filter { it.isNotBlank() }))
             }
+            if (fp.isNotBlank()) {
+                put("utls", JSONObject().put("enabled", true).put("fingerprint", fp))
+            }
         }
+        val transportObj = buildSingBoxTransport(profile, meta, sni)
 
         return when (profile.vpnProtocol) {
             VpnProtocol.HYSTERIA2 -> JSONObject().apply {
@@ -369,10 +439,26 @@ object CoreConfigGenerators {
                             put("public_key", meta.optString("pbk").ifBlank { profile.serverPublicKey })
                             put("short_id", meta.optString("sid"))
                         })
-                        tlsObj.put("utls", JSONObject().put("enabled", true).put("fingerprint", meta.optString("fp").ifBlank { "chrome" }))
+                        if (!tlsObj.has("utls")) {
+                            tlsObj.put("utls", JSONObject().put("enabled", true).put("fingerprint", fp.ifBlank { "chrome" }))
+                        }
                     }
                     put("tls", tlsObj)
                 }
+                if (transportObj != null) put("transport", transportObj)
+            }
+            VpnProtocol.VMESS -> JSONObject().apply {
+                put("type", "vmess")
+                put("tag", "proxy")
+                put("server", profile.serverHost)
+                put("server_port", profile.serverPort)
+                put("uuid", meta.optString("uuid").ifBlank { profile.authToken })
+                put("security", meta.optString("scy").ifBlank { "auto" })
+                put("alter_id", meta.optInt("aid", 0))
+                if (meta.optString("security").equals("tls", ignoreCase = true)) {
+                    put("tls", baseTls)
+                }
+                if (transportObj != null) put("transport", transportObj)
             }
             VpnProtocol.TROJAN -> JSONObject().apply {
                 put("type", "trojan")
@@ -381,6 +467,7 @@ object CoreConfigGenerators {
                 put("server_port", profile.serverPort)
                 put("password", meta.optString("password").ifBlank { profile.authToken })
                 put("tls", baseTls)
+                if (transportObj != null) put("transport", transportObj)
             }
             VpnProtocol.SHADOWSOCKS -> JSONObject().apply {
                 put("type", "shadowsocks")
@@ -390,12 +477,55 @@ object CoreConfigGenerators {
                 put("method", meta.optString("method").ifBlank { profile.authUsername.ifBlank { "chacha20-ietf-poly1305" } })
                 put("password", meta.optString("password").ifBlank { profile.authToken })
             }
+            VpnProtocol.SOCKS -> JSONObject().apply {
+                put("type", "socks")
+                put("tag", "proxy")
+                put("server", profile.serverHost)
+                put("server_port", profile.serverPort)
+                if (profile.authUsername.isNotBlank()) put("username", profile.authUsername)
+                if (profile.authToken.isNotBlank()) put("password", profile.authToken)
+            }
             else -> JSONObject().apply {
                 put("type", profile.vpnProtocol.code)
                 put("tag", "proxy")
                 put("server", profile.serverHost)
                 put("server_port", profile.serverPort)
             }
+        }
+    }
+
+    private fun buildSingBoxTransport(
+        profile: VpnProfileSpec,
+        meta: JSONObject,
+        sni: String
+    ): JSONObject? {
+        val network = meta.optString("network").ifBlank { "tcp" }.lowercase()
+        val hostHeader = meta.optString("host").ifBlank { sni }
+        val path = meta.optString("path").ifBlank { profile.connectIpPath.ifBlank { "/" } }
+        return when (network) {
+            "ws", "websocket" -> JSONObject().apply {
+                put("type", "ws")
+                put("path", path)
+                if (hostHeader.isNotBlank()) {
+                    put("headers", JSONObject().put("Host", hostHeader))
+                }
+            }
+            "grpc" -> JSONObject().apply {
+                put("type", "grpc")
+                val svcName = meta.optString("serviceName").ifBlank { path.trimStart('/') }
+                if (svcName.isNotBlank()) put("service_name", svcName)
+            }
+            "httpupgrade" -> JSONObject().apply {
+                put("type", "httpupgrade")
+                put("path", path)
+                if (hostHeader.isNotBlank()) put("host", hostHeader)
+            }
+            "h2", "http" -> JSONObject().apply {
+                put("type", "http")
+                put("path", path)
+                if (hostHeader.isNotBlank()) put("host", JSONArray(listOf(hostHeader)))
+            }
+            else -> null
         }
     }
 

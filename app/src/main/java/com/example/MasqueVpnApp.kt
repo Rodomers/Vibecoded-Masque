@@ -9,6 +9,9 @@ import com.example.data.repository.CoreUpdateChecker
 import com.example.data.repository.MasqueRepository
 import com.example.data.subscription.SubscriptionFetcher
 import com.example.data.subscription.SubscriptionScheduler
+import com.example.vpn.VpnQuickSettingsTileService
+import com.example.vpn.VpnRuntimeState
+import com.example.widget.VpnWidgetUpdater
 
 class MasqueVpnApp : Application() {
 
@@ -26,6 +29,10 @@ class MasqueVpnApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        VpnRuntimeState.init(this) { ctx ->
+            VpnQuickSettingsTileService.requestSync(ctx)
+            VpnWidgetUpdater.updateAll(ctx)
+        }
         database = MasqueDatabase.getInstance(this)
         preferences = MasquePreferences(this)
         coreEngine = MasqueCoreRegistry.createActiveEngine(this)
