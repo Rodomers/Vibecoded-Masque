@@ -69,6 +69,7 @@ class AmneziaWgAndLaunchDiagnosticsTest {
         assertTrue(filtered.contains("Endpoint = 185.100.100.100:33819"))
         val summary = AmneziaWgCoreEngine.summarizeAwgIni(filtered)
         assertTrue(summary.contains("priv=ok, pub=ok, psk=ok"))
+        assertEquals(listOf("wg-go", "awg-go", "am-go"), AmneziaWgCoreEngine.NATIVE_LIB_CANDIDATES)
     }
 
     @Test

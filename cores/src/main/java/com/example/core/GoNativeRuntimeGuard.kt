@@ -4,7 +4,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Prevents loading two incompatible Go `c-shared` runtimes (`libgojni.so` from gomobile
- * sing-box/Xray/MASQUE AND `libam-go.so` from amneziawg-android) into the same Android Linux
+ * sing-box/Xray/MASQUE AND `libwg-go.so` from amneziawg-android) into the same Android Linux
  * process simultaneously, which otherwise triggers an immediate native SIGSEGV/SIGABRT due to
  * colliding Go runtime signal handlers and TLS state.
  */
@@ -13,7 +13,7 @@ object GoNativeRuntimeGuard {
     enum class GoRuntimeFamily(val label: String) {
         NONE("none"),
         GOMOBILE_LIBGOJNI("sing-box / Xray (libgojni.so)"),
-        AMNEZIA_LIBAMGO("AmneziaWG (libam-go.so)")
+        AMNEZIA_LIBAMGO("AmneziaWG (libwg-go.so)")
     }
 
     private val loaded = AtomicReference(GoRuntimeFamily.NONE)

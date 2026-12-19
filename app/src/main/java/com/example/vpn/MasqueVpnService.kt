@@ -625,7 +625,10 @@ class MasqueVpnService : VpnService() {
             lower.contains("код ошибки") ||
             lower.contains("вернуло код ошибки") ||
             lower.contains("awgturnon") ||
-            lower.contains("wgturnon")
+            lower.contains("wgturnon") ||
+            lower.contains("dlopen failed") ||
+            lower.contains("unsatisfiedlinkerror") ||
+            lower.contains("не удалось загрузить нативную библиотеку")
     }
 
     private fun computeReconnectBackoffSeconds(attempt: Int): Long {

@@ -15,11 +15,11 @@
 
 Все локальные ядра кладутся в **`cores/libs/`** *(или в `app/libs/`)*:
 - **`cores/libs/libbox-<версия>.aar`** (или `libbox.aar`, `libbox-legacy-<версия>.aar`) — единое ядро `Leadaxe/sing-box-lx`.
-- **`cores/libs/amneziawg-<версия>.aar`** (или `amneziawg.aar`, `awg-*.aar`) — ваша сборка из `amnezia-vpn/amneziawg-android` (`libam-go.so`, без `go.Seq`).
+- **`cores/libs/amneziawg-<версия>.aar`** (или `amneziawg.aar`, `awg-*.aar`) — ваша сборка из `amnezia-vpn/amneziawg-android` (`libwg-go.so`, без `go.Seq`).
 - **`cores/libs/libv2ray.aar`** — опциональный резерв Xray-core *(несовместим с `libbox*.aar` в одном APK)*.
 
 > **Совместимость в одном APK (проверяется автоматически по `go/Seq.class` внутри `.aar`):**
-> - `libbox*.aar` + `amneziawg*.aar` **из Gradle (`amnezia-vpn/amneziawg-android`, `libam-go.so`, без `go.Seq`)** — **полностью совместимы** (приложение автоматически перезапускает `:vpn` при переключении между ними).
+> - `libbox*.aar` + `amneziawg*.aar` **из Gradle (`amnezia-vpn/amneziawg-android`, `libwg-go.so`, без `go.Seq`)** — **полностью совместимы** (приложение автоматически перезапускает `:vpn` при переключении между ними).
 > - `libbox*.aar` + `libv2ray.aar` (или любой другой `gomobile bind` архив с `go.Seq`) — **нельзя класть вместе**; Gradle оставит только один `go.Seq`-архив (`libbox*.aar` по умолчанию) и выведет предупреждение.
 
 ## Как подключить `Leadaxe/sing-box-lx`
@@ -41,7 +41,7 @@
    cd amneziawg-android
    ./gradlew :tunnel:assembleRelease
    ```
-2. Возьмите готовый **`tunnel/build/outputs/aar/tunnel-release.aar`** (он использует `libam-go.so` **без `go.Seq`**, поэтому спокойно работает рядом с `libbox.aar`).
+2. Возьмите готовый **`tunnel/build/outputs/aar/tunnel-release.aar`** (он использует `libwg-go.so` **без `go.Seq`**, поэтому спокойно работает рядом с `libbox.aar`).
 3. Переименуйте его, указав версию (например, **`amneziawg-3.1.20260814.aar`** или `amneziawg.aar`), и скопируйте в **`cores/libs/`**.
 4. Пересоберите проект — в логе сборки появится:
    ```

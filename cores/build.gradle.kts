@@ -93,7 +93,7 @@ val localAmneziaVersion = if (hasActiveLocalAmneziaAar) extractAmneziaVersion(lo
 if (localAmneziaAar != null && localAmneziaIsGomobile) {
   logger.warn(
     "[VbPN :cores] ${localAmneziaAar.name} contains go.Seq (gomobile bind) and was skipped. " +
-      "Build :tunnel:assembleRelease from amnezia-vpn/amneziawg-android (libam-go.so, no go.Seq) to pair it with libbox.aar."
+      "Build :tunnel:assembleRelease from amnezia-vpn/amneziawg-android (libwg-go.so, no go.Seq) to pair it with libbox.aar."
   )
 } else if (hasActiveLocalAmneziaAar) {
   logger.lifecycle(

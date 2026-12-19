@@ -614,7 +614,7 @@ class AmneziaWgCoreEngine private constructor(
             return@withContext
         }
 
-        // 3. Acquire Go runtime guard right before loading libam-go.so
+        // 3. Acquire Go runtime guard right before loading AmneziaWG native Go library (libwg-go.so / libawg-go.so / libam-go.so)
         GoNativeRuntimeGuard.tryAcquire(GoNativeRuntimeGuard.GoRuntimeFamily.AMNEZIA_LIBAMGO)?.let { conflict ->
             runCatching { tunPfd.close() }
             callbacks.onError(conflict)
@@ -626,7 +626,7 @@ class AmneziaWgCoreEngine private constructor(
         var fdDetached = false
         try {
             if (isAmneziaBackend) {
-                loadAmneziaNativeLibrary()
+                loadAmneziaNativeLibrary(callbacks)
             }
 
             val initializedClass = Class.forName(jniClass.name, true, appContext.classLoader)
@@ -806,22 +806,84 @@ class AmneziaWgCoreEngine private constructor(
 
     override suspend fun probeLatency(profile: VpnProfileSpec): Long? = tcpProbe(profile)
 
-    private fun loadAmneziaNativeLibrary() {
-        val relinkerLoaded = runCatching {
-            val reLinker = Class.forName("com.getkeepsafe.relinker.ReLinker", true, appContext.classLoader)
-            val m = reLinker.methods.firstOrNull {
-                it.name == "loadLibrary" && it.parameterTypes.size == 2 &&
-                    it.parameterTypes[0].name == "android.content.Context" &&
-                    it.parameterTypes[1] == String::class.java
-            }
-            if (m != null) {
-                m.invoke(null, appContext, "am-go")
-                true
-            } else false
-        }.getOrDefault(false)
-        if (!relinkerLoaded) {
-            System.loadLibrary("am-go")
+    private fun loadAmneziaNativeLibrary(callbacks: CoreEventCallbacks) {
+        val nativeDir = runCatching {
+            appContext.applicationInfo?.nativeLibraryDir?.let { File(it) }
+        }.getOrNull()
+        val presentSoNames = runCatching {
+            nativeDir?.listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".so") }
+                ?.map { it.name }
+                ?.sorted()
+                .orEmpty()
+        }.getOrDefault(emptyList())
+
+        // Official `amnezia-vpn/amneziawg-android` builds `libwg-go.so` ("wg-go").
+        // Also support `libawg-go.so` and legacy `libam-go.so`, prioritizing whichever `.so` exists on disk.
+        val prioritized = NATIVE_LIB_CANDIDATES.sortedByDescending { lib ->
+            presentSoNames.contains("lib$lib.so")
         }
+
+        val errors = mutableListOf<String>()
+        for (libName in prioritized) {
+            // 1. Official SharedLibraryLoader bundled inside amneziawg-android
+            val sharedLoaderOk = runCatching {
+                val loader = Class.forName("org.amnezia.awg.util.SharedLibraryLoader", true, appContext.classLoader)
+                val m = loader.methods.firstOrNull {
+                    it.name == "loadSharedLibrary" && it.parameterTypes.size == 2 &&
+                        it.parameterTypes[0].name == "android.content.Context" &&
+                        it.parameterTypes[1] == String::class.java
+                } ?: return@runCatching false
+                m.invoke(null, appContext, libName)
+                true
+            }.onFailure { err ->
+                errors.add("SharedLibraryLoader($libName): ${unwrapInvocationError(err).message ?: err.javaClass.simpleName}")
+            }.getOrDefault(false)
+            if (sharedLoaderOk) {
+                callbacks.onLog(LogLevel.INFO, "Нативная библиотека загружена: lib$libName.so")
+                return
+            }
+
+            // 2. ReLinker (if present in classpath)
+            val relinkerOk = runCatching {
+                val reLinker = Class.forName("com.getkeepsafe.relinker.ReLinker", true, appContext.classLoader)
+                val m = reLinker.methods.firstOrNull {
+                    it.name == "loadLibrary" && it.parameterTypes.size == 2 &&
+                        it.parameterTypes[0].name == "android.content.Context" &&
+                        it.parameterTypes[1] == String::class.java
+                } ?: return@runCatching false
+                m.invoke(null, appContext, libName)
+                true
+            }.onFailure { err ->
+                errors.add("ReLinker($libName): ${unwrapInvocationError(err).message ?: err.javaClass.simpleName}")
+            }.getOrDefault(false)
+            if (relinkerOk) {
+                callbacks.onLog(LogLevel.INFO, "Нативная библиотека загружена: lib$libName.so")
+                return
+            }
+
+            // 3. Standard Android System.loadLibrary
+            val sysLoaded = runCatching {
+                System.loadLibrary(libName)
+                true
+            }.onFailure { err ->
+                errors.add("System.loadLibrary($libName): ${err.message ?: err.javaClass.simpleName}")
+            }.getOrDefault(false)
+            if (sysLoaded) {
+                callbacks.onLog(LogLevel.INFO, "Нативная библиотека загружена: lib$libName.so")
+                return
+            }
+        }
+
+        val foundInfo = if (presentSoNames.isNotEmpty()) {
+            "Найденные .so: ${presentSoNames.joinToString(", ")}"
+        } else {
+            "В nativeLibraryDir не найдено ни одной .so-библиотеки"
+        }
+        throw UnsatisfiedLinkError(
+            "Не удалось загрузить нативную библиотеку AmneziaWG (${prioritized.joinToString { "lib$it.so" }}). $foundInfo. " +
+                "Детали: ${errors.distinct().take(3).joinToString("; ")}"
+        )
     }
 
     private fun initOkHttpPlatformContext() {
@@ -975,6 +1037,7 @@ class AmneziaWgCoreEngine private constructor(
 
     companion object {
         const val REPO_URL = "https://github.com/amnezia-vpn/amneziawg-android"
+        val NATIVE_LIB_CANDIDATES = listOf("wg-go", "awg-go", "am-go")
 
         fun tryCreate(context: Context): AmneziaWgCoreEngine? {
             // Inspect official `amnezia-vpn/amneziawg-android` (`org.amnezia.awg.backend.GoBackend`)
