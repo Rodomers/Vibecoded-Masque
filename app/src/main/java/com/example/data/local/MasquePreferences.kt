@@ -36,7 +36,6 @@ class MasquePreferences(private val context: Context) {
         val AUTO_RECONNECT = booleanPreferencesKey("auto_reconnect")
         val AUTO_START_ON_BOOT = booleanPreferencesKey("auto_start_on_boot")
         val SHOULD_RESTORE_VPN = booleanPreferencesKey("should_restore_vpn")
-        val UPSTREAM_CORE_REPO = stringPreferencesKey("upstream_core_repo")
         val THEME_MODE = stringPreferencesKey("theme_mode")
     }
 
@@ -62,11 +61,7 @@ class MasquePreferences(private val context: Context) {
             enableEch = prefs[Keys.ENABLE_ECH] ?: true,
             enableIpv6 = prefs[Keys.ENABLE_IPV6] ?: false,
             autoReconnect = prefs[Keys.AUTO_RECONNECT] ?: true,
-            autoStartOnBoot = prefs[Keys.AUTO_START_ON_BOOT] ?: false,
-            upstreamCoreRepo = prefs[Keys.UPSTREAM_CORE_REPO]
-                ?.trim()
-                ?.takeIf { it.isNotBlank() && !it.equals("tianfie/masque-vpn-mvp", ignoreCase = true) }
-                ?: "Next1971/masque-vpn"
+            autoStartOnBoot = prefs[Keys.AUTO_START_ON_BOOT] ?: false
         )
     }
 
@@ -101,7 +96,6 @@ class MasquePreferences(private val context: Context) {
             prefs[Keys.ENABLE_IPV6] = updated.enableIpv6
             prefs[Keys.AUTO_RECONNECT] = updated.autoReconnect
             prefs[Keys.AUTO_START_ON_BOOT] = updated.autoStartOnBoot
-            prefs[Keys.UPSTREAM_CORE_REPO] = updated.upstreamCoreRepo.trim().ifBlank { "Next1971/masque-vpn" }
         }
     }
 

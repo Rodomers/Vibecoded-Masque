@@ -35,7 +35,7 @@ android {
   defaultConfig {
     minSdk = 24
 
-    buildConfigField("String", "BUNDLED_CORE_VERSION", "\"v2.3.0\"")
+    buildConfigField("String", "AMNEZIAWG_VERSION", "\"2.3.7\"")
     buildConfigField("boolean", "AMNEZIAWG_MAVEN_ENABLED", enableAmneziaWg.toString())
     buildConfigField("String", "XRAY_RELEASE_TAG", "\"$xrayReleaseTag\"")
     buildConfigField("String", "ABI_FILTER", "\"$abiFilter\"")

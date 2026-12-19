@@ -30,22 +30,27 @@ enum class CoreBackendMode(val code: String, val labelRu: String, val descriptio
     AUTO(
         code = "auto",
         labelRu = "Авто",
-        descriptionRu = "Автовыбор: masque.aar для mTLS-профилей, встроенное HTTP/2 ядро для Xray (user/pass)"
+        descriptionRu = "Автовыбор: Xray-core для VLESS (включая mlkem768x25519plus), sing-box для Hysteria2 и TUIC v5"
     ),
-    GOMOBILE_AAR(
-        code = "aar",
-        labelRu = "masque.aar",
-        descriptionRu = "Принудительно Go-ядро masque.aar (QUIC HTTP/3 + HTTP/2, требуется mTLS-сертификат)"
+    XRAY(
+        code = "xray",
+        labelRu = "Xray-core",
+        descriptionRu = "Вручную Xray-core (libv2ray.aar): VLESS, Reality, mlkem768x25519plus, XHTTP, VMess, Trojan, SS"
     ),
-    BUILTIN_H2(
-        code = "builtin",
-        labelRu = "Встроенное",
-        descriptionRu = "Встроенное ядро RFC 8441/9484 HTTP/2 CONNECT-IP (поддерживает Xray user/pass и mTLS)"
+    SINGBOX(
+        code = "singbox",
+        labelRu = "sing-box",
+        descriptionRu = "Вручную sing-box (libbox.aar): Hysteria2, TUIC v5, VLESS/Reality (без mlkem768x25519plus), VMess, Trojan, SS"
     );
 
     companion object {
         fun fromCode(code: String?): CoreBackendMode =
-            entries.firstOrNull { it.code.equals(code?.trim(), ignoreCase = true) } ?: AUTO
+            entries.firstOrNull { it.code.equals(code?.trim(), ignoreCase = true) }
+                ?: when (code?.trim()?.lowercase()) {
+                    "libv2ray" -> XRAY
+                    "libbox" -> SINGBOX
+                    else -> AUTO
+                }
     }
 }
 
@@ -62,8 +67,8 @@ enum class VpnProtocol(
     val shortBadge: String,
     val coreHint: String
 ) {
-    MASQUE("masque", "MASQUE (RFC 9484)", "MASQUE", "Встроенное HTTP/2 + masque.aar"),
-    VLESS("vless", "VLESS (XTLS / Reality)", "VLESS", "libv2ray.aar (Xray) / libbox.aar"),
+    MASQUE("masque", "MASQUE (RFC 9484)", "MASQUE", "Встроенное HTTP/2 CONNECT-IP"),
+    VLESS("vless", "VLESS (XTLS / Reality)", "VLESS", "libv2ray.aar (Xray, +mlkem) / libbox.aar"),
     VMESS("vmess", "VMess", "VMess", "libv2ray.aar (Xray) / libbox.aar"),
     TROJAN("trojan", "Trojan", "Trojan", "libv2ray.aar (Xray) / libbox.aar"),
     SHADOWSOCKS("shadowsocks", "Shadowsocks (SS)", "SS", "libv2ray.aar (Xray) / libbox.aar"),
@@ -114,8 +119,7 @@ data class CoreSettings(
     val enableEch: Boolean = true,
     val enableIpv6: Boolean = false,
     val autoReconnect: Boolean = true,
-    val autoStartOnBoot: Boolean = false,
-    val upstreamCoreRepo: String = "Next1971/masque-vpn"
+    val autoStartOnBoot: Boolean = false
 )
 
 data class TunnelTrafficStats(

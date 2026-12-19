@@ -137,13 +137,59 @@ object MultiProtocolConfigParser {
     }
 
     private fun extractIniFromAmneziaJson(root: JSONObject): String? {
+        fun enrichIniFromJson(ini: String, metaObj: JSONObject?): String {
+            if (metaObj == null) return ini
+            val lowerIni = ini.lowercase()
+            val extraPeerLines = mutableListOf<String>()
+            val hasPsk = lowerIni.contains("presharedkey") ||
+                lowerIni.contains("preshared_key") ||
+                lowerIni.contains("pre_shared_key") ||
+                Regex("""(?m)^\s*psk\s*=""").containsMatchIn(lowerIni)
+            if (!hasPsk) {
+                val psk = listOf("preshared_key", "pre_shared_key", "presharedKey", "psk")
+                    .firstNotNullOfOrNull { k -> metaObj.optString(k).trim().takeIf { it.isNotBlank() } }
+                if (psk != null) extraPeerLines.add("PreSharedKey = $psk")
+            }
+            val hasKeepalive = lowerIni.contains("persistentkeepalive") ||
+                lowerIni.contains("persistent_keepalive")
+            if (!hasKeepalive) {
+                val ka = listOf("persistent_keepalive", "persistentKeepalive", "persistent_keepalive_interval")
+                    .firstNotNullOfOrNull { k -> metaObj.optString(k).trim().takeIf { it.isNotBlank() && it != "0" } }
+                if (ka != null) extraPeerLines.add("PersistentKeepalive = $ka")
+            }
+            val hasHp = lowerIni.contains("headerprotection") || lowerIni.contains("header_protection")
+            if (!hasHp) {
+                listOf("header_protection_key", "headerProtectionKey", "header_protection", "j1", "j2", "j3", "itime")
+                    .forEach { k ->
+                        val v = metaObj.optString(k).trim()
+                        if (v.isNotBlank() && !lowerIni.contains(k.lowercase())) {
+                            // Append under [Interface] so dropped-key diagnostics can report unsupported AWG 3.0 fields
+                            extraPeerLines.add("#extra_iface:$k=$v")
+                        }
+                    }
+            }
+            if (extraPeerLines.isEmpty()) return ini
+            val peerOnly = extraPeerLines.filterNot { it.startsWith("#extra_iface:") }
+            val ifaceOnly = extraPeerLines.filter { it.startsWith("#extra_iface:") }
+                .map { it.removePrefix("#extra_iface:") }
+            var out = ini.trimEnd()
+            if (ifaceOnly.isNotEmpty() && out.contains("[Peer]", ignoreCase = true)) {
+                val idx = out.indexOf("[Peer]", ignoreCase = true)
+                out = out.substring(0, idx).trimEnd() + "\n" + ifaceOnly.joinToString("\n") + "\n\n" + out.substring(idx)
+            }
+            if (peerOnly.isNotEmpty()) {
+                out = out + "\n" + peerOnly.joinToString("\n")
+            }
+            return out
+        }
+
         fun tryExtractFromLastConfig(rawLastConfig: String?): String? {
             if (rawLastConfig.isNullOrBlank()) return null
             if (isWireGuardIni(rawLastConfig)) return rawLastConfig
             return runCatching {
                 val inner = JSONObject(rawLastConfig)
                 val cfg = inner.optString("config")
-                if (isWireGuardIni(cfg)) cfg else null
+                if (isWireGuardIni(cfg)) enrichIniFromJson(cfg, inner) else null
             }.getOrNull()
         }
 
@@ -230,12 +276,16 @@ object MultiProtocolConfigParser {
         val mtu = iface["mtu"]?.toIntOrNull()?.coerceIn(1200, 1500) ?: 1280
         val name = commentName ?: "${protocol.displayName} ($host)"
 
+        val pskValue = listOf("presharedkey", "preshared_key", "pre_shared_key", "psk")
+            .firstNotNullOfOrNull { peer[it]?.takeIf(String::isNotBlank) }
+        val keepaliveValue = listOf("persistentkeepalive", "persistent_keepalive", "persistent_keepalive_interval")
+            .firstNotNullOfOrNull { peer[it]?.toIntOrNull() }
         val meta = JSONObject().apply {
             put("privateKey", privateKey)
             put("publicKey", publicKey)
-            peer["presharedkey"]?.takeIf { it.isNotBlank() }?.let { put("presharedKey", it) }
-            put("allowedIps", peer["allowedips"]?.ifBlank { null } ?: "0.0.0.0/0, ::/0")
-            peer["persistentkeepalive"]?.toIntOrNull()?.let { put("persistentKeepalive", it) }
+            pskValue?.let { put("presharedKey", it) }
+            put("allowedIps", peer["allowedips"]?.ifBlank { null } ?: peer["allowed_ips"]?.ifBlank { null } ?: "0.0.0.0/0, ::/0")
+            keepaliveValue?.let { put("persistentKeepalive", it) }
             iface["reserved"]?.takeIf { it.isNotBlank() }?.let { put("reserved", it) }
             awgKeys.forEach { k ->
                 iface[k]?.takeIf { it.isNotBlank() }?.let { put(k, it) }

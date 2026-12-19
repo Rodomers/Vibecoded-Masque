@@ -5,9 +5,10 @@ import com.example.data.local.MasquePreferences
 import com.example.data.local.MasqueProfileEntity
 import com.example.data.local.SplitTunnelAppEntity
 import com.example.data.local.SubscriptionEntity
-import com.example.data.model.CoreReleaseInfo
 import com.example.data.model.CoreSettings
+import com.example.data.model.CoreVersionStatus
 import com.example.data.model.SplitTunnelMode
+import com.example.data.model.SupportedCoreEntry
 import com.example.data.model.ThemeMode
 import com.example.data.subscription.MasqueConfigParser
 import com.example.data.subscription.SubscriptionFetcher
@@ -271,8 +272,7 @@ class MasqueRepository(
         preferences.setThemeMode(mode)
     }
 
-    suspend fun checkUpstreamCoreRelease(repoOverride: String? = null): Result<CoreReleaseInfo> {
-        val repo = repoOverride ?: preferences.getCoreSettingsNow().upstreamCoreRepo
-        return coreUpdateChecker.fetchLatestRelease(repo)
+    suspend fun checkAllCoreVersions(supportedCores: List<SupportedCoreEntry>): List<CoreVersionStatus> {
+        return coreUpdateChecker.checkAllCoreVersions(supportedCores)
     }
 }

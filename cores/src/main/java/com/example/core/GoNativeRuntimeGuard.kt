@@ -12,7 +12,7 @@ object GoNativeRuntimeGuard {
 
     enum class GoRuntimeFamily(val label: String) {
         NONE("none"),
-        GOMOBILE_LIBGOJNI("sing-box / Xray / masque.aar (libgojni.so)"),
+        GOMOBILE_LIBGOJNI("sing-box / Xray (libgojni.so)"),
         AMNEZIA_LIBAMGO("AmneziaWG (libam-go.so)")
     }
 

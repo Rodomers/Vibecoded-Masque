@@ -14,8 +14,8 @@ import com.example.data.local.SubscriptionEntity
 import com.example.data.model.CongestionControl
 import com.example.data.model.CoreBackendMode
 import com.example.data.model.CoreEngineInfo
-import com.example.data.model.CoreReleaseInfo
 import com.example.data.model.CoreSettings
+import com.example.data.model.CoreVersionStatus
 import com.example.data.model.InstalledAppInfo
 import com.example.data.model.LogLevel
 import com.example.data.model.SplitTunnelMode
@@ -48,11 +48,10 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-sealed interface CoreReleaseState {
-    data object Idle : CoreReleaseState
-    data object Loading : CoreReleaseState
-    data class Loaded(val info: CoreReleaseInfo) : CoreReleaseState
-    data class Error(val message: String) : CoreReleaseState
+sealed interface CoreVersionsState {
+    data object Idle : CoreVersionsState
+    data object Loading : CoreVersionsState
+    data class Loaded(val statuses: List<CoreVersionStatus>) : CoreVersionsState
 }
 
 data class MasqueUiState(
@@ -103,8 +102,8 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
     private val _isLoadingApps = MutableStateFlow(false)
     val isLoadingApps: StateFlow<Boolean> = _isLoadingApps.asStateFlow()
 
-    private val _coreReleaseState = MutableStateFlow<CoreReleaseState>(CoreReleaseState.Idle)
-    val coreReleaseState: StateFlow<CoreReleaseState> = _coreReleaseState.asStateFlow()
+    private val _coreVersionsState = MutableStateFlow<CoreVersionsState>(CoreVersionsState.Idle)
+    val coreVersionsState: StateFlow<CoreVersionsState> = _coreVersionsState.asStateFlow()
 
     private val appUpdater = GitHubAppUpdater()
     private val _appUpdateState = MutableStateFlow<AppUpdateState>(
@@ -194,8 +193,7 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         loadInstalledApps()
-        // Automatically check if bundled Next1971/masque-vpn core is outdated and if a newer app APK is published
-        checkCoreUpdates()
+        checkCoreVersions()
         if (AppUpdateConfig.isConfigured) {
             checkAppUpdates()
         }
@@ -541,12 +539,6 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun updateUpstreamCoreRepo(repo: String) {
-        viewModelScope.launch {
-            repository.updateCoreSettings { it.copy(upstreamCoreRepo = repo.trim()) }
-        }
-    }
-
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch {
             repository.setThemeMode(mode)
@@ -558,14 +550,11 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
         setThemeMode(next)
     }
 
-    fun checkCoreUpdates(repoOverride: String? = null) {
+    fun checkCoreVersions() {
         viewModelScope.launch {
-            _coreReleaseState.value = CoreReleaseState.Loading
-            val result = repository.checkUpstreamCoreRelease(repoOverride)
-            _coreReleaseState.value = result.fold(
-                onSuccess = { CoreReleaseState.Loaded(it) },
-                onFailure = { CoreReleaseState.Error(it.message ?: "Не удалось проверить релизы GitHub") }
-            )
+            _coreVersionsState.value = CoreVersionsState.Loading
+            val statuses = repository.checkAllCoreVersions(coreEngine.supportedCores)
+            _coreVersionsState.value = CoreVersionsState.Loaded(statuses)
         }
     }
 

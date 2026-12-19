@@ -44,16 +44,21 @@ enum class VpnConnectionState {
     ERROR
 }
 
-data class CoreReleaseInfo(
-    val repo: String,
-    val tagName: String,
-    val releaseName: String,
-    val publishedAt: String,
-    val htmlUrl: String,
-    val changelogSummary: String,
-    val aarAssetName: String? = null,
-    val bundledVersion: String = "v2.3.0",
-    val isOutdated: Boolean = false
+enum class CoreFreshness {
+    UP_TO_DATE,
+    OUTDATED,
+    NOT_BUNDLED,
+    UNKNOWN
+}
+
+data class CoreVersionStatus(
+    val coreId: String,
+    val name: String,
+    val sourceLabel: String,
+    val installedVersion: String,
+    val latestVersion: String?,
+    val isBundled: Boolean,
+    val freshness: CoreFreshness
 )
 
 data class SubscriptionUserInfo(

@@ -95,7 +95,7 @@
     <string name="core_active_engine">Активне ядро</string>
     <string name="core_check_updates">Перевірити оновлення</string>
     <string name="core_open_release">Відкрити реліз</string>
-    <string name="core_upgrade_guide">Як оновити ядро (masque.aar)</string>
+    <string name="core_upgrade_guide">Версії ядер</string>
     <string name="core_repo_label">Репозиторій ядра GitHub (owner/repo)</string>
     <string name="settings_transport_title">Транспорт MASQUE</string>
     <string name="settings_mtu_title">Розмір MTU</string>

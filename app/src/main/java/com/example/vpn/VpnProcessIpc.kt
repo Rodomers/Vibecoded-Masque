@@ -28,7 +28,7 @@ import java.io.File
  * Isolating `MasqueVpnService` into `:vpn` guarantees:
  * 1. Native VPN cores (`libam-go.so`, `libgojni.so`) NEVER load inside the UI process,
  *    so a native core crash can NEVER crash `MainActivity` or lock the user out on launch.
- * 2. Switching between incompatible Go runtimes (`AmneziaWG` <-> `sing-box`/`Xray`/`masque.aar`)
+ * 2. Switching between incompatible Go runtimes (`AmneziaWG` <-> `sing-box`/`Xray`)
  *    cleanly restarts ONLY `:vpn` in ~250ms — zero manual force-close required!
  * 3. Only the UI process accesses Room DB and DataStore Preferences, preventing multi-process
  *    DataStore lock conflicts.
@@ -107,12 +107,7 @@ object VpnProcessIpc {
     ): GoNativeRuntimeGuard.GoRuntimeFamily {
         return when (profile.vpnProtocol) {
             VpnProtocol.AMNEZIA_WG, VpnProtocol.WIREGUARD -> GoNativeRuntimeGuard.GoRuntimeFamily.AMNEZIA_LIBAMGO
-            VpnProtocol.MASQUE -> {
-                val wantsMasqueAar = settings.coreBackendMode == CoreBackendMode.GOMOBILE_AAR ||
-                    (settings.coreBackendMode == CoreBackendMode.AUTO && profile.hasMtlsCredentials && !profile.hasBasicAuth)
-                if (wantsMasqueAar) GoNativeRuntimeGuard.GoRuntimeFamily.GOMOBILE_LIBGOJNI
-                else GoNativeRuntimeGuard.GoRuntimeFamily.NONE
-            }
+            VpnProtocol.MASQUE -> GoNativeRuntimeGuard.GoRuntimeFamily.NONE
             VpnProtocol.VLESS,
             VpnProtocol.VMESS,
             VpnProtocol.TROJAN,
@@ -336,7 +331,6 @@ object VpnProcessIpc {
         put("enableIpv6", s.enableIpv6)
         put("autoReconnect", s.autoReconnect)
         put("autoStartOnBoot", s.autoStartOnBoot)
-        put("upstreamCoreRepo", s.upstreamCoreRepo)
     }
 
     private fun jsonToSettings(o: JSONObject): CoreSettings = CoreSettings(
@@ -348,8 +342,7 @@ object VpnProcessIpc {
         enableEch = o.optBoolean("enableEch", true),
         enableIpv6 = o.optBoolean("enableIpv6", false),
         autoReconnect = o.optBoolean("autoReconnect", true),
-        autoStartOnBoot = o.optBoolean("autoStartOnBoot", false),
-        upstreamCoreRepo = o.optString("upstreamCoreRepo", "Next1971/masque-vpn")
+        autoStartOnBoot = o.optBoolean("autoStartOnBoot", false)
     )
 
     private fun statsToJson(s: TunnelTrafficStats): JSONObject = JSONObject().apply {

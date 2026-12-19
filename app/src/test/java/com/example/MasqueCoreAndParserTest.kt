@@ -519,10 +519,11 @@ class MasqueCoreAndParserTest {
     }
 
     @Test
-    fun `exposes all 5 modular cores with source metadata from isolated cores module`() {
-        val engine = com.example.core.HybridMasqueCoreEngine(gomobileEngine = null)
+    fun `exposes all 4 modular cores with source metadata from isolated cores module`() {
+        val engine = com.example.core.HybridMasqueCoreEngine()
         val byId = engine.supportedCores.associateBy { it.id }
-        assertEquals(5, byId.size)
+        assertEquals(4, byId.size)
+        org.junit.Assert.assertNull(byId["masque_go_aar"])
         assertEquals(com.example.data.model.CoreSourceType.BUILT_IN, byId.getValue("masque_builtin_h2").source)
         assertEquals(com.example.data.model.CoreSourceType.MAVEN_CENTRAL, byId.getValue("amneziawg_go").source)
         assertEquals(com.example.data.model.CoreSourceType.GITHUB_RELEASE, byId.getValue("xray_libv2ray").source)

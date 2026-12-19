@@ -63,7 +63,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.ThemeMode
 import com.example.data.model.VpnConnectionState
-import com.example.ui.CoreReleaseState
+import com.example.data.model.CoreFreshness
+import com.example.ui.CoreVersionsState
 import com.example.ui.MasqueViewModel
 import com.example.ui.components.AnimatedIconSwap
 import com.example.ui.components.directionalTabTransition
@@ -185,12 +186,15 @@ private fun MasqueVpnRoot(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
     val isLoadingApps by viewModel.isLoadingApps.collectAsStateWithLifecycle()
-    val coreReleaseState by viewModel.coreReleaseState.collectAsStateWithLifecycle()
+    val coreVersionsState by viewModel.coreVersionsState.collectAsStateWithLifecycle()
     val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
 
-    val outdatedCoreBanner = (coreReleaseState as? CoreReleaseState.Loaded)?.info?.takeIf { it.isOutdated }?.let {
-        "Ядро masque.aar устарело (${it.bundledVersion} → ${it.tagName}). Нажмите для подробностей."
-    }
+    val outdatedCoreBanner = (coreVersionsState as? CoreVersionsState.Loaded)
+        ?.statuses
+        ?.filter { it.freshness == CoreFreshness.OUTDATED }
+        ?.takeIf { it.isNotEmpty() }
+        ?.joinToString(", ") { it.name }
+        ?.let { "Устарело ядро: $it. Подробнее во вкладке «Ядро»." }
     val appUpdateBanner = (appUpdateState as? AppUpdateState.Loaded)?.info?.takeIf { it.isUpdateAvailable }?.let {
         "Доступно обновление приложения ${it.latestTag} (текущая v${it.currentVersion})."
     }
@@ -490,14 +494,13 @@ private fun MasqueVpnRoot(
 
                             MainTab.CORE -> CoreSettingsScreen(
                                 uiState = uiState,
-                                coreReleaseState = coreReleaseState,
+                                coreVersionsState = coreVersionsState,
                                 appUpdateState = appUpdateState,
                                 onThemeModeChanged = viewModel::setThemeMode,
                                 onLanguageChanged = onLanguageSelected,
                                 onCoreBackendChanged = viewModel::updateCoreBackendMode,
-                                onCheckCoreUpdates = viewModel::checkCoreUpdates,
+                                onRefreshCoreVersions = viewModel::checkCoreVersions,
                                 onCheckAppUpdates = viewModel::checkAppUpdates,
-                                onUpdateUpstreamRepo = viewModel::updateUpstreamCoreRepo,
                                 onTransportChanged = viewModel::updateTransportMode,
                                 onMtuChanged = viewModel::updateMtu,
                                 onCongestionChanged = viewModel::updateCongestionControl,

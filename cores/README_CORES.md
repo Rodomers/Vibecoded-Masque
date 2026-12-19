@@ -7,20 +7,19 @@
 | Ядро | Протоколы | Источник | Как подключить |
 |---|---|---|---|
 | **Встроенное MASQUE HTTP/2** | `MASQUE (RFC 9484)` | Встроено в `:cores` (Kotlin) | Работает всегда из коробки |
-| **Go `masque.aar`** | `MASQUE (QUIC HTTP/3 + mTLS)` | `app/libs/masque.aar` (`Next1971/masque-vpn`) | Уже встроено в проект |
 | **AmneziaWG / WireGuard** | `AmneziaWG (AWG)`, `WireGuard` | Maven Central (`com.zaneschepke:amneziawg-android:2.3.7`) | Подключается автоматически (`vpn.core.enableAmneziaWg=true`) |
-| **Xray-core (`libv2ray.aar`)** | `VLESS / Reality`, `VMess`, `Trojan`, `SS`, `WG`, `SOCKS5`, `HTTP` | GitHub Releases (`2dust/AndroidLibXrayLite`) | `./gradlew :cores:downloadVpnCores` |
+| **Xray-core (`libv2ray.aar`)** | `VLESS / Reality / mlkem768x25519plus`, `VMess`, `Trojan`, `SS`, `WG`, `SOCKS5`, `HTTP` | GitHub Releases (`2dust/AndroidLibXrayLite`) | `./gradlew :cores:downloadVpnCores` |
 | **sing-box (`libbox.aar`)** | `Hysteria2`, `TUIC v5`, `VLESS`, `VMess`, `Trojan`, `SS`, `WG` | Локальная сборка через `gomobile` или свой URL | Положить `libbox.aar` в `cores/libs/` или задать `vpn.core.singBoxAarUrl` |
 
 ## Важно про `gomobile` (`go.Seq` / `libgojni.so`)
 
-Любой `.aar`, собранный через `gomobile bind` (`libbox.aar`, `libv2ray.aar`, `masque.aar`), содержит одинаковые классы `go.Seq` и библиотеку `libgojni.so`, поэтому в один APK можно вшить **только одно** `gomobile`-ядро.
+Любой `.aar`, собранный через `gomobile bind` (`libbox.aar`, `libv2ray.aar`), содержит одинаковые классы `go.Seq` и библиотеку `libgojni.so`, поэтому в один APK можно вшить **только одно** `gomobile`-ядро.
 
 `app/build.gradle.kts` автоматически выбирает одно ядро по настройке `vpn.core.gomobileCore` в `gradle.properties`:
-- `auto` *(по умолчанию)*: `libbox.aar` → `libv2ray.aar` → `masque.aar`.
-- `singbox` / `xray` / `masque`: принудительный выбор конкретного `.aar`.
+- `auto` *(по умолчанию)*: `libv2ray.aar` (для полной поддержки VLESS `mlkem768x25519plus`) → `libbox.aar`.
+- `xray` / `singbox` / `none`: принудительный выбор конкретного `.aar` (или отключение).
 
-При этом **встроенное MASQUE HTTP/2 ядро** и **AmneziaWG/WireGuard из Maven Central** не используют `gomobile` (`libgojni.so`) и **всегда работают одновременно** с `libbox.aar` — то есть в одном APK с `libbox.aar` работают сразу все протоколы (MASQUE + AmneziaWG/WG + Hysteria2 + TUIC + VLESS/Reality + VMess + Trojan + Shadowsocks)!
+При этом **встроенное MASQUE HTTP/2 ядро** и **AmneziaWG/WireGuard из Maven Central** не используют `gomobile` (`libgojni.so`) и **всегда работают одновременно** с выбранным `.aar`.
 
 ---
 

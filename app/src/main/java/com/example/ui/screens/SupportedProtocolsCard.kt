@@ -131,7 +131,7 @@ internal fun SupportedProtocolsCard(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "AmneziaWG/WG подтягивается из Maven Central автоматически; Xray-core скачивается командой `./gradlew :cores:downloadVpnCores`.",
+                    text = "AmneziaWG/WG подтягивается из Maven Central автоматически; Xray-core (включая VLESS mlkem768x25519plus) скачивается командой `./gradlew :cores:downloadVpnCores`.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

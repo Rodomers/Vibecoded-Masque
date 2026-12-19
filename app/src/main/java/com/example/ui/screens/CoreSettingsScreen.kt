@@ -28,19 +28,17 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.SystemUpdateAlt
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.WarningAmber
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -48,6 +46,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -58,7 +57,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -76,9 +74,11 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.CongestionControl
 import com.example.data.model.CoreBackendMode
+import com.example.data.model.CoreFreshness
+import com.example.data.model.CoreVersionStatus
 import com.example.data.model.ThemeMode
 import com.example.data.model.TransportMode
-import com.example.ui.CoreReleaseState
+import com.example.ui.CoreVersionsState
 import com.example.ui.MasqueUiState
 import com.example.ui.components.AnimatedIconSwap
 import com.example.ui.components.StaggeredReveal
@@ -91,14 +91,13 @@ import kotlin.math.roundToInt
 @Composable
 fun CoreSettingsScreen(
     uiState: MasqueUiState,
-    coreReleaseState: CoreReleaseState,
+    coreVersionsState: CoreVersionsState,
     appUpdateState: AppUpdateState,
     onThemeModeChanged: (ThemeMode) -> Unit,
     onLanguageChanged: (AppLanguage) -> Unit,
     onCoreBackendChanged: (CoreBackendMode) -> Unit,
-    onCheckCoreUpdates: (String) -> Unit,
+    onRefreshCoreVersions: () -> Unit,
     onCheckAppUpdates: () -> Unit,
-    onUpdateUpstreamRepo: (String) -> Unit,
     onTransportChanged: (TransportMode) -> Unit,
     onMtuChanged: (Int) -> Unit,
     onCongestionChanged: (CongestionControl) -> Unit,
@@ -111,22 +110,16 @@ fun CoreSettingsScreen(
     onImportJsonConfig: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    var repoText by remember(uiState.coreSettings.upstreamCoreRepo) {
-        mutableStateOf(uiState.coreSettings.upstreamCoreRepo)
-    }
     var dnsText by remember(uiState.coreSettings.dnsServers) {
         mutableStateOf(uiState.coreSettings.dnsServers)
     }
     var mtuSlider by remember(uiState.coreSettings.mtu) {
         mutableFloatStateOf(uiState.coreSettings.mtu.toFloat())
     }
-    var showUpgradeGuide by remember { mutableStateOf(false) }
 
-    // Automatically check GitHub Releases once when the Core screen is opened
-    LaunchedEffect(uiState.coreSettings.upstreamCoreRepo) {
-        if (coreReleaseState is CoreReleaseState.Idle && uiState.coreSettings.upstreamCoreRepo.isNotBlank()) {
-            onCheckCoreUpdates(uiState.coreSettings.upstreamCoreRepo)
+    LaunchedEffect(Unit) {
+        if (coreVersionsState is CoreVersionsState.Idle) {
+            onRefreshCoreVersions()
         }
     }
 
@@ -299,10 +292,12 @@ fun CoreSettingsScreen(
                 }
             }
 
-            // Updatable MASQUE Core Engine Card
+            // Active Core Engine & Manual Core Selector Card
             item {
                 StaggeredReveal(index = 2) {
                     val info = uiState.coreEngineInfo
+                    val hasXray = uiState.supportedCores.any { it.id == "xray_libv2ray" && it.isBundled }
+                    val hasSingBox = uiState.supportedCores.any { it.id == "singbox_libbox" && it.isBundled }
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -311,262 +306,140 @@ fun CoreSettingsScreen(
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
                         shape = MaterialTheme.shapes.large
                     ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier.size(46.dp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Memory,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.size(24.dp)
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    modifier = Modifier.size(46.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Memory,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = info.engineName,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "${info.version} · ABI: ${info.abi}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = info.protocolSpec,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
-                            Column(modifier = Modifier.weight(1f)) {
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                info.capabilities.forEach { cap ->
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant
+                                    ) {
+                                        Text(
+                                            text = cap,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
-                                    text = info.engineName,
-                                    style = MaterialTheme.typography.titleMedium,
+                                    text = "Выбор ядра (VLESS / VMess / Trojan / SS)",
+                                    style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
-                                Text(
-                                    text = "${info.version} · ABI: ${info.abi}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = info.protocolSpec,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            info.capabilities.forEach { cap ->
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant
+                                SingleChoiceSegmentedButtonRow(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("core_backend_selector")
                                 ) {
-                                    Text(
-                                        text = cap,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = "Активное ядро туннеля",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            SingleChoiceSegmentedButtonRow(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("core_backend_selector")
-                            ) {
-                                CoreBackendMode.entries.forEachIndexed { idx, mode ->
-                                    val enabled = mode != CoreBackendMode.GOMOBILE_AAR || info.isExternalGomobileAar
-                                    SegmentedButton(
-                                        selected = uiState.coreSettings.coreBackendMode == mode,
-                                        onClick = { onCoreBackendChanged(mode) },
-                                        enabled = enabled,
-                                        shape = SegmentedButtonDefaults.itemShape(idx, CoreBackendMode.entries.size),
-                                        modifier = Modifier.testTag("core_backend_${mode.code}")
-                                    ) {
-                                        Text(mode.labelRu, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                }
-                            }
-                            Text(
-                                text = uiState.coreSettings.coreBackendMode.descriptionRu,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                        OutlinedTextField(
-                            value = repoText,
-                            onValueChange = { repoText = it },
-                            label = { Text(stringResource(R.string.core_repo_label)) },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("core_repo_input")
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Button(
-                                onClick = {
-                                    onUpdateUpstreamRepo(repoText)
-                                    onCheckCoreUpdates(repoText)
-                                },
-                                enabled = coreReleaseState !is CoreReleaseState.Loading && repoText.isNotBlank(),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("check_core_updates_button"),
-                                shape = MaterialTheme.shapes.medium
-                            ) {
-                                if (coreReleaseState is CoreReleaseState.Loading) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.onPrimary
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Filled.SystemUpdateAlt,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = stringResource(R.string.core_check_updates),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-
-                            OutlinedButton(
-                                onClick = { showUpgradeGuide = true },
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("core_upgrade_guide_button"),
-                                shape = MaterialTheme.shapes.medium
-                            ) {
-                                Text("masque.aar")
-                            }
-                        }
-
-                        // Upstream GitHub Release Status
-                        AnimatedContent(
-                            targetState = coreReleaseState,
-                            transitionSpec = { fadeIn() togetherWith fadeOut() },
-                            label = "core_release_state"
-                        ) { state ->
-                            when (state) {
-                                is CoreReleaseState.Loaded -> {
-                                    val rel = state.info
-                                    val containerColor = if (rel.isOutdated) {
-                                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f)
-                                    } else {
-                                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-                                    }
-                                    val contentColor = if (rel.isOutdated) {
-                                        MaterialTheme.colorScheme.onErrorContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSecondaryContainer
-                                    }
-                                    Surface(
-                                        shape = MaterialTheme.shapes.medium,
-                                        color = containerColor,
-                                        border = if (rel.isOutdated) {
-                                            BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f))
-                                        } else null,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("core_release_status_card")
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(12.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    CoreBackendMode.entries.forEachIndexed { idx, mode ->
+                                        val enabled = when (mode) {
+                                            CoreBackendMode.AUTO -> true
+                                            CoreBackendMode.XRAY -> hasXray
+                                            CoreBackendMode.SINGBOX -> hasSingBox
+                                        }
+                                        SegmentedButton(
+                                            selected = uiState.coreSettings.coreBackendMode == mode,
+                                            onClick = { onCoreBackendChanged(mode) },
+                                            enabled = enabled,
+                                            shape = SegmentedButtonDefaults.itemShape(idx, CoreBackendMode.entries.size),
+                                            modifier = Modifier.testTag("core_backend_${mode.code}")
                                         ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (rel.isOutdated) Icons.Filled.WarningAmber else Icons.Filled.CheckCircle,
-                                                    contentDescription = null,
-                                                    tint = if (rel.isOutdated) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                                Text(
-                                                    text = if (rel.isOutdated) {
-                                                        "Ядро masque.aar устарело (${rel.bundledVersion} → ${rel.tagName})"
-                                                    } else {
-                                                        "Ядро актуально (${rel.bundledVersion} · релиз ${rel.tagName})"
-                                                    },
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    color = contentColor
-                                                )
-                                            }
-                                            Text(
-                                                text = "${rel.repo}${if (rel.publishedAt.isNotBlank()) " · ${rel.publishedAt}" else ""}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = contentColor.copy(alpha = 0.8f)
-                                            )
-                                            Text(
-                                                text = rel.changelogSummary,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = contentColor
-                                            )
-                                            rel.aarAssetName?.let { asset ->
-                                                Text(
-                                                    text = "Артефакт ядра: $asset",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                            TextButton(
-                                                onClick = {
-                                                    runCatching {
-                                                        context.startActivity(
-                                                            Intent(Intent.ACTION_VIEW, Uri.parse(rel.htmlUrl))
-                                                        )
-                                                    }
-                                                }
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text(stringResource(R.string.core_open_release))
-                                            }
+                                            Text(mode.labelRu, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
                                 }
-                                is CoreReleaseState.Error -> {
-                                    Text(
-                                        text = state.message,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.error
-                                    )
+                                Text(
+                                    text = uiState.coreSettings.coreBackendMode.descriptionRu,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (!hasXray) {
+                                    Surface(
+                                        shape = MaterialTheme.shapes.small,
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Info,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "Ключи VLESS mlkem768x25519plus поддерживаются только в Xray-core (libv2ray.aar). В одном APK можно связать либо libv2ray.aar, либо libbox.aar.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
                                 }
-                                else -> Unit
                             }
                         }
                     }
                 }
             }
+
+            // Dedicated Read-Only Core Versions Subsection (non-MASQUE cores; status only, no update prompts)
+            item {
+                StaggeredReveal(index = 2) {
+                    CoreVersionsStatusCard(
+                        coreVersionsState = coreVersionsState,
+                        onRefresh = onRefreshCoreVersions
+                    )
+                }
             }
 
             // Isolated App Update Card (com.example.updater)
@@ -763,37 +636,166 @@ fun CoreSettingsScreen(
         }
     }
 
-    if (showUpgradeGuide) {
-        AlertDialog(
-            onDismissRequest = { showUpgradeGuide = false },
-            title = { Text(stringResource(R.string.core_upgrade_guide)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+}
+
+@Composable
+private fun CoreVersionsStatusCard(
+    coreVersionsState: CoreVersionsState,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("core_versions_status_card"),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = MaterialTheme.shapes.large
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Приложение автоматически проверяет новые релизы ядра на GitHub, однако политика безопасности Android 14+ и Google Play запрещает динамическую загрузку и исполнение нативных библиотек (.aar/.so) в обход установки APK.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = "Версии ядер",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Чтобы обновить встроенный masque.aar из github.com/Next1971/masque-vpn:",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = "1. Соберите новый masque.aar из репозитория Next1971/masque-vpn:\n   gomobile bind -target=android -o masque.aar ./mobile\n" +
-                            "2. Поместите masque.aar в app/libs/ и обновите BUNDLED_CORE_VERSION в app/build.gradle.kts.\n" +
-                            "3. Пересоберите APK — приложение автоматически снимет предупреждение об устаревании ядра.",
+                        text = "AmneziaWG, Xray-core и sing-box (только статус актуальности)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showUpgradeGuide = false }) {
-                    Text("Понятно")
+                IconButton(
+                    onClick = onRefresh,
+                    enabled = coreVersionsState !is CoreVersionsState.Loading,
+                    modifier = Modifier.testTag("refresh_core_versions_button")
+                ) {
+                    if (coreVersionsState is CoreVersionsState.Loading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = "Проверить версии ядер",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             }
-        )
+
+            AnimatedContent(
+                targetState = coreVersionsState,
+                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                label = "core_versions_content"
+            ) { state ->
+                when (state) {
+                    is CoreVersionsState.Loaded -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            state.statuses.forEach { item ->
+                                CoreVersionStatusRow(status = item)
+                            }
+                        }
+                    }
+                    is CoreVersionsState.Loading -> {
+                        Text(
+                            text = "Проверка версий…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    CoreVersionsState.Idle -> {
+                        Text(
+                            text = "Нажмите обновление, чтобы проверить актуальность ядер.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CoreVersionStatusRow(status: CoreVersionStatus) {
+    val isOutdated = status.freshness == CoreFreshness.OUTDATED
+    val bgColor = when (status.freshness) {
+        CoreFreshness.OUTDATED -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+        CoreFreshness.UP_TO_DATE -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+        CoreFreshness.NOT_BUNDLED, CoreFreshness.UNKNOWN -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+    }
+    val statusBadgeText = when (status.freshness) {
+        CoreFreshness.UP_TO_DATE -> "Актуально"
+        CoreFreshness.OUTDATED -> "Ядро устарело"
+        CoreFreshness.NOT_BUNDLED -> "Не подключено"
+        CoreFreshness.UNKNOWN -> "Нет данных"
+    }
+    val statusTint = when (status.freshness) {
+        CoreFreshness.UP_TO_DATE -> MaterialTheme.colorScheme.primary
+        CoreFreshness.OUTDATED -> MaterialTheme.colorScheme.error
+        CoreFreshness.NOT_BUNDLED, CoreFreshness.UNKNOWN -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = bgColor,
+        border = if (isOutdated) BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)) else null,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("core_version_row_${status.coreId}")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = when (status.freshness) {
+                    CoreFreshness.UP_TO_DATE -> Icons.Filled.CheckCircle
+                    CoreFreshness.OUTDATED -> Icons.Filled.WarningAmber
+                    CoreFreshness.NOT_BUNDLED, CoreFreshness.UNKNOWN -> Icons.Filled.Info
+                },
+                contentDescription = statusBadgeText,
+                tint = statusTint,
+                modifier = Modifier.size(18.dp)
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = status.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                val versionLine = buildString {
+                    append(status.sourceLabel)
+                    append(" · ")
+                    append(status.installedVersion)
+                    if (!status.latestVersion.isNullOrBlank()) {
+                        append(" (последняя: ")
+                        append(status.latestVersion)
+                        append(")")
+                    }
+                }
+                Text(
+                    text = versionLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text(
+                text = statusBadgeText,
+                style = MaterialTheme.typography.labelSmall,
+                color = statusTint
+            )
+        }
     }
 }
 

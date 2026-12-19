@@ -23,8 +23,6 @@ android {
     // Адрес GitHub-репозитория приложения для проверки новых релизов APK (формат "owner/repo" или URL).
     // Оставьте пустым "", чтобы отключить обновление приложения (например, при сборке для Google Play).
     buildConfigField("String", "APP_UPDATE_GITHUB_REPO", "\"\"")
-    // Версия ядра Next1971/masque-vpn, из которой собран app/libs/masque.aar (для предупреждения об устаревании).
-    buildConfigField("String", "BUNDLED_CORE_VERSION", "\"v2.3.0\"")
 
     val abiFilterProp = providers.gradleProperty("vpn.core.abiFilter").orElse("").get().trim()
     if (abiFilterProp.isNotBlank()) {
@@ -108,11 +106,11 @@ dependencies {
   coreLibraryDesugaring(libs.desugar.jdk.libs)
   implementation(project(":cores"))
 
-  // Gomobile AARs (masque.aar, libv2ray.aar, libbox.aar) each bundle their own `go.Seq` + `libgojni.so`,
+  // Gomobile AARs (libv2ray.aar, libbox.aar) each bundle their own `go.Seq` + `libgojni.so`,
   // so Android/Gradle can link at most ONE gomobile AAR per APK.
   // Built-in MASQUE HTTP/2 and Maven AmneziaWG/WireGuard ALWAYS remain active alongside it.
   val gomobileChoice = providers.gradleProperty("vpn.core.gomobileCore").orElse("auto").get().trim().lowercase()
-  val gomobilePrefixes = listOf("libbox", "libv2ray", "masque")
+  val gomobilePrefixes = listOf("libbox", "libv2ray")
   fun isKnownGomobileAar(file: File): Boolean {
     val lower = file.name.lowercase()
     return file.isFile && lower.endsWith(".aar") && gomobilePrefixes.any { lower == "$it.aar" || lower.startsWith("$it-") || lower.startsWith("${it}_") }
@@ -133,14 +131,12 @@ dependencies {
 
   val singBoxAar = findCoreAar("libbox")
   val xrayAar = findCoreAar("libv2ray")
-  val masqueAar = findCoreAar("masque")
 
   val selectedGomobileAar = when (gomobileChoice) {
-    "singbox", "libbox" -> singBoxAar ?: xrayAar ?: masqueAar
-    "xray", "libv2ray" -> xrayAar ?: singBoxAar ?: masqueAar
-    "masque" -> masqueAar ?: singBoxAar ?: xrayAar
+    "singbox", "libbox" -> singBoxAar ?: xrayAar
+    "xray", "libv2ray" -> xrayAar ?: singBoxAar
     "none" -> null
-    else -> singBoxAar ?: xrayAar ?: masqueAar // auto: prefer broadest protocol coverage
+    else -> xrayAar ?: singBoxAar // auto: prefer Xray-core (supports VLESS mlkem768x25519plus) or sing-box
   }
 
   if (selectedGomobileAar != null) {

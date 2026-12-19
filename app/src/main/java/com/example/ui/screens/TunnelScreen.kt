@@ -241,9 +241,9 @@ fun TunnelScreen(
                                     )
                                     Text(
                                         text = when (uiState.coreSettings.coreBackendMode) {
-                                            CoreBackendMode.GOMOBILE_AAR -> if (uiState.coreEngineInfo.isExternalGomobileAar) "masque.aar" else "HTTP/2"
-                                            CoreBackendMode.BUILTIN_H2 -> "HTTP/2"
-                                            CoreBackendMode.AUTO -> if (uiState.coreEngineInfo.isExternalGomobileAar) "Авто · aar" else "HTTP/2"
+                                            CoreBackendMode.XRAY -> "Xray"
+                                            CoreBackendMode.SINGBOX -> "sing-box"
+                                            CoreBackendMode.AUTO -> "Авто"
                                         },
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurface

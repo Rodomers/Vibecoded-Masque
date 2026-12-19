@@ -1,123 +1,171 @@
 package com.example.data.repository
 
-import com.example.BuildConfig
-import com.example.data.model.CoreReleaseInfo
+import com.example.data.model.CoreFreshness
+import com.example.data.model.CoreVersionStatus
+import com.example.data.model.SupportedCoreEntry
 import com.example.updater.SemVerComparator
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONArray
 import org.json.JSONObject
-import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
- * Queries GitHub Releases metadata (read-only) for the configured MASQUE core repository
- * so users can track new upstream gomobile/core releases without unsafe dynamic code loading.
+ * Read-only upstream version checker for all non-MASQUE VPN cores bundled or supported in `:cores`:
+ * - AmneziaWG / WireGuard (`com.zaneschepke:amneziawg-android` via Maven Central metadata)
+ * - Xray-core (`2dust/AndroidLibXrayLite` via GitHub Releases API)
+ * - sing-box (`singbox-android/libbox` via GitHub Releases API, fallback `SagerNet/sing-box`)
+ *
+ * Intentionally never prompts to download or dynamically update native `.aar` / `.so` binaries.
  */
 class CoreUpdateChecker {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
         .build()
 
-    suspend fun fetchLatestRelease(repoInput: String): Result<CoreReleaseInfo> = withContext(Dispatchers.IO) {
-        runCatching {
-            val normalizedRepo = normalizeGithubRepo(repoInput)
-            val apiUrl = "https://api.github.com/repos/$normalizedRepo/releases/latest"
+    suspend fun checkAllCoreVersions(
+        supportedCores: List<SupportedCoreEntry>
+    ): List<CoreVersionStatus> = coroutineScope {
+        val byId = supportedCores.associateBy { it.id }
 
-            val request = Request.Builder()
-                .url(apiUrl)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "MasqueVPN-Android/1.0")
-                .get()
-                .build()
-
-            client.newCall(request).execute().use { response ->
-                if (response.code == 404) {
-                    // Repository might have tags/commits without a published Release yet; check repo metadata
-                    return@runCatching fetchFallbackRepoInfo(normalizedRepo)
-                }
-                if (!response.isSuccessful) {
-                    throw IOException("GitHub API вернул HTTP ${response.code}")
-                }
-                val body = response.body?.string().orEmpty()
-                val json = JSONObject(body)
-
-                val assets = json.optJSONArray("assets") ?: JSONArray()
-                var aarAsset: String? = null
-                for (i in 0 until assets.length()) {
-                    val assetName = assets.optJSONObject(i)?.optString("name").orEmpty()
-                    if (assetName.endsWith(".aar", ignoreCase = true) || assetName.contains("android", ignoreCase = true)) {
-                        aarAsset = assetName
-                        break
-                    }
-                }
-
-                val remoteTag = json.optString("tag_name").ifBlank { "latest" }
-                val bundled = BuildConfig.BUNDLED_CORE_VERSION
-                CoreReleaseInfo(
-                    repo = normalizedRepo,
-                    tagName = remoteTag,
-                    releaseName = json.optString("name").ifBlank { remoteTag },
-                    publishedAt = json.optString("published_at").take(10),
-                    htmlUrl = json.optString("html_url").ifBlank { "https://github.com/$normalizedRepo/releases" },
-                    changelogSummary = json.optString("body").trim().take(280).ifBlank {
-                        "Обновление ядра MASQUE CONNECT-IP."
-                    },
-                    aarAssetName = aarAsset,
-                    bundledVersion = bundled,
-                    isOutdated = SemVerComparator.isNewer(remoteTag, bundled)
-                )
-            }
-        }
-    }
-
-    private fun fetchFallbackRepoInfo(normalizedRepo: String): CoreReleaseInfo {
-        val repoRequest = Request.Builder()
-            .url("https://api.github.com/repos/$normalizedRepo")
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "MasqueVPN-Android/1.0")
-            .get()
-            .build()
-
-        client.newCall(repoRequest).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IOException("Репозиторий $normalizedRepo недоступен (HTTP ${resp.code})")
-            }
-            val json = JSONObject(resp.body?.string().orEmpty())
-            val defaultBranch = json.optString("default_branch").ifBlank { "main" }
-            val pushedAt = json.optString("pushed_at").take(10)
-            val bundled = BuildConfig.BUNDLED_CORE_VERSION
-            return CoreReleaseInfo(
-                repo = normalizedRepo,
-                tagName = "branch:$defaultBranch",
-                releaseName = "Ветка $defaultBranch (без GitHub Release)",
-                publishedAt = pushedAt,
-                htmlUrl = json.optString("html_url").ifBlank { "https://github.com/$normalizedRepo" },
-                changelogSummary = json.optString("description").ifBlank {
-                    "Соберите masque.aar из исходного кода ветки $defaultBranch с помощью gomobile bind."
-                },
-                aarAssetName = null,
-                bundledVersion = bundled,
-                isOutdated = false
+        val awgDeferred = async(Dispatchers.IO) {
+            val entry = byId["amneziawg_go"]
+            val installed = entry?.versionLabel?.takeIf { it.isNotBlank() } ?: "2.3.7"
+            val bundled = entry?.isBundled == true
+            val latest = fetchMavenLatestVersion(AMNEZIAWG_MAVEN_METADATA_URL)
+            buildStatus(
+                coreId = "amneziawg_go",
+                name = "AmneziaWG / WireGuard",
+                sourceLabel = "Maven Central",
+                installedVersion = installed,
+                latestVersion = latest,
+                isBundled = bundled,
+                comparableInstalledVersion = installed
             )
         }
+
+        val xrayDeferred = async(Dispatchers.IO) {
+            val entry = byId["xray_libv2ray"]
+            val bundled = entry?.isBundled == true
+            val installed = if (bundled) {
+                entry.versionLabel.takeIf { it.isNotBlank() } ?: "v26.12.11"
+            } else {
+                "не подключено"
+            }
+            val latest = fetchGithubLatestTag(XRAY_RELEASES_API)
+            buildStatus(
+                coreId = "xray_libv2ray",
+                name = "Xray-core (libv2ray.aar)",
+                sourceLabel = "GitHub Releases",
+                installedVersion = installed,
+                latestVersion = latest,
+                isBundled = bundled,
+                comparableInstalledVersion = installed.takeIf { bundled }
+            )
+        }
+
+        val singBoxDeferred = async(Dispatchers.IO) {
+            val entry = byId["singbox_libbox"]
+            val bundled = entry?.isBundled == true
+            // Do NOT call Libbox.version() eagerly in the UI process (would load libgojni.so).
+            val installed = if (bundled) "подключено (libbox)" else "не подключено"
+            val latest = fetchGithubLatestTag(SINGBOX_LIBBOX_RELEASES_API)
+                ?: fetchGithubLatestTag(SINGBOX_UPSTREAM_RELEASES_API)
+            buildStatus(
+                coreId = "singbox_libbox",
+                name = "sing-box (libbox.aar)",
+                sourceLabel = "GitHub Releases",
+                installedVersion = installed,
+                latestVersion = latest,
+                isBundled = bundled,
+                // Without eager Libbox.version(), we can't safely SemVer-compare an unversioned local libbox.aar
+                comparableInstalledVersion = null
+            )
+        }
+
+        listOf(awgDeferred.await(), xrayDeferred.await(), singBoxDeferred.await())
     }
 
-    fun normalizeGithubRepo(raw: String): String {
-        val cleaned = raw.trim()
-            .removePrefix("https://github.com/")
-            .removePrefix("http://github.com/")
-            .removePrefix("github.com/")
-            .removeSuffix(".git")
-            .trim('/')
-        val parts = cleaned.split("/")
-        if (parts.size < 2 || !parts[0].matches(Regex("^[A-Za-z0-9_.-]+$")) || !parts[1].matches(Regex("^[A-Za-z0-9_.-]+$"))) {
-            throw IllegalArgumentException("Укажите репозиторий в формате owner/repo (например, Next1971/masque-vpn)")
+    private fun buildStatus(
+        coreId: String,
+        name: String,
+        sourceLabel: String,
+        installedVersion: String,
+        latestVersion: String?,
+        isBundled: Boolean,
+        comparableInstalledVersion: String?
+    ): CoreVersionStatus {
+        val freshness = when {
+            !isBundled -> CoreFreshness.NOT_BUNDLED
+            latestVersion.isNullOrBlank() -> CoreFreshness.UNKNOWN
+            comparableInstalledVersion.isNullOrBlank() -> CoreFreshness.UNKNOWN
+            SemVerComparator.isNewer(latestVersion, comparableInstalledVersion) -> CoreFreshness.OUTDATED
+            else -> CoreFreshness.UP_TO_DATE
         }
-        return "${parts[0]}/${parts[1]}"
+        return CoreVersionStatus(
+            coreId = coreId,
+            name = name,
+            sourceLabel = sourceLabel,
+            installedVersion = installedVersion,
+            latestVersion = latestVersion,
+            isBundled = isBundled,
+            freshness = freshness
+        )
+    }
+
+    private suspend fun fetchMavenLatestVersion(url: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "VbPN-Android/1.0")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                parseMavenReleaseVersion(resp.body?.string().orEmpty())
+            }
+        }.getOrNull()
+    }
+
+    private suspend fun fetchGithubLatestTag(url: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "VbPN-Android/1.0")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val json = JSONObject(resp.body?.string().orEmpty())
+                json.optString("tag_name").trim().takeIf { it.isNotBlank() }
+            }
+        }.getOrNull()
+    }
+
+    companion object {
+        const val AMNEZIAWG_MAVEN_METADATA_URL =
+            "https://repo1.maven.org/maven2/com/zaneschepke/amneziawg-android/maven-metadata.xml"
+        const val XRAY_RELEASES_API =
+            "https://api.github.com/repos/2dust/AndroidLibXrayLite/releases/latest"
+        const val SINGBOX_LIBBOX_RELEASES_API =
+            "https://api.github.com/repos/singbox-android/libbox/releases/latest"
+        const val SINGBOX_UPSTREAM_RELEASES_API =
+            "https://api.github.com/repos/SagerNet/sing-box/releases/latest"
+
+        /**
+         * Extracts `<release>` (falling back to `<latest>`) from standard Maven metadata XML.
+         */
+        fun parseMavenReleaseVersion(xml: String): String? {
+            val release = Regex("""<release>\s*([^<\s]+)\s*</release>""").find(xml)?.groupValues?.getOrNull(1)
+            if (!release.isNullOrBlank()) return release.trim()
+            val latest = Regex("""<latest>\s*([^<\s]+)\s*</latest>""").find(xml)?.groupValues?.getOrNull(1)
+            return latest?.trim()?.takeIf { it.isNotBlank() }
+        }
     }
 }

@@ -95,7 +95,7 @@
     <string name="core_active_engine">Active Core</string>
     <string name="core_check_updates">Check updates</string>
     <string name="core_open_release">Open release</string>
-    <string name="core_upgrade_guide">How to update core (masque.aar)</string>
+    <string name="core_upgrade_guide">Core versions</string>
     <string name="core_repo_label">GitHub core repository (owner/repo)</string>
     <string name="settings_transport_title">MASQUE Transport</string>
     <string name="settings_mtu_title">MTU Size</string>

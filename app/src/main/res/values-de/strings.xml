@@ -95,7 +95,7 @@
     <string name="core_active_engine">Aktiver Kern</string>
     <string name="core_check_updates">Updates prüfen</string>
     <string name="core_open_release">Release öffnen</string>
-    <string name="core_upgrade_guide">Kern aktualisieren (masque.aar)</string>
+    <string name="core_upgrade_guide">Kernversionen</string>
     <string name="core_repo_label">GitHub Kern-Repository (owner/repo)</string>
     <string name="settings_transport_title">MASQUE-Transport</string>
     <string name="settings_mtu_title">MTU-Größe</string>

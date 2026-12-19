@@ -224,19 +224,13 @@ class SingBoxLibboxCoreEngine private constructor(
 
         val useModernApi = newCommandServerMethod != null
 
-        // Warn clearly if a VLESS link uses Xray-only post-quantum encryption (mlkem768x25519plus) on sing-box
-        val metaJson = runCatching {
-            if (profile.protocolMetaJson.isNotBlank()) org.json.JSONObject(profile.protocolMetaJson) else null
-        }.getOrNull()
-        val vlessEnc = metaJson?.optString("encryption").orEmpty().trim()
-        if (profile.vpnProtocol == com.example.data.model.VpnProtocol.VLESS &&
-            vlessEnc.isNotBlank() &&
-            !vlessEnc.equals("none", ignoreCase = true)
-        ) {
-            callbacks.onLog(
-                LogLevel.WARN,
-                "VLESS использует Xray-шифрование ($vlessEnc). sing-box поддерживает только encryption=none — для постквантового VLESS используйте Xray-core (libv2ray.aar)."
+        // Fail fast with a clear message if a VLESS link uses Xray-only post-quantum encryption (mlkem768x25519plus)
+        val vlessEnc = HybridMasqueCoreEngine.extractVlessEncryption(profile)
+        if (vlessEnc.isNotBlank()) {
+            callbacks.onError(
+                "VLESS использует Xray-шифрование ($vlessEnc). sing-box поддерживает только encryption=none — для постквантового VLESS (mlkem768x25519plus) переключитесь на Xray-core (libv2ray.aar)."
             )
+            return@withContext
         }
 
         running.set(true)
@@ -556,16 +550,23 @@ class AmneziaWgCoreEngine private constructor(
             initOkHttpPlatformContext()
         }
         val resolvedIni = resolveEndpointInIni(rawIni, profile.serverHost, profile.serverPort, callbacks)
+        val droppedKeys = mutableListOf<String>()
         val nativeConfigString = try {
-            prepareNativeConfigString(resolvedIni, callbacks)
+            prepareNativeConfigString(resolvedIni, callbacks, droppedKeys)
         } catch (t: Throwable) {
             val root = unwrapInvocationError(t)
             callbacks.onError("Ошибка разбора конфига ${profile.vpnProtocol.displayName}: ${root.message ?: root.javaClass.simpleName}")
             return@withContext
         }
 
-        // Log non-secret config summary to aid troubleshooting
+        // Log non-secret config summary (and any unsupported keys dropped) to aid troubleshooting
         callbacks.onLog(LogLevel.INFO, summarizeSanitizedIni(nativeConfigString))
+        if (droppedKeys.isNotEmpty()) {
+            callbacks.onLog(
+                LogLevel.WARN,
+                "Ядро amneziawg-android ${BuildConfig.AMNEZIAWG_VERSION} не поддерживает поля: ${droppedKeys.distinct().joinToString(", ")}. Если сервер использует AWG 3.0, рукопожатие не пройдёт."
+            )
+        }
 
         // 2. Establish Android TUN interface
         val tunPfd = tunFactory.establishTun(
@@ -697,9 +698,14 @@ class AmneziaWgCoreEngine private constructor(
                     callbacks.onLog(LogLevel.SUCCESS, "Рукопожатие AmneziaWG с сервером успешно установлено")
                 } else if (!handshakeLogged && !noHandshakeWarned && elapsedSec >= 12) {
                     noHandshakeWarned = true
+                    val droppedHint = if (droppedKeys.isNotEmpty()) {
+                        " Пропущены поля: ${droppedKeys.distinct().joinToString(", ")}."
+                    } else {
+                        " Если UAPI совпадает с официальным клиентом, проблема может быть в совместимости wgtunnel/amneziawg-android ${BuildConfig.AMNEZIAWG_VERSION} с сервером."
+                    }
                     callbacks.onLog(
                         LogLevel.WARN,
-                        "За 12с не получено рукопожатие от сервера (TX=${curTx} Б, RX=0 Б). Проверьте UDP-доступность, а также совпадение AWG UAPI выше с официальным клиентом."
+                        "За 12с не получено рукопожатие от сервера (TX=${curTx} Б, RX=0 Б). Проверьте UDP-доступность и совпадение параметров AWG.$droppedHint"
                     )
                 }
                 callbacks.onStatsUpdated(
@@ -849,8 +855,13 @@ class AmneziaWgCoreEngine private constructor(
      *   (matching `org.amnezia.awg.backend.GoBackend.configureAndStartTunnel` -> `toAwgQuickStringResolved`).
      * - Classic `com.wireguard.android.backend.GoBackend.wgTurnOn` expects UAPI key=value format (`toWgUserspaceString`).
      */
-    private fun prepareNativeConfigString(resolvedIni: String, callbacks: CoreEventCallbacks): String {
-        val sanitizedIni = filterSupportedIniKeys(resolvedIni)
+    private fun prepareNativeConfigString(
+        resolvedIni: String,
+        callbacks: CoreEventCallbacks,
+        droppedKeysOut: MutableList<String>
+    ): String {
+        val (sanitizedIni, dropped) = filterSupportedIniKeys(resolvedIni)
+        droppedKeysOut.addAll(dropped)
         // org.amnezia.awg.config.Attribute.LINE_PATTERN truncates values at '#'.
         // If any obfuscation CPS string (I1..I5) contains '#', pass the sanitized INI directly to libam-go.so.
         if (hasHashInCpsPacket(sanitizedIni)) {
@@ -917,71 +928,7 @@ class AmneziaWgCoreEngine private constructor(
         }
     }
 
-    private fun filterSupportedIniKeys(rawIni: String): String {
-        val canonicalInterface = mapOf(
-            "privatekey" to "PrivateKey",
-            "address" to "Address",
-            "dns" to "DNS",
-            "mtu" to "MTU",
-            "listenport" to "ListenPort",
-            "jc" to "Jc",
-            "jmin" to "Jmin",
-            "jmax" to "Jmax",
-            "s1" to "S1",
-            "s2" to "S2",
-            "s3" to "S3",
-            "s4" to "S4",
-            "h1" to "H1",
-            "h2" to "H2",
-            "h3" to "H3",
-            "h4" to "H4",
-            "i1" to "I1",
-            "i2" to "I2",
-            "i3" to "I3",
-            "i4" to "I4",
-            "i5" to "I5",
-            "j1" to "J1",
-            "j2" to "J2",
-            "j3" to "J3",
-            "itime" to "Itime"
-        )
-        val canonicalPeer = mapOf(
-            "publickey" to "PublicKey",
-            "presharedkey" to "PreSharedKey",
-            "endpoint" to "Endpoint",
-            "allowedips" to "AllowedIPs",
-            "persistentkeepalive" to "PersistentKeepalive"
-        )
-        var section = ""
-        return buildString {
-            rawIni.lineSequence().forEach { line ->
-                val trimmed = line.trim()
-                when {
-                    trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith(";") -> Unit
-                    trimmed.startsWith("[") && trimmed.endsWith("]") -> {
-                        section = trimmed.substring(1, trimmed.length - 1).trim().lowercase()
-                        when (section) {
-                            "interface" -> appendLine("[Interface]")
-                            "peer" -> appendLine("[Peer]")
-                            else -> appendLine(trimmed)
-                        }
-                    }
-                    trimmed.contains("=") -> {
-                        val keyLower = trimmed.substringBefore("=").trim().lowercase()
-                        val value = trimmed.substringAfter("=").trim()
-                        val canonicalKey = when (section) {
-                            "interface" -> canonicalInterface[keyLower]
-                            "peer" -> canonicalPeer[keyLower]
-                            else -> null
-                        }
-                        if (canonicalKey != null && value.isNotEmpty()) {
-                            appendLine("$canonicalKey = $value")
-                        }
-                    }
-                }
-            }
-        }
-    }
+    private fun filterSupportedIniKeys(rawIni: String): Pair<String, List<String>> = filterAwgIniKeys(rawIni)
 
     companion object {
         const val MAVEN_ARTIFACT = "com.zaneschepke:amneziawg-android:2.3.7"
@@ -1000,6 +947,84 @@ class AmneziaWgCoreEngine private constructor(
             if (wg != null) return AmneziaWgCoreEngine(context.applicationContext, wg, isAmneziaFork = false)
 
             return null
+        }
+
+        fun filterAwgIniKeys(rawIni: String): Pair<String, List<String>> {
+            val canonicalInterface = mapOf(
+                "privatekey" to "PrivateKey",
+                "private_key" to "PrivateKey",
+                "address" to "Address",
+                "dns" to "DNS",
+                "mtu" to "MTU",
+                "listenport" to "ListenPort",
+                "listen_port" to "ListenPort",
+                "jc" to "Jc",
+                "jmin" to "Jmin",
+                "jmax" to "Jmax",
+                "s1" to "S1",
+                "s2" to "S2",
+                "s3" to "S3",
+                "s4" to "S4",
+                "h1" to "H1",
+                "h2" to "H2",
+                "h3" to "H3",
+                "h4" to "H4",
+                "i1" to "I1",
+                "i2" to "I2",
+                "i3" to "I3",
+                "i4" to "I4",
+                "i5" to "I5"
+            )
+            val canonicalPeer = mapOf(
+                "publickey" to "PublicKey",
+                "public_key" to "PublicKey",
+                "presharedkey" to "PreSharedKey",
+                "preshared_key" to "PreSharedKey",
+                "pre_shared_key" to "PreSharedKey",
+                "psk" to "PreSharedKey",
+                "endpoint" to "Endpoint",
+                "allowedips" to "AllowedIPs",
+                "allowed_ips" to "AllowedIPs",
+                "persistentkeepalive" to "PersistentKeepalive",
+                "persistent_keepalive" to "PersistentKeepalive",
+                "persistent_keepalive_interval" to "PersistentKeepalive"
+            )
+            // Known AWG 3.0 / extended fields absent in amneziawg-android 2.3.7 libam-go.so
+            val droppedKeys = mutableListOf<String>()
+            var section = ""
+            val filtered = buildString {
+                rawIni.lineSequence().forEach { line ->
+                    val trimmed = line.trim()
+                    when {
+                        trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith(";") -> Unit
+                        trimmed.startsWith("[") && trimmed.endsWith("]") -> {
+                            section = trimmed.substring(1, trimmed.length - 1).trim().lowercase()
+                            when (section) {
+                                "interface" -> appendLine("[Interface]")
+                                "peer" -> appendLine("[Peer]")
+                                else -> appendLine(trimmed)
+                            }
+                        }
+                        trimmed.contains("=") -> {
+                            val rawKey = trimmed.substringBefore("=").trim()
+                            val keyLower = rawKey.lowercase()
+                            val value = trimmed.substringAfter("=").trim()
+                            val canonicalKey = when (section) {
+                                "interface" -> canonicalInterface[keyLower]
+                                "peer" -> canonicalPeer[keyLower]
+                                else -> null
+                            }
+                            if (canonicalKey != null && value.isNotEmpty()) {
+                                appendLine("$canonicalKey = $value")
+                            } else if (value.isNotEmpty() && section in setOf("interface", "peer")) {
+                                // Only record key name — NEVER record values (could contain secrets)
+                                droppedKeys.add(rawKey)
+                            }
+                        }
+                    }
+                }
+            }
+            return filtered to droppedKeys
         }
 
         fun hasHashInCpsPacket(ini: String): Boolean {

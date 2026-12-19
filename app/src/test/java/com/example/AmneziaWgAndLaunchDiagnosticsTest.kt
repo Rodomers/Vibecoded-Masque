@@ -5,8 +5,10 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.core.AmneziaWgCoreEngine
 import com.example.core.GoNativeRuntimeGuard
+import com.example.core.HybridMasqueCoreEngine
 import com.example.core.TunParams
 import com.example.core.VpnProfileSpec
+import com.example.data.repository.CoreUpdateChecker
 import com.example.data.local.MasqueDatabase
 import com.example.data.local.MasqueProfileEntity
 import com.example.data.local.SubscriptionEntity
@@ -190,9 +192,91 @@ class AmneziaWgAndLaunchDiagnosticsTest {
             VpnProcessIpc.requiredGoFamilyForProfile(masqueH2, autoSettings)
         )
         assertEquals(
-            GoNativeRuntimeGuard.GoRuntimeFamily.GOMOBILE_LIBGOJNI,
+            GoNativeRuntimeGuard.GoRuntimeFamily.NONE,
             VpnProcessIpc.requiredGoFamilyForProfile(masqueMtls, autoSettings)
         )
+    }
+
+    @Test
+    fun `CoreBackendMode migration and VLESS mlkem768x25519plus detection work accurately`() {
+        assertEquals(CoreBackendMode.AUTO, CoreBackendMode.fromCode("aar"))
+        assertEquals(CoreBackendMode.AUTO, CoreBackendMode.fromCode("builtin"))
+        assertEquals(CoreBackendMode.AUTO, CoreBackendMode.fromCode("auto"))
+        assertEquals(CoreBackendMode.XRAY, CoreBackendMode.fromCode("xray"))
+        assertEquals(CoreBackendMode.XRAY, CoreBackendMode.fromCode("libv2ray"))
+        assertEquals(CoreBackendMode.SINGBOX, CoreBackendMode.fromCode("singbox"))
+        assertEquals(CoreBackendMode.SINGBOX, CoreBackendMode.fromCode("libbox"))
+
+        val vlessNone = VpnProfileSpec(
+            stableKey = "v1",
+            name = "VLESS plain",
+            protocol = VpnProtocol.VLESS.code,
+            serverHost = "example.com",
+            serverPort = 443,
+            protocolMetaJson = """{"encryption":"none"}"""
+        )
+        val vlessMlkem = VpnProfileSpec(
+            stableKey = "v2",
+            name = "VLESS mlkem",
+            protocol = VpnProtocol.VLESS.code,
+            serverHost = "example.com",
+            serverPort = 443,
+            protocolMetaJson = """{"encryption":"mlkem768x25519plus.native.0rtt.abcdef"}"""
+        )
+        val vlessMlkemJson = VpnProfileSpec(
+            stableKey = "v3",
+            name = "VLESS json mlkem",
+            protocol = VpnProtocol.VLESS.code,
+            serverHost = "example.com",
+            serverPort = 443,
+            protocolMetaJson = """{"rawOutbound":{"settings":{"vnext":[{"users":[{"encryption":"mlkem768x25519plus.xorpub.600s.xyz"}]}]}}}"""
+        )
+        assertFalse(HybridMasqueCoreEngine.isMlkemVless(vlessNone))
+        assertTrue(HybridMasqueCoreEngine.isMlkemVless(vlessMlkem))
+        assertTrue(HybridMasqueCoreEngine.extractVlessEncryption(vlessMlkem).startsWith("mlkem768x25519plus"))
+        assertTrue(HybridMasqueCoreEngine.isMlkemVless(vlessMlkemJson))
+    }
+
+    @Test
+    fun `AmneziaWgCoreEngine normalizes PSK aliases and reports dropped AWG 3_0 key names`() {
+        val rawIni = """
+            [Interface]
+            PrivateKey = PRIV_VAL
+            Jc = 3
+            HeaderProtectionKey = SECRET_HP_KEY
+            J1 = <r 64>
+            [Peer]
+            PublicKey = PUB_VAL
+            preshared_key = PSK_VAL
+            Endpoint = 150.241.86.211:33819
+        """.trimIndent()
+        val (filtered, dropped) = AmneziaWgCoreEngine.filterAwgIniKeys(rawIni)
+        assertTrue(filtered.contains("PreSharedKey = PSK_VAL"))
+        assertEquals(listOf("HeaderProtectionKey", "J1"), dropped)
+        assertFalse(dropped.contains("SECRET_HP_KEY"))
+    }
+
+    @Test
+    fun `CoreUpdateChecker parses Maven Central metadata release and latest tags`() {
+        val xmlRelease = """
+            <metadata>
+              <versioning>
+                <latest>2.5.0</latest>
+                <release>2.4.1</release>
+              </versioning>
+            </metadata>
+        """.trimIndent()
+        assertEquals("2.4.1", CoreUpdateChecker.parseMavenReleaseVersion(xmlRelease))
+
+        val xmlLatestOnly = """
+            <metadata>
+              <versioning>
+                <latest>2.5.0</latest>
+              </versioning>
+            </metadata>
+        """.trimIndent()
+        assertEquals("2.5.0", CoreUpdateChecker.parseMavenReleaseVersion(xmlLatestOnly))
+        assertNull(CoreUpdateChecker.parseMavenReleaseVersion("<metadata/>"))
     }
 
     @Test
