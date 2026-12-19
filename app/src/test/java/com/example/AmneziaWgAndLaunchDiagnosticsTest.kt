@@ -73,6 +73,66 @@ class AmneziaWgAndLaunchDiagnosticsTest {
     }
 
     @Test
+    fun `convertAwgIniToUapi converts base64 keys to hex and strips Quick-only keys`() {
+        val privBytes = ByteArray(32) { (it + 1).toByte() }
+        val pubBytes = ByteArray(32) { (it + 40).toByte() }
+        val pskBytes = ByteArray(32) { (it + 80).toByte() }
+        val privB64 = java.util.Base64.getEncoder().encodeToString(privBytes)
+        val pubB64 = java.util.Base64.getEncoder().encodeToString(pubBytes)
+        val pskB64 = java.util.Base64.getEncoder().encodeToString(pskBytes)
+        val expectedPrivHex = privBytes.joinToString("") { "%02x".format(it) }
+        val expectedPubHex = pubBytes.joinToString("") { "%02x".format(it) }
+        val expectedPskHex = pskBytes.joinToString("") { "%02x".format(it) }
+
+        val ini = """
+            [Interface]
+            Address = 10.8.1.2/32
+            DNS = 1.1.1.1, 8.8.8.8
+            MTU = 1360
+            PrivateKey = $privB64
+            Jc = 3
+            Jmin = 59
+            Jmax = 209
+            S1 = 128
+            S2 = 85
+            S3 = 49
+            S4 = 13
+            H1 = 10308412
+            H2 = 735754078
+            H3 = 1197959864
+            H4 = 1775864312
+            I1 = <r 231>
+
+            [Peer]
+            PublicKey = $pubB64
+            PreSharedKey = $pskB64
+            Endpoint = 150.241.86.211:33819
+            AllowedIPs = 0.0.0.0/0, ::/0
+            PersistentKeepalive = 25
+        """.trimIndent()
+
+        val uapi = AmneziaWgCoreEngine.convertAwgIniToUapi(ini)
+        assertFalse(uapi.contains("[Interface]"))
+        assertFalse(uapi.contains("[Peer]"))
+        assertFalse(uapi.contains("address="))
+        assertFalse(uapi.contains("dns="))
+        assertFalse(uapi.contains("mtu="))
+        assertTrue(uapi.contains("private_key=$expectedPrivHex"))
+        assertTrue(uapi.contains("jc=3"))
+        assertTrue(uapi.contains("s3=49"))
+        assertTrue(uapi.contains("s4=13"))
+        assertTrue(uapi.contains("h1=10308412"))
+        assertTrue(uapi.contains("i1=<r 231>"))
+        assertTrue(uapi.contains("replace_peers=true"))
+        assertTrue(uapi.contains("public_key=$expectedPubHex"))
+        assertTrue(uapi.contains("preshared_key=$expectedPskHex"))
+        assertTrue(uapi.contains("endpoint=150.241.86.211:33819"))
+        assertTrue(uapi.contains("allowed_ip=0.0.0.0/0"))
+        assertTrue(uapi.contains("allowed_ip=::/0"))
+        assertTrue(uapi.contains("persistent_keepalive_interval=25"))
+    }
+
+    @Test
     fun `VpnProcessIpc StartPayload and RuntimeSnapshot round-trip with 250 split apps`() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val pkgs = (1..250).map { "com.example.splitapp$it" }

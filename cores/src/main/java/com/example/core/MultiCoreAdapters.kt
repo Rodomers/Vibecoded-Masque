@@ -583,8 +583,8 @@ class AmneziaWgCoreEngine private constructor(
         }
         val resolvedIni = resolveEndpointInIni(rawIni, profile.serverHost, profile.serverPort, callbacks)
         val droppedKeys = mutableListOf<String>()
-        val nativeConfigString = try {
-            prepareNativeConfigString(resolvedIni, callbacks, droppedKeys)
+        val preparedConfigs = try {
+            prepareNativeConfigs(resolvedIni, callbacks, droppedKeys)
         } catch (t: Throwable) {
             val root = unwrapInvocationError(t)
             callbacks.onError("Ошибка разбора конфига ${profile.vpnProtocol.displayName}: ${root.message ?: root.javaClass.simpleName}")
@@ -592,7 +592,7 @@ class AmneziaWgCoreEngine private constructor(
         }
 
         // Log non-secret config summary (and any unsupported keys dropped) to aid troubleshooting
-        callbacks.onLog(LogLevel.INFO, summarizeSanitizedIni(nativeConfigString))
+        callbacks.onLog(LogLevel.INFO, summarizeSanitizedIni(preparedConfigs.quickIni))
         if (droppedKeys.isNotEmpty()) {
             callbacks.onLog(
                 LogLevel.WARN,
@@ -653,35 +653,53 @@ class AmneziaWgCoreEngine private constructor(
                 it.name == "wgTurnOn" && it.parameterTypes.size == 3
             }?.apply { isAccessible = true }
 
+            val selectedMethodLabel: String
+            val selectedFormatLabel: String
             val handle = when {
                 awgTurnOn4 != null -> {
-                    // Match org.amnezia.awg.backend.GoBackend.configureAndStartTunnel:
-                    // pass appContext.dataDir and clear any stale unix socket left by a previous process.
+                    // 4-arg fork signature expects Quick INI + uapiDir
+                    selectedMethodLabel = "awgTurnOn(4)"
+                    selectedFormatLabel = "Quick INI"
                     val uapiDirFile = runCatching { appContext.dataDir }.getOrElse { appContext.filesDir }
                     runCatching { File(uapiDirFile, "awg0.sock").delete() }
                     runCatching { File(uapiDirFile, "wireguard/awg0.sock").delete() }
+                    callbacks.onLog(LogLevel.INFO, "Передача конфига в $selectedMethodLabel ($selectedFormatLabel)")
                     tunFactory.onTunDetached(tunPfd)
                     val detachedFd = tunPfd.detachFd()
                     fdDetached = true
-                    (awgTurnOn4.invoke(null, "awg0", detachedFd, nativeConfigString, uapiDirFile.absolutePath) as? Number)?.toInt() ?: -1
+                    (awgTurnOn4.invoke(null, "awg0", detachedFd, preparedConfigs.quickIni, uapiDirFile.absolutePath) as? Number)?.toInt() ?: -1
                 }
                 awgTurnOn3 != null -> {
+                    // Official `amnezia-vpn/amneziawg-android` passes settings directly to Go's IpcSet (UAPI format!)
+                    selectedMethodLabel = "awgTurnOn(3)"
+                    selectedFormatLabel = "UAPI (${preparedConfigs.uapiSource})"
+                    callbacks.onLog(LogLevel.INFO, "Передача конфига в $selectedMethodLabel ($selectedFormatLabel)")
+                    callbacks.onLog(LogLevel.INFO, summarizeAwgUapiState(preparedConfigs.uapi))
                     tunFactory.onTunDetached(tunPfd)
                     val detachedFd = tunPfd.detachFd()
                     fdDetached = true
-                    (awgTurnOn3.invoke(null, "awg0", detachedFd, nativeConfigString) as? Number)?.toInt() ?: -1
+                    (awgTurnOn3.invoke(null, "awg0", detachedFd, preparedConfigs.uapi) as? Number)?.toInt() ?: -1
                 }
                 wgTurnOn != null -> {
+                    // Classic `wireguard-android` expects UAPI format
+                    selectedMethodLabel = "wgTurnOn(3)"
+                    selectedFormatLabel = "UAPI (${preparedConfigs.uapiSource})"
+                    callbacks.onLog(LogLevel.INFO, "Передача конфига в $selectedMethodLabel ($selectedFormatLabel)")
+                    callbacks.onLog(LogLevel.INFO, summarizeAwgUapiState(preparedConfigs.uapi))
                     tunFactory.onTunDetached(tunPfd)
                     val detachedFd = tunPfd.detachFd()
                     fdDetached = true
-                    (wgTurnOn.invoke(null, "wg0", detachedFd, nativeConfigString) as? Number)?.toInt() ?: -1
+                    (wgTurnOn.invoke(null, "wg0", detachedFd, preparedConfigs.uapi) as? Number)?.toInt() ?: -1
                 }
                 else -> throw IllegalStateException("Не найден метод awgTurnOn/wgTurnOn в ${initializedClass.name}")
             }
 
             if (handle < 0) {
-                throw IllegalStateException("Ядро AmneziaWG/WireGuard вернуло код ошибки $handle (проверьте ключи, Endpoint и параметры Jc/S1-S4/H1-H4/I1)")
+                throw IllegalStateException(
+                    "Ядро AmneziaWG/WireGuard вернуло код ошибки $handle " +
+                        "($selectedMethodLabel, $selectedFormatLabel${if (!coreVersion.isNullOrBlank()) ", ядро=$coreVersion" else ""}). " +
+                        "Проверьте ключи, Endpoint и совместимость параметров Jc/S1-S4/H1-H4/I1 с версией amneziawg.aar."
+                )
             }
             activeTunnelHandle = handle
             val (v4Protected, v6Protected) = protectActiveSockets(initializedClass, handle, protector)
@@ -952,84 +970,119 @@ class AmneziaWgCoreEngine private constructor(
         }
     }
 
+    private data class PreparedAwgConfigs(
+        val quickIni: String,
+        val uapi: String,
+        val uapiSource: String
+    )
+
     /**
-     * Prepares the exact config string expected by the active native backend:
-     * - Official `amnezia-vpn/amneziawg-android` (`org.amnezia.awg.backend.GoBackend.awgTurnOn`) expects
-     *   **AmneziaWG Quick INI format** (`[Interface]\n...\n[Peer]\n...`) with resolved IP endpoint
-     *   (via `toAwgQuickStringResolved` when available).
-     * - Classic `com.wireguard.android.backend.GoBackend.wgTurnOn` expects UAPI key=value format (`toWgUserspaceString`).
+     * Prepares both config formats needed across WireGuard/AmneziaWG JNI variants:
+     * - Official `amnezia-vpn/amneziawg-android` (`awgTurnOn(String, int, String)`) and classic
+     *   `wireguard-android` (`wgTurnOn(String, int, String)`) pass settings straight into Go's
+     *   `device.IpcSet(...)`, which **requires UAPI key=value format with hex keys** — passing
+     *   `[Interface]` Quick INI makes `awgTurnOn` return `-1`.
+     * - 4-arg `awgTurnOn(String, int, String, String)` signatures accept Quick INI format.
      */
-    private fun prepareNativeConfigString(
+    private fun prepareNativeConfigs(
         resolvedIni: String,
         callbacks: CoreEventCallbacks,
         droppedKeysOut: MutableList<String>
-    ): String {
+    ): PreparedAwgConfigs {
         val (sanitizedIni, dropped) = filterSupportedIniKeys(resolvedIni)
         droppedKeysOut.addAll(dropped)
+
+        val fallbackUapi = convertAwgIniToUapi(sanitizedIni)
+
         // org.amnezia.awg.config.Attribute.LINE_PATTERN truncates values at '#'.
-        // If any obfuscation CPS string (I1..I5) contains '#', pass the sanitized INI directly to libam-go.so.
+        // If any obfuscation CPS string (I1..I5) contains '#', bypass Config.parse completely.
         if (hasHashInCpsPacket(sanitizedIni)) {
             callbacks.onLog(
                 LogLevel.INFO,
-                "Обнаружен символ '#' в I1–I5 — передаём очищенный INI напрямую без усечения парсером"
+                "Обнаружен символ '#' в I1–I5 — формируем UAPI напрямую без усечения парсером"
             )
-            return sanitizedIni
+            return PreparedAwgConfigs(
+                quickIni = sanitizedIni,
+                uapi = fallbackUapi,
+                uapiSource = "direct-no-truncate"
+            )
         }
+
         val configClassName = if (isAmneziaBackend) "org.amnezia.awg.config.Config" else "com.wireguard.config.Config"
         val configClass = runCatching {
             Class.forName(configClassName, true, appContext.classLoader)
-        }.getOrNull() ?: return sanitizedIni
+        }.getOrNull() ?: return PreparedAwgConfigs(sanitizedIni, fallbackUapi, "kotlin-uapi")
 
         val parseMethod = configClass.methods.firstOrNull {
             it.name == "parse" && it.parameterTypes.size == 1 &&
                 it.parameterTypes[0].name == "java.io.BufferedReader"
-        } ?: return sanitizedIni
+        } ?: return PreparedAwgConfigs(sanitizedIni, fallbackUapi, "kotlin-uapi")
 
         val parsed = runCatching {
             parseMethod.invoke(null, sanitizedIni.reader().buffered())
         }.getOrElse { firstErr ->
             callbacks.onLog(
                 LogLevel.WARN,
-                "Строгий парсер AWG отклонил часть параметров (${unwrapInvocationError(firstErr).message?.take(120) ?: "syntax"}); используем очищенный INI"
+                "Строгий парсер AWG отклонил часть параметров (${unwrapInvocationError(firstErr).message?.take(120) ?: "syntax"}); используем прямой конвертер UAPI"
             )
-            return sanitizedIni
-        } ?: return sanitizedIni
+            return PreparedAwgConfigs(sanitizedIni, fallbackUapi, "kotlin-uapi-fallback")
+        } ?: return PreparedAwgConfigs(sanitizedIni, fallbackUapi, "kotlin-uapi")
 
-        if (isAmneziaBackend) {
-            // Exact method invoked by org.amnezia.awg.backend.GoBackend.configureAndStartTunnel before awgTurnOn(...)
+        // Build Quick INI (only used for 4-arg awgTurnOn)
+        val quickIni = if (isAmneziaBackend) {
             val quickResolved = parsed.javaClass.methods.firstOrNull {
                 it.name == "toAwgQuickStringResolved" && it.parameterTypes.size == 4
             }
-            if (quickResolved != null) {
-                val res = runCatching {
-                    quickResolved.invoke(parsed, false, false, true, appContext) as? String
-                }.getOrElse { err ->
-                    callbacks.onLog(
-                        LogLevel.WARN,
-                        "toAwgQuickStringResolved fallback: ${unwrapInvocationError(err).message?.take(100) ?: err.javaClass.simpleName}"
-                    )
-                    null
+            val resolvedRes = quickResolved?.let {
+                runCatching { it.invoke(parsed, false, false, true, appContext) as? String }.getOrNull()
+            }
+            if (!resolvedRes.isNullOrBlank()) {
+                resolvedRes
+            } else {
+                val quickSimple = parsed.javaClass.methods.firstOrNull {
+                    it.name == "toAwgQuickString" && it.parameterTypes.size == 1
                 }
-                if (!res.isNullOrBlank()) return res
+                quickSimple?.let {
+                    runCatching { it.invoke(parsed, false) as? String }.getOrNull()
+                }?.takeIf { it.isNotBlank() } ?: sanitizedIni
             }
-            val quickSimple = parsed.javaClass.methods.firstOrNull {
-                it.name == "toAwgQuickString" && it.parameterTypes.size == 1
-            }
-            if (quickSimple != null) {
-                val res = runCatching { quickSimple.invoke(parsed, false) as? String }.getOrNull()
-                if (!res.isNullOrBlank()) return res
-            }
-            return sanitizedIni
         } else {
-            val wgUserspace = parsed.javaClass.methods.firstOrNull {
-                it.name == "toWgUserspaceString" && it.parameterTypes.isEmpty()
-            }
-            if (wgUserspace != null) {
-                val str = wgUserspace.invoke(parsed) as? String
-                if (!str.isNullOrBlank()) return str
-            }
-            return sanitizedIni
+            sanitizedIni
         }
+
+        // Build UAPI userspace string (required by official 3-arg awgTurnOn & wgTurnOn)
+        var uapiResult: String? = null
+        var uapiSource = "kotlin-uapi"
+
+        val awgUserspaceCtx = parsed.javaClass.methods.firstOrNull {
+            it.name == "toAwgUserspaceString" && it.parameterTypes.size == 2
+        }
+        if (awgUserspaceCtx != null) {
+            val res = runCatching { awgUserspaceCtx.invoke(parsed, true, appContext) as? String }.getOrNull()
+            if (!res.isNullOrBlank() && res.contains("private_key=")) {
+                uapiResult = res
+                uapiSource = "toAwgUserspaceString(2)"
+            }
+        }
+        if (uapiResult == null) {
+            val zeroArgUserspace = parsed.javaClass.methods.firstOrNull {
+                (it.name == "toAwgUserspaceString" || it.name == "toWgUserspaceString") &&
+                    it.parameterTypes.isEmpty()
+            }
+            if (zeroArgUserspace != null) {
+                val res = runCatching { zeroArgUserspace.invoke(parsed) as? String }.getOrNull()
+                if (!res.isNullOrBlank() && res.contains("private_key=")) {
+                    uapiResult = res
+                    uapiSource = "${zeroArgUserspace.name}()"
+                }
+            }
+        }
+
+        return PreparedAwgConfigs(
+            quickIni = quickIni,
+            uapi = uapiResult ?: fallbackUapi,
+            uapiSource = uapiSource
+        )
     }
 
     private fun filterSupportedIniKeys(rawIni: String): Pair<String, List<String>> =
@@ -1038,6 +1091,82 @@ class AmneziaWgCoreEngine private constructor(
     companion object {
         const val REPO_URL = "https://github.com/amnezia-vpn/amneziawg-android"
         val NATIVE_LIB_CANDIDATES = listOf("wg-go", "awg-go", "am-go")
+
+        internal fun base64KeyToHex(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return ""
+            if (trimmed.matches(Regex("^[0-9a-fA-F]{64}$"))) return trimmed.lowercase()
+            val decoded = runCatching { java.util.Base64.getDecoder().decode(trimmed) }.getOrNull()
+            if (decoded != null && decoded.size == 32) {
+                return decoded.joinToString("") { "%02x".format(it) }
+            }
+            return trimmed
+        }
+
+        /**
+         * Pure-Kotlin conversion from WireGuard / AmneziaWG Quick INI to Go userspace UAPI format
+         * expected by `device.IpcSet(...)` (`awgTurnOn(3)` / `wgTurnOn(3)`).
+         * Strips Quick-only keys (`Address`, `DNS`, `MTU`, etc.) that cause Go UAPI to return `-1`.
+         */
+        fun convertAwgIniToUapi(rawIni: String): String {
+            val quickOnlyInterfaceKeys = setOf(
+                "address", "dns", "mtu", "table", "fwmark",
+                "preup", "postup", "predown", "postdown", "saveconfig"
+            )
+            var section = ""
+            var emittedReplacePeers = false
+            val lines = mutableListOf<String>()
+
+            rawIni.lineSequence().forEach { rawLine ->
+                val trimmed = rawLine.trim()
+                if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith(";")) return@forEach
+                if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+                    section = trimmed.substring(1, trimmed.length - 1).trim().lowercase()
+                    if (section == "peer" && !emittedReplacePeers) {
+                        lines.add("replace_peers=true")
+                        emittedReplacePeers = true
+                    }
+                    return@forEach
+                }
+                if (!trimmed.contains("=")) return@forEach
+                val keyLower = trimmed.substringBefore("=").trim().lowercase()
+                val value = trimmed.substringAfter("=").trim()
+                if (value.isEmpty()) return@forEach
+
+                when (section) {
+                    "interface" -> {
+                        if (keyLower in quickOnlyInterfaceKeys) return@forEach
+                        when (keyLower) {
+                            "privatekey", "private_key" -> lines.add("private_key=${base64KeyToHex(value)}")
+                            "listenport", "listen_port" -> lines.add("listen_port=$value")
+                            else -> lines.add("$keyLower=$value")
+                        }
+                    }
+                    "peer" -> {
+                        when (keyLower) {
+                            "publickey", "public_key" -> lines.add("public_key=${base64KeyToHex(value)}")
+                            "presharedkey", "preshared_key", "pre_shared_key", "psk" ->
+                                lines.add("preshared_key=${base64KeyToHex(value)}")
+                            "endpoint" -> lines.add("endpoint=$value")
+                            "allowedips", "allowed_ips" -> {
+                                value.split(",")
+                                    .map { it.trim() }
+                                    .filter { it.isNotEmpty() }
+                                    .forEach { cidr -> lines.add("allowed_ip=$cidr") }
+                            }
+                            "persistentkeepalive", "persistent_keepalive", "persistent_keepalive_interval" -> {
+                                val ka = value.toIntOrNull()
+                                if (ka != null && ka > 0) {
+                                    lines.add("persistent_keepalive_interval=$ka")
+                                }
+                            }
+                            else -> lines.add("$keyLower=$value")
+                        }
+                    }
+                }
+            }
+            return lines.joinToString("\n") + if (lines.isNotEmpty()) "\n" else ""
+        }
 
         fun tryCreate(context: Context): AmneziaWgCoreEngine? {
             // Inspect official `amnezia-vpn/amneziawg-android` (`org.amnezia.awg.backend.GoBackend`)
