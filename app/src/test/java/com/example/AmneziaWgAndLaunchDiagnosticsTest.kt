@@ -883,5 +883,27 @@ class AmneziaWgAndLaunchDiagnosticsTest {
         assertEquals("1.1.1.1", dnsServers.getJSONObject(0).getString("server"))
         assertEquals("8.8.8.8", dnsServers.getJSONObject(1).getString("server"))
     }
+
+    @Test
+    fun `SingBoxLibboxCoreEngine filters LocalDNS addresses by family without confusing NODATA`() {
+        val v4 = java.net.InetAddress.getByName("1.2.3.4")
+        val v6 = java.net.InetAddress.getByName("2606:4700:4700::1111")
+        val v6Str = v6.hostAddress!!
+        assertEquals(
+            listOf("1.2.3.4"),
+            com.example.core.SingBoxLibboxCoreEngine.filterLocalDnsAddresses(listOf(v4, v6), "ip4")
+        )
+        assertEquals(
+            listOf(v6Str),
+            com.example.core.SingBoxLibboxCoreEngine.filterLocalDnsAddresses(listOf(v4, v6), "ip6")
+        )
+        assertTrue(
+            com.example.core.SingBoxLibboxCoreEngine.filterLocalDnsAddresses(listOf(v4), "ip6").isEmpty()
+        )
+        assertEquals(
+            listOf("1.2.3.4", v6Str),
+            com.example.core.SingBoxLibboxCoreEngine.filterLocalDnsAddresses(listOf(v4, v6), "ip")
+        )
+    }
 }
 

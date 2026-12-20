@@ -872,14 +872,35 @@ class SingBoxLibboxCoreEngine private constructor(
             val hasSuccess = ctxClass.methods.any {
                 it.name == "success" && it.parameterTypes.size == 1 && it.parameterTypes[0] == String::class.java
             }
+            val hasExchange = dnsIface.methods.any {
+                it.name == "exchange" && it.parameterTypes.size == 2 && it.parameterTypes[1] == ByteArray::class.java
+            }
+            val hasRawSuccess = ctxClass.methods.any {
+                it.name == "rawSuccess" && it.parameterTypes.size == 1 && it.parameterTypes[0] == ByteArray::class.java
+            }
+            val supportsRaw = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
+                hasExchange && hasRawSuccess
             if (!hasLookup || !hasSuccess) return@runCatching null
+
             Proxy.newProxyInstance(loader, arrayOf(dnsIface)) { _, method, args ->
                 when (method.name) {
-                    "raw" -> false
+                    "raw" -> supportsRaw
+                    "exchange" -> {
+                        val ctx = args?.getOrNull(0)
+                        val message = args?.getOrNull(1) as? ByteArray
+                        if (ctx != null && message != null && message.isNotEmpty() &&
+                            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
+                        ) {
+                            exchangeRawDnsForSingBox(cm, ctx, message, callbacks)
+                        } else if (ctx != null) {
+                            invokeDnsError(ctx, 2) // SERVFAIL
+                        }
+                        null
+                    }
                     "lookup" -> {
                         val ctx = args?.getOrNull(0)
                         val networkType = args?.getOrNull(1)?.toString().orEmpty().lowercase()
-                        val domain = args?.getOrNull(2)?.toString().orEmpty().trim()
+                        val domain = args?.getOrNull(2)?.toString().orEmpty().trim().trimEnd('.')
                         if (ctx != null) {
                             if (domain.isNotBlank()) {
                                 resolveLocalDnsForSingBox(cm, ctx, networkType, domain, callbacks)
@@ -895,6 +916,75 @@ class SingBoxLibboxCoreEngine private constructor(
         }.onFailure { err ->
             callbacks?.onLog(LogLevel.WARN, "[sing-box] Ошибка создания LocalDNSTransport: ${err.message ?: err.javaClass.simpleName}")
         }.getOrNull()
+    }
+
+    @Suppress("DEPRECATION")
+    @androidx.annotation.RequiresApi(android.os.Build.VERSION_CODES.Q)
+    private fun exchangeRawDnsForSingBox(
+        cm: android.net.ConnectivityManager?,
+        exchangeContext: Any,
+        message: ByteArray,
+        callbacks: CoreEventCallbacks? = null
+    ) {
+        val phys = activePhysicalNetwork ?: findBestPhysicalNetwork(cm)
+        val signal = android.os.CancellationSignal()
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val answered = AtomicBoolean(false)
+        val directExecutor = java.util.concurrent.Executor { it.run() }
+
+        val rawCallback = object : android.net.DnsResolver.Callback<ByteArray> {
+            override fun onAnswer(answer: ByteArray, rcode: Int) {
+                if (!answered.compareAndSet(false, true)) return
+                if (rcode == 0) {
+                    runCatching {
+                        exchangeContext.javaClass.methods.firstOrNull {
+                            it.name == "rawSuccess" && it.parameterTypes.size == 1 && it.parameterTypes[0] == ByteArray::class.java
+                        }?.invoke(exchangeContext, answer)
+                    }.onFailure {
+                        invokeDnsError(exchangeContext, 2)
+                    }
+                } else {
+                    invokeDnsError(exchangeContext, rcode)
+                }
+                latch.countDown()
+            }
+
+            override fun onError(error: android.net.DnsResolver.DnsException) {
+                if (!answered.compareAndSet(false, true)) return
+                val cause = error.cause
+                if (cause is android.system.ErrnoException) {
+                    invokeDnsErrno(exchangeContext, cause.errno)
+                } else {
+                    invokeDnsError(exchangeContext, 2) // SERVFAIL
+                }
+                callbacks?.onLog(
+                    LogLevel.WARN,
+                    "[sing-box] LocalDNS rawQuery ошибка: ${error.message ?: error.javaClass.simpleName}"
+                )
+                latch.countDown()
+            }
+        }
+
+        try {
+            android.net.DnsResolver.getInstance().rawQuery(
+                phys,
+                message,
+                android.net.DnsResolver.FLAG_EMPTY,
+                directExecutor,
+                signal,
+                rawCallback
+            )
+            if (!latch.await(5L, java.util.concurrent.TimeUnit.SECONDS) && answered.compareAndSet(false, true)) {
+                runCatching { signal.cancel() }
+                callbacks?.onLog(LogLevel.WARN, "[sing-box] LocalDNS rawQuery таймаут (5с)")
+                invokeDnsError(exchangeContext, 2) // SERVFAIL
+            }
+        } catch (err: Throwable) {
+            if (answered.compareAndSet(false, true)) {
+                callbacks?.onLog(LogLevel.WARN, "[sing-box] LocalDNS rawQuery сбой: ${err.message ?: err.javaClass.simpleName}")
+                invokeDnsError(exchangeContext, 2) // SERVFAIL
+            }
+        }
     }
 
     private fun resolveLocalDnsForSingBox(
@@ -918,19 +1008,21 @@ class SingBoxLibboxCoreEngine private constructor(
                     java.net.InetAddress.getAllByName(domain)
                 }
             }
-            val filtered = addrs.mapNotNull { addr ->
-                when (networkType) {
-                    "ip4" -> if (addr is java.net.Inet4Address) addr.hostAddress else null
-                    "ip6" -> if (addr is java.net.Inet6Address) addr.hostAddress?.substringBefore('%') else null
-                    else -> addr.hostAddress?.substringBefore('%')
-                }
-            }.distinct()
+            val filtered = filterLocalDnsAddresses(addrs.toList(), networkType)
 
             if (filtered.isNotEmpty()) {
-                val resultStr = filtered.joinToString("\n")
-                exchangeContext.javaClass.methods.firstOrNull {
-                    it.name == "success" && it.parameterTypes.size == 1 && it.parameterTypes[0] == String::class.java
-                }?.invoke(exchangeContext, resultStr)
+                invokeDnsSuccess(exchangeContext, filtered.joinToString("\n"))
+            } else if (addrs.isNotEmpty()) {
+                // Domain exists, just has no records for the requested address family (DNS NODATA / NOERROR)
+                if (isIpv4DnsNetwork(networkType)) {
+                    val v4Count = addrs.count { it is java.net.Inet4Address }
+                    val v6Count = addrs.count { it is java.net.Inet6Address }
+                    callbacks?.onLog(
+                        LogLevel.WARN,
+                        "[sing-box] LocalDNS нет IPv4 для $domain ($networkType, v4=$v4Count, v6=$v6Count) — возвращён NOERROR/NODATA"
+                    )
+                }
+                invokeDnsSuccess(exchangeContext, "")
             } else {
                 callbacks?.onLog(LogLevel.WARN, "[sing-box] LocalDNS пустой ответ для $domain ($networkType)")
                 invokeDnsError(exchangeContext, 3) // NXDOMAIN
@@ -941,6 +1033,25 @@ class SingBoxLibboxCoreEngine private constructor(
         } catch (err: Throwable) {
             callbacks?.onLog(LogLevel.WARN, "[sing-box] LocalDNS ошибка для $domain: ${err.message ?: err.javaClass.simpleName}")
             invokeDnsError(exchangeContext, 2) // SERVFAIL
+        }
+    }
+
+    private fun invokeDnsSuccess(exchangeContext: Any, resultStr: String) {
+        runCatching {
+            exchangeContext.javaClass.methods.firstOrNull {
+                it.name == "success" && it.parameterTypes.size == 1 && it.parameterTypes[0] == String::class.java
+            }?.invoke(exchangeContext, resultStr)
+        }
+    }
+
+    private fun invokeDnsErrno(exchangeContext: Any, errno: Int) {
+        runCatching {
+            val errMethod = exchangeContext.javaClass.methods.firstOrNull {
+                it.name == "errnoCode" && it.parameterTypes.size == 1
+            } ?: exchangeContext.javaClass.methods.firstOrNull {
+                it.name == "errorCode" && it.parameterTypes.size == 1
+            }
+            errMethod?.invoke(exchangeContext, errno)
         }
     }
 
@@ -1171,6 +1282,31 @@ class SingBoxLibboxCoreEngine private constructor(
         const val AAR_FILE_NAME = "libbox.aar"
         const val REPO_URL = "https://github.com/Leadaxe/sing-box-lx"
         private val IPV4_LITERAL_REGEX = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
+
+        fun isIpv4DnsNetwork(networkType: String): Boolean {
+            val norm = networkType.trim().lowercase()
+            return norm == "ip4" || norm == "ipv4" || norm == "a" || norm == "tcp4" || norm == "udp4"
+        }
+
+        fun isIpv6DnsNetwork(networkType: String): Boolean {
+            val norm = networkType.trim().lowercase()
+            return norm == "ip6" || norm == "ipv6" || norm == "aaaa" || norm == "tcp6" || norm == "udp6"
+        }
+
+        fun filterLocalDnsAddresses(
+            addrs: List<java.net.InetAddress>,
+            networkType: String
+        ): List<String> {
+            val wantsV4 = isIpv4DnsNetwork(networkType)
+            val wantsV6 = isIpv6DnsNetwork(networkType)
+            return addrs.mapNotNull { addr ->
+                when {
+                    wantsV4 -> if (addr is java.net.Inet4Address) addr.hostAddress else null
+                    wantsV6 -> if (addr is java.net.Inet6Address) addr.hostAddress?.substringBefore('%') else null
+                    else -> addr.hostAddress?.substringBefore('%')
+                }
+            }.distinct()
+        }
 
         fun extractConnectionOwnerArgs(args: Array<out Any?>?): ConnectionOwnerArgs {
             if (args == null || args.isEmpty()) {
