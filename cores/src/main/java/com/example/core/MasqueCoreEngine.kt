@@ -460,20 +460,23 @@ class HybridMasqueCoreEngine(
             if (profile.vpnProtocol != VpnProtocol.VLESS || profile.protocolMetaJson.isBlank()) return ""
             return runCatching {
                 val meta = JSONObject(profile.protocolMetaJson)
-                val enc = meta.optString("encryption").trim()
-                    .ifBlank {
-                        // Also inspect raw Xray outbound JSON if imported from /json/ subscription
-                        meta.optJSONObject("rawOutbound")
-                            ?.optJSONObject("settings")
-                            ?.optJSONArray("vnext")
-                            ?.optJSONObject(0)
-                            ?.optJSONArray("users")
-                            ?.optJSONObject(0)
-                            ?.optString("encryption")
-                            ?.trim()
-                            .orEmpty()
-                    }
-                if (enc.isBlank() || enc.equals("none", ignoreCase = true)) "" else enc
+                val rawOutbound = meta.optJSONObject("rawOutbound")
+                val rawSettings = rawOutbound?.optJSONObject("settings")
+                val enc = listOf(
+                    meta.optString("encryption"),
+                    rawSettings?.optString("encryption").orEmpty(),
+                    rawSettings
+                        ?.optJSONArray("vnext")
+                        ?.optJSONObject(0)
+                        ?.optJSONArray("users")
+                        ?.optJSONObject(0)
+                        ?.optString("encryption")
+                        .orEmpty(),
+                    rawOutbound?.optString("encryption").orEmpty()
+                ).map { it.trim() }
+                    .firstOrNull { it.isNotBlank() && !it.equals("none", ignoreCase = true) }
+                    .orEmpty()
+                enc
             }.getOrDefault("")
         }
 

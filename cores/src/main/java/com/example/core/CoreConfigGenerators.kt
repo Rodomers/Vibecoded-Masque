@@ -213,13 +213,74 @@ object CoreConfigGenerators {
     }
 
     /**
-     * Backfills missing top-level transport/TLS metadata from `rawOutbound.streamSettings`
-     * so already-saved Xray `/json/` profiles work immediately without re-importing subscriptions.
+     * Backfills missing top-level auth, encryption, transport, and TLS metadata from `rawOutbound`
+     * (supporting both classic Xray `settings.vnext`/`settings.servers` and Xray v25+ flat `settings`)
+     * so already-saved `/json/` profiles work immediately without re-importing subscriptions.
      */
     private fun enrichMetaFromRawOutbound(source: JSONObject): JSONObject {
         val rawOut = source.optJSONObject("rawOutbound") ?: return source
-        val stream = rawOut.optJSONObject("streamSettings") ?: return source
+        val settings = rawOut.optJSONObject("settings")
+        val stream = rawOut.optJSONObject("streamSettings")
+        if (settings == null && stream == null) return source
+
         val enriched = JSONObject(source.toString())
+
+        if (settings != null) {
+            val firstVnext = settings.optJSONArray("vnext")?.optJSONObject(0)
+            val firstServer = settings.optJSONArray("servers")?.optJSONObject(0)
+            val firstUser = firstVnext?.optJSONArray("users")?.optJSONObject(0)
+                ?: firstServer?.optJSONArray("users")?.optJSONObject(0)
+
+            if (enriched.optString("uuid").isBlank()) {
+                listOf(
+                    firstUser?.optString("id").orEmpty(),
+                    settings.optString("id"),
+                    settings.optString("uuid"),
+                    rawOut.optString("uuid")
+                ).map { it.trim() }.firstOrNull { it.isNotBlank() }?.let { enriched.put("uuid", it) }
+            }
+            if (enriched.optString("password").isBlank()) {
+                listOf(
+                    firstServer?.optString("password").orEmpty(),
+                    firstUser?.optString("pass").orEmpty(),
+                    settings.optString("password"),
+                    settings.optString("pass"),
+                    rawOut.optString("password")
+                ).map { it.trim() }.firstOrNull { it.isNotBlank() }?.let { enriched.put("password", it) }
+            }
+            val currentEnc = enriched.optString("encryption").trim()
+            if (currentEnc.isBlank() || currentEnc.equals("none", ignoreCase = true)) {
+                listOf(
+                    firstUser?.optString("encryption").orEmpty(),
+                    settings.optString("encryption"),
+                    rawOut.optString("encryption")
+                ).map { it.trim() }
+                    .firstOrNull { it.isNotBlank() && !it.equals("none", ignoreCase = true) }
+                    ?.let { enriched.put("encryption", it) }
+            }
+            if (enriched.optString("flow").isBlank()) {
+                listOf(
+                    firstUser?.optString("flow").orEmpty(),
+                    settings.optString("flow"),
+                    rawOut.optString("flow")
+                ).map { it.trim() }.firstOrNull { it.isNotBlank() }?.let { enriched.put("flow", it) }
+            }
+            if (enriched.optString("method").isBlank()) {
+                listOf(
+                    firstServer?.optString("method").orEmpty(),
+                    settings.optString("method"),
+                    rawOut.optString("method")
+                ).map { it.trim() }.firstOrNull { it.isNotBlank() }?.let { enriched.put("method", it) }
+            }
+            if (enriched.optString("scy").isBlank()) {
+                listOf(
+                    firstUser?.optString("security").orEmpty(),
+                    settings.optString("security")
+                ).map { it.trim() }.firstOrNull { it.isNotBlank() }?.let { enriched.put("scy", it) }
+            }
+        }
+
+        if (stream == null) return enriched
 
         if (enriched.optString("network").isBlank()) {
             stream.optString("network").takeIf { it.isNotBlank() }?.let { enriched.put("network", it) }
@@ -588,7 +649,9 @@ object CoreConfigGenerators {
                     meta.optString("flow").takeIf { it.isNotBlank() }?.let { put("flow", it) }
                 }
                 // Supported natively by Leadaxe/sing-box-lx (VLESS encryption / mlkem768x25519plus)
-                val enc = HybridMasqueCoreEngine.extractVlessEncryption(profile)
+                val enc = meta.optString("encryption").trim()
+                    .takeUnless { it.isBlank() || it.equals("none", ignoreCase = true) }
+                    ?: HybridMasqueCoreEngine.extractVlessEncryption(profile)
                 if (enc.isNotBlank()) {
                     put("encryption", enc)
                 }

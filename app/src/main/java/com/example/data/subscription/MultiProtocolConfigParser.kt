@@ -402,14 +402,24 @@ object MultiProtocolConfigParser {
         val firstUser = firstVnext?.optJSONArray("users")?.optJSONObject(0)
             ?: firstServer?.optJSONArray("users")?.optJSONObject(0)
 
-        val authToken = firstUser?.optString("id").orEmpty()
-            .ifBlank { firstUser?.optString("pass").orEmpty() }
-            .ifBlank { firstServer?.optString("password").orEmpty() }
-            .ifBlank { outbound.optString("uuid") }
-            .ifBlank { outbound.optString("password") }
+        val authToken = listOf(
+            firstUser?.optString("id").orEmpty(),
+            firstUser?.optString("pass").orEmpty(),
+            firstServer?.optString("password").orEmpty(),
+            settings?.optString("id").orEmpty(),
+            settings?.optString("uuid").orEmpty(),
+            settings?.optString("password").orEmpty(),
+            settings?.optString("pass").orEmpty(),
+            outbound.optString("uuid"),
+            outbound.optString("password")
+        ).map { it.trim() }.firstOrNull { it.isNotBlank() }.orEmpty()
 
-        val authUser = firstUser?.optString("user").orEmpty()
-            .ifBlank { outbound.optString("username") }
+        val authUser = listOf(
+            firstUser?.optString("user").orEmpty(),
+            settings?.optString("user").orEmpty(),
+            settings?.optString("username").orEmpty(),
+            outbound.optString("username")
+        ).map { it.trim() }.firstOrNull { it.isNotBlank() }.orEmpty()
 
         val security = stream?.optString("security").orEmpty()
             .ifBlank { if (tls?.optBoolean("enabled", false) == true) "tls" else "" }
@@ -480,13 +490,34 @@ object MultiProtocolConfigParser {
                 .orEmpty()
         }
 
-        val extractedEncryption = firstUser?.optString("encryption").orEmpty()
-            .ifBlank { outbound.optString("encryption") }
-            .trim()
+        val extractedEncryption = listOf(
+            firstUser?.optString("encryption").orEmpty(),
+            settings?.optString("encryption").orEmpty(),
+            outbound.optString("encryption")
+        ).map { it.trim() }.firstOrNull { it.isNotBlank() }.orEmpty()
+
+        val extractedFlow = listOf(
+            firstUser?.optString("flow").orEmpty(),
+            settings?.optString("flow").orEmpty(),
+            outbound.optString("flow")
+        ).map { it.trim() }.firstOrNull { it.isNotBlank() }.orEmpty()
+
+        val extractedMethod = listOf(
+            firstServer?.optString("method").orEmpty(),
+            settings?.optString("method").orEmpty(),
+            outbound.optString("method")
+        ).map { it.trim() }.firstOrNull { it.isNotBlank() }.orEmpty()
 
         val meta = JSONObject().apply {
             put("sourceFormat", if (outbound.has("streamSettings") || outbound.has("settings")) "xray-outbound" else "singbox-outbound")
             put("rawOutbound", outbound)
+            if (authToken.isNotBlank()) {
+                when (protocol) {
+                    VpnProtocol.VLESS, VpnProtocol.VMESS, VpnProtocol.TUIC -> put("uuid", authToken)
+                    VpnProtocol.TROJAN, VpnProtocol.SHADOWSOCKS, VpnProtocol.HYSTERIA2 -> put("password", authToken)
+                    else -> Unit
+                }
+            }
             if (security.isNotBlank()) put("security", security)
             if (network.isNotBlank()) put("network", network)
             if (extractedEncryption.isNotBlank()) put("encryption", extractedEncryption)
@@ -496,10 +527,8 @@ object MultiProtocolConfigParser {
             if (extractedMode.isNotBlank()) put("mode", extractedMode)
             if (extractedFp.isNotBlank()) put("fp", extractedFp)
             if (extractedAlpn.isNotBlank()) put("alpn", extractedAlpn)
-            firstUser?.optString("flow")?.takeIf { it.isNotBlank() }?.let { put("flow", it) }
-            outbound.optString("flow").takeIf { it.isNotBlank() }?.let { put("flow", it) }
-            firstServer?.optString("method")?.takeIf { it.isNotBlank() }?.let { put("method", it) }
-            outbound.optString("method").takeIf { it.isNotBlank() }?.let { put("method", it) }
+            if (extractedFlow.isNotBlank()) put("flow", extractedFlow)
+            if (extractedMethod.isNotBlank()) put("method", extractedMethod)
             realitySettings?.let { reality ->
                 reality.optString("publicKey").takeIf { it.isNotBlank() }?.let { put("pbk", it) }
                 reality.optString("shortId").takeIf { it.isNotBlank() }?.let { put("sid", it) }

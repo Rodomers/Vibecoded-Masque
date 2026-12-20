@@ -269,7 +269,8 @@ class SingBoxLibboxCoreEngine private constructor(
 
         val vlessEnc = HybridMasqueCoreEngine.extractVlessEncryption(profile)
         if (vlessEnc.isNotBlank()) {
-            callbacks.onLog(LogLevel.INFO, "VLESS с шифрованием $vlessEnc → sing-box-lx")
+            val encScheme = vlessEnc.split(".").take(3).joinToString(".")
+            callbacks.onLog(LogLevel.INFO, "VLESS с шифрованием $encScheme → sing-box-lx")
         }
 
         running.set(true)
@@ -1311,10 +1312,13 @@ class SingBoxLibboxCoreEngine private constructor(
     private fun classifySingBoxLogLevel(message: String): LogLevel {
         val upper = message.uppercase()
         return when {
-            upper.contains("FATAL") || upper.contains("ERROR") || upper.contains("EOF") ||
-                upper.contains("CONNECTION RESET") || upper.contains("FAILED") ||
-                upper.contains("REFUSED") || upper.contains("TIMEOUT") -> LogLevel.ERROR
-            upper.contains("WARN") -> LogLevel.WARN
+            upper.contains(" FATAL ") || upper.contains(" ERROR ") || upper.startsWith("FATAL") ||
+                upper.startsWith("ERROR") -> LogLevel.ERROR
+            upper.contains(" WARN ") || upper.startsWith("WARN") -> LogLevel.WARN
+            upper.contains(" DEBUG ") || upper.contains(" INFO ") -> LogLevel.INFO
+            upper.contains("EOF") || upper.contains("CONNECTION RESET") ||
+                upper.contains("FAILED") || upper.contains("REFUSED") ||
+                upper.contains("TIMEOUT") -> LogLevel.ERROR
             else -> LogLevel.INFO
         }
     }
@@ -1334,14 +1338,25 @@ class SingBoxLibboxCoreEngine private constructor(
             }
             val parts = mutableListOf<String>()
             parts.add("$type://$server:$port")
+            if (type in setOf("vless", "vmess", "tuic")) {
+                val hasUuid = out.optString("uuid").isNotBlank()
+                parts.add(if (hasUuid) "uuid=ok" else "uuid=MISSING")
+            }
+            val enc = out.optString("encryption").trim()
+            if (enc.isNotBlank()) {
+                parts.add("enc=${enc.split(".").take(3).joinToString(".")}")
+            }
             if (transport != null) {
                 val tType = transport.optString("type")
                 val path = transport.optString("path")
                 val svc = transport.optString("service_name")
                 val ed = transport.optInt("max_early_data", 0)
+                val tHost = transport.optJSONObject("headers")?.optString("Host").orEmpty()
+                    .ifBlank { transport.optString("host").takeUnless { it.startsWith("[") }.orEmpty() }
                 val detail = buildList {
                     if (path.isNotBlank()) add("path=$path")
                     if (svc.isNotBlank()) add("svc=$svc")
+                    if (tHost.isNotBlank()) add("host=$tHost")
                     if (ed > 0) add("ed=$ed")
                 }.joinToString(",")
                 parts.add(if (detail.isNotBlank()) "transport=$tType($detail)" else "transport=$tType")

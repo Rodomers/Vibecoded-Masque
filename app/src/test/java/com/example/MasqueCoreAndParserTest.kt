@@ -668,6 +668,140 @@ class MasqueCoreAndParserTest {
         assertTrue(conflict!!.contains("AmneziaWG"))
     }
 
+    @Test
+    fun `parses Xray v25 flat settings VLESS id and mlkem768 encryption and backfills legacy saved profiles`() {
+        val testUuid = "11111111-2222-3333-4444-555555555555"
+        val testEnc = "mlkem768x25519plus.native.0rtt.TEST_PUBLIC_KEY_MATERIAL"
+        val xrayJsonSub = """
+            [
+              {
+                "remarks": "ws-pq",
+                "outbounds": [
+                  {
+                    "protocol": "vless",
+                    "tag": "proxy",
+                    "settings": {
+                      "address": "hs.rdsserver.ru",
+                      "port": 8443,
+                      "id": "$testUuid",
+                      "encryption": "$testEnc",
+                      "level": 8
+                    },
+                    "streamSettings": {
+                      "network": "ws",
+                      "security": "tls",
+                      "tlsSettings": {
+                        "alpn": ["http/1.1", "h2"],
+                        "fingerprint": "random",
+                        "serverName": "fn.rdsserver.ru"
+                      },
+                      "wsSettings": {
+                        "headers": {},
+                        "host": "fn.rdsserver.ru",
+                        "path": "/httpupath"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "remarks": "grpc-pq",
+                "outbounds": [
+                  {
+                    "protocol": "vless",
+                    "tag": "proxy",
+                    "settings": {
+                      "address": "hs.rdsserver.ru",
+                      "port": 443,
+                      "id": "$testUuid",
+                      "encryption": "$testEnc"
+                    },
+                    "streamSettings": {
+                      "network": "grpc",
+                      "security": "tls",
+                      "tlsSettings": {
+                        "alpn": ["h2"],
+                        "serverName": "fn.rdsserver.ru"
+                      },
+                      "grpcSettings": {
+                        "serviceName": "gcore-service"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+        """.trimIndent()
+
+        val parsed = MasqueConfigParser.parseSubscriptionResponse(
+            sourceUrl = "https://hs.rdsserver.ru:2096/json/demo",
+            headers = emptyMap(),
+            rawBody = xrayJsonSub,
+            subscriptionId = 99L
+        )
+
+        assertEquals(2, parsed.profiles.size)
+        val settings = com.example.data.model.CoreSettings()
+
+        val wsProfile = parsed.profiles.first { it.name == "ws-pq" }
+        assertEquals(testUuid, wsProfile.authToken)
+        assertEquals(testEnc, com.example.core.HybridMasqueCoreEngine.extractVlessEncryption(wsProfile.toCoreProfile()))
+
+        val wsSingBox = org.json.JSONObject(
+            com.example.core.CoreConfigGenerators.buildSingBoxJson(
+                wsProfile.toCoreProfile(),
+                settings,
+                useModernSchema = true
+            )
+        )
+        val wsOut = wsSingBox.getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("vless", wsOut.getString("type"))
+        assertEquals(testUuid, wsOut.getString("uuid"))
+        assertEquals(testEnc, wsOut.getString("encryption"))
+        val wsTransport = wsOut.getJSONObject("transport")
+        assertEquals("ws", wsTransport.getString("type"))
+        assertEquals("/httpupath", wsTransport.getString("path"))
+        assertEquals("fn.rdsserver.ru", wsTransport.getJSONObject("headers").getString("Host"))
+
+        // Simulate a legacy already-saved Room profile imported before flat-settings support:
+        // authToken is empty and meta contains only sourceFormat + rawOutbound (no uuid/encryption keys).
+        val parsedMeta = org.json.JSONObject(wsProfile.protocolMetaJson)
+        val legacyMeta = org.json.JSONObject().apply {
+            put("sourceFormat", "xray-outbound")
+            put("rawOutbound", parsedMeta.getJSONObject("rawOutbound"))
+        }
+        val legacySpec = wsProfile.toCoreProfile().copy(
+            authToken = "",
+            protocolMetaJson = legacyMeta.toString()
+        )
+        assertEquals(testEnc, com.example.core.HybridMasqueCoreEngine.extractVlessEncryption(legacySpec))
+
+        val legacySingBox = org.json.JSONObject(
+            com.example.core.CoreConfigGenerators.buildSingBoxJson(
+                legacySpec,
+                settings,
+                useModernSchema = true
+            )
+        )
+        val legacyOut = legacySingBox.getJSONArray("outbounds").getJSONObject(0)
+        assertEquals(testUuid, legacyOut.getString("uuid"))
+        assertEquals(testEnc, legacyOut.getString("encryption"))
+
+        // Verify gRPC outbound also gets uuid + encryption + service_name
+        val grpcProfile = parsed.profiles.first { it.name == "grpc-pq" }
+        val grpcSingBox = org.json.JSONObject(
+            com.example.core.CoreConfigGenerators.buildSingBoxJson(
+                grpcProfile.toCoreProfile(),
+                settings,
+                useModernSchema = true
+            )
+        )
+        val grpcOut = grpcSingBox.getJSONArray("outbounds").getJSONObject(0)
+        assertEquals(testUuid, grpcOut.getString("uuid"))
+        assertEquals(testEnc, grpcOut.getString("encryption"))
+        assertEquals("gcore-service", grpcOut.getJSONObject("transport").getString("service_name"))
+    }
+
     private data class RawH2Frame(val type: Int, val flags: Int, val streamId: Int, val payload: ByteArray)
 
     private fun readRawH2Frame(input: DataInputStream): RawH2Frame {
