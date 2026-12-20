@@ -59,7 +59,8 @@ object CoreConfigGenerators {
         tunFd: Int? = null,
         useModernSchema: Boolean = true,
         useLocalDirectDns: Boolean = false,
-        directDnsServer: String? = null
+        directDnsServer: String? = null,
+        logFilePath: String? = null
     ): String {
         val rawMeta = runCatching {
             if (profile.protocolMetaJson.isNotBlank()) JSONObject(profile.protocolMetaJson) else JSONObject()
@@ -89,7 +90,14 @@ object CoreConfigGenerators {
         )
 
         val root = JSONObject().apply {
-            put("log", JSONObject().put("level", "info").put("timestamp", true))
+            put("log", JSONObject().apply {
+                put("disabled", false)
+                put("level", if (!logFilePath.isNullOrBlank()) "debug" else "info")
+                put("timestamp", true)
+                if (!logFilePath.isNullOrBlank()) {
+                    put("output", logFilePath)
+                }
+            })
             put("dns", JSONObject().apply {
                 put("servers", JSONArray().apply {
                     dnsServers.forEachIndexed { idx, server ->

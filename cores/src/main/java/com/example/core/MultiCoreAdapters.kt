@@ -202,6 +202,8 @@ class SingBoxLibboxCoreEngine private constructor(
     @Volatile
     private var activeCommandServer: Any? = null
     @Volatile
+    private var activeCommandClient: Any? = null
+    @Volatile
     private var activeLegacyService: Any? = null
     private val tunOpenLock = Any()
     @Volatile
@@ -272,18 +274,79 @@ class SingBoxLibboxCoreEngine private constructor(
 
         running.set(true)
         unexpectedStop.set(false)
+        val tempDirFile = File(appContext.cacheDir, "singbox").apply { mkdirs() }
+        val coreLogFile = File(tempDirFile, "singbox.log").apply {
+            runCatching { if (exists()) delete() }
+        }
+        val directLogCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val fileLogCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val protectOkCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val protectFailCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val dnsQueryCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val recentCoreLines = java.util.Collections.synchronizedSet(linkedSetOf<String>())
+        val emitCoreLog: (String) -> Unit = { rawLine ->
+            val cleaned = rawLine.trim()
+            if (cleaned.isNotEmpty() && synchronized(recentCoreLines) {
+                    val isNew = recentCoreLines.add(cleaned)
+                    if (recentCoreLines.size > 300) {
+                        val iter = recentCoreLines.iterator()
+                        if (iter.hasNext()) {
+                            iter.next()
+                            iter.remove()
+                        }
+                    }
+                    isNew
+                }
+            ) {
+                callbacks.onLog(classifySingBoxLogLevel(cleaned), "[sing-box] $cleaned")
+            }
+        }
+        var logFileOffset = 0L
+        val flushCoreLogFile: () -> Unit = {
+            if (fileLogCount.get() < MAX_SINGBOX_FILE_LOG_LINES && coreLogFile.exists()) {
+                runCatching {
+                    val len = coreLogFile.length()
+                    if (len < logFileOffset) logFileOffset = 0L
+                    if (len > logFileOffset) {
+                        java.io.RandomAccessFile(coreLogFile, "r").use { raf ->
+                            raf.seek(logFileOffset)
+                            val remaining = (len - logFileOffset).coerceAtMost(64 * 1024L).toInt()
+                            if (remaining > 0) {
+                                val buf = ByteArray(remaining)
+                                val read = raf.read(buf)
+                                if (read > 0) {
+                                    val chunk = String(buf, 0, read, Charsets.UTF_8)
+                                    val lastNl = chunk.lastIndexOf('\n')
+                                    if (lastNl >= 0) {
+                                        val complete = chunk.substring(0, lastNl)
+                                        logFileOffset += chunk.substring(0, lastNl + 1).toByteArray(Charsets.UTF_8).size
+                                        complete.lineSequence().forEach { line ->
+                                            if (fileLogCount.get() < MAX_SINGBOX_FILE_LOG_LINES && line.isNotBlank()) {
+                                                fileLogCount.incrementAndGet()
+                                                emitCoreLog(line)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         try {
-            // 1. Initialize sing-box writable directories (mandatory on Android / sing-box 1.10–1.14+)
+            // 1. Initialize sing-box writable directories (mandatory on Android / sing-box 1.10–1.15+)
             runCatching {
                 val baseDir = File(appContext.filesDir, "singbox").apply { mkdirs() }.absolutePath
                 val workDir = File(appContext.filesDir, "singbox/work").apply { mkdirs() }.absolutePath
-                val tempDir = File(appContext.cacheDir, "singbox").apply { mkdirs() }.absolutePath
+                val tempDir = tempDirFile.absolutePath
                 val optClass = Class.forName("io.nekohasekai.libbox.SetupOptions", true, loader)
                 val opts = optClass.getDeclaredConstructor().newInstance()
                 optClass.methods.firstOrNull { it.name.equals("setBasePath", ignoreCase = true) }?.invoke(opts, baseDir)
                 optClass.methods.firstOrNull { it.name.equals("setWorkingPath", ignoreCase = true) }?.invoke(opts, workDir)
                 optClass.methods.firstOrNull { it.name.equals("setTempPath", ignoreCase = true) }?.invoke(opts, tempDir)
                 optClass.methods.firstOrNull { it.name.equals("setFixAndroidStack", ignoreCase = true) }?.invoke(opts, true)
+                optClass.methods.firstOrNull { it.name.equals("setLogMaxLines", ignoreCase = true) && it.parameterTypes.size == 1 }?.invoke(opts, 500)
                 libboxClass.methods.firstOrNull { it.name == "setup" && it.parameterTypes.size == 1 }?.invoke(null, opts)
             }
 
@@ -300,9 +363,12 @@ class SingBoxLibboxCoreEngine private constructor(
             val cm = appContext.getSystemService(android.net.ConnectivityManager::class.java)
             activePhysicalNetwork = findBestPhysicalNetwork(cm)
             val physicalDns = findPhysicalIpv4Dns(cm, activePhysicalNetwork)
-            val localDnsProxy = createLocalDnsTransportProxy(loader, cm, callbacks)
+            val localDnsProxy = createLocalDnsTransportProxy(loader, cm, callbacks, dnsQueryCount)
             val connectionOwnerCache = java.util.concurrent.atomic.AtomicReference<ConnectionOwnerReflection?>(null)
             val connectionOwnerWarned = AtomicBoolean(false)
+            val connectionOwnerLogged = AtomicBoolean(false)
+            val interfacesLogged = AtomicBoolean(false)
+            val protectFirstLogged = AtomicBoolean(false)
             val protectWarned = AtomicBoolean(false)
             val activeCallbacks = callbacks
 
@@ -353,7 +419,17 @@ class SingBoxLibboxCoreEngine private constructor(
                         val fd = (args?.getOrNull(0) as? Number)?.toInt()
                         if (fd != null && fd >= 0) {
                             val ok = protector.protectFd(fd)
-                            if (!ok && protectWarned.compareAndSet(false, true)) {
+                            if (ok) {
+                                protectOkCount.incrementAndGet()
+                            } else {
+                                protectFailCount.incrementAndGet()
+                            }
+                            if (protectFirstLogged.compareAndSet(false, true)) {
+                                activeCallbacks.onLog(
+                                    if (ok) LogLevel.INFO else LogLevel.WARN,
+                                    "[sing-box] autoDetectInterfaceControl(fd=$fd) → protect=$ok"
+                                )
+                            } else if (!ok && protectWarned.compareAndSet(false, true)) {
                                 activeCallbacks.onLog(
                                     LogLevel.WARN,
                                     "[sing-box] VpnService.protect(fd=$fd) вернул false — исходящие сокеты могут зацикливаться"
@@ -367,11 +443,12 @@ class SingBoxLibboxCoreEngine private constructor(
                     "writeLog" -> {
                         val msg = args?.getOrNull(0)?.toString().orEmpty()
                         if (msg.isNotBlank()) {
-                            callbacks.onLog(classifySingBoxLogLevel(msg), "[sing-box] $msg")
+                            directLogCount.incrementAndGet()
+                            emitCoreLog(msg)
                         }
                         null
                     }
-                    "getInterfaces" -> buildNetworkInterfaceIterator(loader, cm, activeCallbacks)
+                    "getInterfaces" -> buildNetworkInterfaceIterator(loader, cm, activeCallbacks, interfacesLogged)
                     "startDefaultInterfaceMonitor" -> {
                         val listener = args?.getOrNull(0)
                         if (listener != null) {
@@ -402,6 +479,8 @@ class SingBoxLibboxCoreEngine private constructor(
                                 LogLevel.WARN,
                                 "[sing-box] Не удалось создать объект ConnectionOwner (${method.returnType.name}) для findConnectionOwner"
                             )
+                        } else if (result != null && connectionOwnerLogged.compareAndSet(false, true)) {
+                            callbacks.onLog(LogLevel.INFO, "[sing-box] findConnectionOwner активен (${method.returnType.simpleName})")
                         }
                         result
                     }
@@ -425,7 +504,8 @@ class SingBoxLibboxCoreEngine private constructor(
                     tunFd = null,
                     useModernSchema = true,
                     useLocalDirectDns = localDnsProxy != null,
-                    directDnsServer = physicalDns
+                    directDnsServer = physicalDns,
+                    logFilePath = coreLogFile.absolutePath
                 )
                 callbacks.onLog(LogLevel.INFO, summarizeSingBoxOutbound(singBoxJson))
 
@@ -443,7 +523,8 @@ class SingBoxLibboxCoreEngine private constructor(
                         "writeDebugMessage" -> {
                             val msg = args?.getOrNull(0)?.toString().orEmpty()
                             if (msg.isNotBlank()) {
-                                callbacks.onLog(classifySingBoxLogLevel(msg), "[sing-box] $msg")
+                                directLogCount.incrementAndGet()
+                                emitCoreLog(msg)
                             }
                             null
                         }
@@ -467,6 +548,14 @@ class SingBoxLibboxCoreEngine private constructor(
                 server.javaClass.methods.firstOrNull { it.name == "start" && it.parameterTypes.isEmpty() }
                     ?.invoke(server)
 
+                // Subscribe to live CommandLog stream in case PlatformInterface.writeLog is silent in sing-box 1.15+
+                activeCommandClient = tryAttachCommandLogClient(
+                    loader = loader,
+                    directLogCount = directLogCount,
+                    emitCoreLog = emitCoreLog,
+                    callbacks = activeCallbacks
+                )
+
                 val overrideOptions = Class.forName("io.nekohasekai.libbox.OverrideOptions", true, loader)
                     .getDeclaredConstructor().newInstance()
                 val startOrReload = server.javaClass.methods.firstOrNull {
@@ -474,6 +563,7 @@ class SingBoxLibboxCoreEngine private constructor(
                 } ?: throw IllegalStateException("Метод CommandServer.startOrReloadService не найден в libbox.aar")
 
                 startOrReload.invoke(server, singBoxJson, overrideOptions)
+                flushCoreLogFile()
                 if (activeDetachedTunFd < 0) {
                     throw IllegalStateException(
                         "sing-box не вызвал openTun() после старта сервиса — трафик не будет идти через VPN"
@@ -501,7 +591,8 @@ class SingBoxLibboxCoreEngine private constructor(
                     tunFd = detachedFd,
                     useModernSchema = false,
                     useLocalDirectDns = false,
-                    directDnsServer = physicalDns
+                    directDnsServer = physicalDns,
+                    logFilePath = coreLogFile.absolutePath
                 )
                 callbacks.onLog(LogLevel.INFO, summarizeSingBoxOutbound(singBoxJson))
 
@@ -510,6 +601,7 @@ class SingBoxLibboxCoreEngine private constructor(
                 activeLegacyService = service
                 service.javaClass.methods.firstOrNull { it.name == "start" && it.parameterTypes.isEmpty() }
                     ?.invoke(service)
+                flushCoreLogFile()
             }
 
             val connectedAt = System.currentTimeMillis()
@@ -518,10 +610,14 @@ class SingBoxLibboxCoreEngine private constructor(
             val baseTx = readUidTxBytes(uid)
             var lastRx = 0L
             var lastTx = 0L
+            var tickCount = 0
+            var zeroTrafficWarned = false
             callbacks.onConnected("sing-box · ${profile.vpnProtocol.shortBadge}", tunIpv4Default)
 
             while (running.get() && coroutineContext.isActive) {
                 delay(1_000L)
+                tickCount++
+                flushCoreLogFile()
                 val curRawRx = readUidRxBytes(uid)
                 val curRawTx = readUidTxBytes(uid)
                 val totalRx = if (baseRx >= 0L && curRawRx >= baseRx) curRawRx - baseRx else lastRx
@@ -530,6 +626,14 @@ class SingBoxLibboxCoreEngine private constructor(
                 val txRate = (totalTx - lastTx).coerceAtLeast(0L)
                 lastRx = totalRx
                 lastTx = totalTx
+                if (!zeroTrafficWarned && tickCount >= 5 && totalRx == 0L && totalTx == 0L) {
+                    zeroTrafficWarned = true
+                    callbacks.onLog(
+                        LogLevel.WARN,
+                        "[sing-box] Диагностика (5с): трафик UID=0 Б · protect ok=${protectOkCount.get()}/fail=${protectFailCount.get()} · " +
+                            "dns=${dnsQueryCount.get()} · logs(cb=${directLogCount.get()}, file=${fileLogCount.get()})"
+                    )
+                }
                 callbacks.onStatsUpdated(
                     TunnelTrafficStats(
                         rxBytes = totalRx,
@@ -547,9 +651,11 @@ class SingBoxLibboxCoreEngine private constructor(
                 callbacks.onError("Сервис sing-box остановился неожиданно — проверьте журнал туннеля выше.")
             }
         } catch (t: Throwable) {
+            flushCoreLogFile()
             val rootCause = unwrapInvocationError(t)
             callbacks.onError("Ошибка ядра sing-box: ${rootCause.message ?: rootCause.javaClass.simpleName}")
         } finally {
+            flushCoreLogFile()
             stopTunnel()
         }
     }
@@ -571,6 +677,14 @@ class SingBoxLibboxCoreEngine private constructor(
 
     override suspend fun stopTunnel() {
         running.set(false)
+        val client = activeCommandClient
+        activeCommandClient = null
+        if (client != null) {
+            runCatching {
+                client.javaClass.methods.firstOrNull { it.name == "disconnect" && it.parameterTypes.isEmpty() }
+                    ?.invoke(client)
+            }
+        }
         val cm = appContext.getSystemService(android.net.ConnectivityManager::class.java)
         stopPhysicalNetworkMonitor(cm)
         val server = activeCommandServer
@@ -753,11 +867,77 @@ class SingBoxLibboxCoreEngine private constructor(
      * Builds a real `io.nekohasekai.libbox.NetworkInterfaceIterator` populated from Android's active
      * non-TUN physical networks so sing-box `InterfaceFinder` / `auto_detect_interface` resolves interfaces cleanly.
      */
+    private fun tryAttachCommandLogClient(
+        loader: ClassLoader,
+        directLogCount: java.util.concurrent.atomic.AtomicInteger,
+        emitCoreLog: (String) -> Unit,
+        callbacks: CoreEventCallbacks?
+    ): Any? {
+        return runCatching {
+            val newClientMethod = libboxClass.methods.firstOrNull {
+                it.name == "newCommandClient" && it.parameterTypes.size == 2
+            } ?: return@runCatching null
+            val optionsClass = Class.forName("io.nekohasekai.libbox.CommandClientOptions", true, loader)
+            val handlerIface = Class.forName("io.nekohasekai.libbox.CommandClientHandler", true, loader)
+            val options = optionsClass.getDeclaredConstructor().newInstance()
+            val commandLogValue = runCatching {
+                (libboxClass.fields.firstOrNull { it.name == "CommandLog" }?.get(null) as? Number)?.toInt()
+            }.getOrNull() ?: 0
+            optionsClass.methods.firstOrNull {
+                it.name.equals("setCommand", ignoreCase = true) && it.parameterTypes.size == 1
+            }?.invoke(options, commandLogValue)
+            optionsClass.methods.firstOrNull {
+                it.name.equals("setStatusInterval", ignoreCase = true) && it.parameterTypes.size == 1
+            }?.invoke(options, 1_000_000_000L)
+
+            val handlerProxy = Proxy.newProxyInstance(loader, arrayOf(handlerIface)) { _, method, args ->
+                when (method.name) {
+                    "writeLog" -> {
+                        val msg = args?.getOrNull(0)?.toString().orEmpty()
+                        if (msg.isNotBlank()) {
+                            directLogCount.incrementAndGet()
+                            emitCoreLog(msg)
+                        }
+                        null
+                    }
+                    "writeLogs" -> {
+                        val iter = args?.getOrNull(0)
+                        if (iter != null) {
+                            val hasNext = iter.javaClass.methods.firstOrNull { it.name == "hasNext" }
+                            val next = iter.javaClass.methods.firstOrNull { it.name == "next" }
+                            var count = 0
+                            while (count < 50 && (runCatching { hasNext?.invoke(iter) as? Boolean }.getOrDefault(false) == true)) {
+                                val line = runCatching { next?.invoke(iter)?.toString().orEmpty() }.getOrDefault("")
+                                if (line.isNotBlank()) {
+                                    directLogCount.incrementAndGet()
+                                    emitCoreLog(line)
+                                }
+                                count++
+                            }
+                        }
+                        null
+                    }
+                    else -> defaultReturnValue(method.returnType)
+                }
+            }
+
+            val client = newClientMethod.invoke(null, handlerProxy, options) ?: return@runCatching null
+            client.javaClass.methods.firstOrNull { it.name == "connect" && it.parameterTypes.isEmpty() }?.invoke(client)
+            client
+        }.onFailure { err ->
+            callbacks?.onLog(
+                LogLevel.WARN,
+                "[sing-box] CommandClient(log) не подключён: ${err.cause?.message ?: err.message ?: err.javaClass.simpleName}"
+            )
+        }.getOrNull()
+    }
+
     @Suppress("DEPRECATION")
     private fun buildNetworkInterfaceIterator(
         loader: ClassLoader,
         cm: android.net.ConnectivityManager?,
-        callbacks: CoreEventCallbacks? = null
+        callbacks: CoreEventCallbacks? = null,
+        interfacesLogged: AtomicBoolean? = null
     ): Any? {
         return runCatching {
             val iterIface = Class.forName("io.nekohasekai.libbox.NetworkInterfaceIterator", true, loader)
@@ -828,6 +1008,13 @@ class SingBoxLibboxCoreEngine private constructor(
                 }
             }
 
+            if (interfacesLogged?.compareAndSet(false, true) == true) {
+                callbacks?.onLog(
+                    LogLevel.INFO,
+                    "[sing-box] getInterfaces вернул ${items.size} шт.: ${seenNames.take(5).joinToString(", ").ifBlank { "нет" }}"
+                )
+            }
+
             val iterator = items.iterator()
             Proxy.newProxyInstance(loader, arrayOf(iterIface)) { _, m, _ ->
                 when (m.name) {
@@ -863,7 +1050,8 @@ class SingBoxLibboxCoreEngine private constructor(
     private fun createLocalDnsTransportProxy(
         loader: ClassLoader,
         cm: android.net.ConnectivityManager?,
-        callbacks: CoreEventCallbacks? = null
+        callbacks: CoreEventCallbacks? = null,
+        dnsQueryCount: java.util.concurrent.atomic.AtomicInteger? = null
     ): Any? {
         return runCatching {
             val dnsIface = Class.forName("io.nekohasekai.libbox.LocalDNSTransport", true, loader)
@@ -888,10 +1076,11 @@ class SingBoxLibboxCoreEngine private constructor(
                     "exchange" -> {
                         val ctx = args?.getOrNull(0)
                         val message = args?.getOrNull(1) as? ByteArray
+                        val qNum = dnsQueryCount?.incrementAndGet() ?: 0
                         if (ctx != null && message != null && message.isNotEmpty() &&
                             android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
                         ) {
-                            exchangeRawDnsForSingBox(cm, ctx, message, callbacks)
+                            exchangeRawDnsForSingBox(cm, ctx, message, callbacks, qNum)
                         } else if (ctx != null) {
                             invokeDnsError(ctx, 2) // SERVFAIL
                         }
@@ -901,8 +1090,12 @@ class SingBoxLibboxCoreEngine private constructor(
                         val ctx = args?.getOrNull(0)
                         val networkType = args?.getOrNull(1)?.toString().orEmpty().lowercase()
                         val domain = args?.getOrNull(2)?.toString().orEmpty().trim().trimEnd('.')
+                        val qNum = dnsQueryCount?.incrementAndGet() ?: 0
                         if (ctx != null) {
                             if (domain.isNotBlank()) {
+                                if (qNum in 1..5) {
+                                    callbacks?.onLog(LogLevel.INFO, "[sing-box] LocalDNS lookup #$qNum: $domain ($networkType)")
+                                }
                                 resolveLocalDnsForSingBox(cm, ctx, networkType, domain, callbacks)
                             } else {
                                 invokeDnsError(ctx, 1) // FORMERR
@@ -924,7 +1117,8 @@ class SingBoxLibboxCoreEngine private constructor(
         cm: android.net.ConnectivityManager?,
         exchangeContext: Any,
         message: ByteArray,
-        callbacks: CoreEventCallbacks? = null
+        callbacks: CoreEventCallbacks? = null,
+        queryNumber: Int = 0
     ) {
         val phys = activePhysicalNetwork ?: findBestPhysicalNetwork(cm)
         val signal = android.os.CancellationSignal()
@@ -935,6 +1129,9 @@ class SingBoxLibboxCoreEngine private constructor(
         val rawCallback = object : android.net.DnsResolver.Callback<ByteArray> {
             override fun onAnswer(answer: ByteArray, rcode: Int) {
                 if (!answered.compareAndSet(false, true)) return
+                if (queryNumber in 1..5) {
+                    callbacks?.onLog(LogLevel.INFO, "[sing-box] LocalDNS rawQuery #$queryNumber → rcode=$rcode, bytes=${answer.size}")
+                }
                 if (rcode == 0) {
                     runCatching {
                         exchangeContext.javaClass.methods.firstOrNull {
@@ -1149,15 +1346,27 @@ class SingBoxLibboxCoreEngine private constructor(
                 }.joinToString(",")
                 parts.add(if (detail.isNotBlank()) "transport=$tType($detail)" else "transport=$tType")
             }
+            val pkt = out.optString("packet_encoding")
+            val flow = out.optString("flow")
+            if (flow.isNotBlank()) parts.add("flow=$flow")
+            if (pkt.isNotBlank()) parts.add("pkt=$pkt")
             if (tls != null && tls.optBoolean("enabled", false)) {
                 val sni = tls.optString("server_name")
+                val insecure = tls.optBoolean("insecure", false)
+                val fp = tls.optJSONObject("utls")?.optString("fingerprint").orEmpty()
                 val isReality = tls.optJSONObject("reality")?.optBoolean("enabled", false) == true
                 val alpnArr = tls.optJSONArray("alpn")
                 val alpnStr = if (alpnArr != null && alpnArr.length() > 0) {
                     (0 until alpnArr.length()).joinToString(",") { alpnArr.optString(it) }
                 } else ""
                 val secLabel = if (isReality) "reality" else "tls"
-                parts.add("$secLabel(sni=$sni${if (alpnStr.isNotBlank()) ",alpn=$alpnStr" else ""})")
+                val tlsDetails = buildList {
+                    add("sni=$sni")
+                    if (alpnStr.isNotBlank()) add("alpn=$alpnStr")
+                    if (fp.isNotBlank()) add("fp=$fp")
+                    if (insecure) add("insecure=true")
+                }.joinToString(",")
+                parts.add("$secLabel($tlsDetails)")
             }
             if (directDns != null) {
                 val dnsType = directDns.optString("type").ifBlank { "legacy" }
@@ -1281,6 +1490,7 @@ class SingBoxLibboxCoreEngine private constructor(
     companion object {
         const val AAR_FILE_NAME = "libbox.aar"
         const val REPO_URL = "https://github.com/Leadaxe/sing-box-lx"
+        private const val MAX_SINGBOX_FILE_LOG_LINES = 200
         private val IPV4_LITERAL_REGEX = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
 
         fun isIpv4DnsNetwork(networkType: String): Boolean {
