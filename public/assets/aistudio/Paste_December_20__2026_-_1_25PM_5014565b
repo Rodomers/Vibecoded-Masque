@@ -1,0 +1,186 @@
+026-12-20 13:24:46.342 32134-32134 DefaultDispatch         com.aistudio.masquevpn.krmtqv        W  type=1400 audit(0.0:12179722): avc:  denied  { bind } for  scontext=u:r:untrusted_app:s0:c253,c257,c512,c768 tcontext=u:r:untrusted_app:s0:c253,c257,c512,c768 tclass=netlink_route_socket permissive=0 app=com.aistudio.masquevpn.krmtqv
+2026-12-20 13:24:46.426 32134-32134 DefaultDispatch         com.aistudio.masquevpn.krmtqv        W  type=1400 audit(0.0:12179723): avc:  denied  { bind } for  scontext=u:r:untrusted_app:s0:c253,c257,c512,c768 tcontext=u:r:untrusted_app:s0:c253,c257,c512,c768 tclass=netlink_route_socket permissive=0 app=com.aistudio.masquevpn.krmtqv
+2026-12-20 13:24:46.501 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  panic: runtime error: invalid memory address or nil pointer dereference
+2026-12-20 13:24:46.501 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  [signal SIGSEGV: segmentation violation code=0x1 addr=0x38 pc=0x77d6f53444]
+2026-12-20 13:24:46.501 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  
+2026-12-20 13:24:46.501 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  goroutine 84 [running]:
+2026-12-20 13:24:46.501 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing-box/experimental/libbox.(*platformInterfaceWrapper).FindConnectionOwner(0x38?, 0x77d7fa40f0?)
+2026-12-20 13:24:46.501 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-box/experimental/libbox/service.go:201 +0x44
+2026-12-20 13:24:46.507 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing-box/route.(*platformSearcher).FindProcessInfo(0x778bb5c480, {0x0?, 0x778b7ecd38?}, {0x77d3b372d5, 0x3}, {{{0x77d796f2e0?, 0x77d3b372d5?}, {0x778b7527e0?}}, 0x0?}, {{{0xffffac130001?, ...}, ...}, ...}, ...)
+2026-12-20 13:24:46.507 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-box/route/platform_searcher.go:44 +0x168
+2026-12-20 13:24:46.508 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing-box/common/process.FindProcessInfo({0x77d8117290?, 0x778bb5c480?}, {0x77d811b028?, 0x778bb42030?}, {0x77d3b372d5?, 0xffffac130001?}, {{{0x778b7527e0?, 0xc998?}, {0x778b7527e0?}}, 0xfa32?}, ...)
+2026-12-20 13:24:46.508 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-box/common/process/searcher.go:37 +0x78
+2026-12-20 13:24:46.514 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing-box/route.(*Router).findProcessInfoCached(0x778b920b40, {0x77d811b028, 0x778bb42030}, {0x77d3b372d5, 0x3}, {{{0x68a36a?, 0x778b7ecef8?}, {0x778b7527e0?}}, 0xdbe0?}, {{{0x77d57285c0?, ...}, ...}, ...}, ...)
+2026-12-20 13:24:46.514 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-box/route/process_cache.go:35 +0x120
+2026-12-20 13:24:46.514 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing-box/route.(*Router).searchProcessInfo(0x778b920b40, {0x77d811b028, 0x778bb42030}, 0x778ba11888)
+2026-12-20 13:24:46.514 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-box/route/process_cache.go:54 +0x118
+2026-12-20 13:24:46.514 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing-box/route.(*Router).prepareMatchMetadata(0x778b920b40, {0x77d811b028, 0x778bb42030}, 0x778ba11888)
+2026-12-20 13:24:46.514 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-box/route/route.go:599 +0x30
+2026-12-20 13:24:46.514 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing-box/route.(*Router).PreMatch(_, {{0x778b7ae19a, 0x6}, {0x77d3b373da, 0x3}, 0x0, {0x77d3b372d5, 0x3}, {{{0x0, 0xffffac130001}, ...}, ...}, ...}, ...)
+2026-12-20 13:24:46.515 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-box/route/route.go:383 +0x13c
+2026-12-20 13:24:46.521 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing-box/adapter.JudgeFlow({_, _}, {{0x778b7ae19a, 0x6}, {0x77d3b373da, 0x3}, 0x0, {0x77d3b372d5, 0x3}, {{{0x0, ...}, ...}, ...}, ...}, ...)
+2026-12-20 13:24:46.521 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-box/adapter/router.go:63 +0x198
+2026-12-20 13:24:46.527 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing-box/protocol/tun.(*Inbound).judgeFlowLx(0x778b98cd88?, {0x77d812f840?, 0x778b920b40?}, 0x6?, {{{0x0?, 0xffffac130001?}, {0x778b7527e0?}}, 0xc998?}, {{{0x0?, 0xffffc2ddfa32?}, ...}, ...}, ...)
+2026-12-20 13:24:46.527 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-box/protocol/tun/inbound.go:630 +0x194
+2026-12-20 13:24:46.527 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing-box/protocol/tun.(*Inbound).JudgeFlow(0x0?, 0x0?, {{{0x0?, 0x0?}, {0x778b7527e0?}}, 0x0?}, {{{0x100000000000000?, 0x0?}, {0x778b7527e0?}}, 0x0?}, ...)
+2026-12-20 13:24:46.527 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-box/protocol/tun/inbound.go:618 +0x84
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing-tun.(*ForwardStage).judge(0x778b762c80, 0x778b9940b0, {0x0?, 0x770000002f?, 0x778ba83fa8?})
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-tun@v0.9.7-0.20261210153315-5f062b671157/flow_dispatch.go:432 +0x94
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  created by github.com/sagernet/sing-tun.(*ForwardStage).dispatch in goroutine 29
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-tun@v0.9.7-0.20261210153315-5f062b671157/flow_dispatch.go:368 +0xa10
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  goroutine 6 [select]:
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing/common/observable.(*Observer[...]).process(0x77d79540e0)
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing@v0.9.7-0.20261206004715-de294b3b5cc2/common/observable/observer.go:35 +0x84
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  created by github.com/sagernet/sing/common/observable.NewObserver[...] in goroutine 17
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing@v0.9.7-0.20261206004715-de294b3b5cc2/common/observable/observer.go:27 +0xf0
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  goroutine 17 [syscall, locked to thread]:
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  runtime.goexit({})
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	runtime/asm_arm64.s:1039 +0x4
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  goroutine 34 [syscall, locked to thread]:
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  runtime.goexit({})
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	runtime/asm_arm64.s:1039 +0x4
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  goroutine 5 [syscall]:
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  os/signal.signal_recv()
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	runtime/sigqueue.go:152 +0x114
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  os/signal.loop()
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	os/signal/signal_unix.go:23 +0x1c
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  created by os/signal.Notify.func2.1 in goroutine 1
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	os/signal/signal.go:164 +0x28
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  goroutine 7 [select]:
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing/common/observable.(*Observer[...]).process(0x77d7954020)
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing@v0.9.7-0.20261206004715-de294b3b5cc2/common/observable/observer.go:35 +0x84
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  created by github.com/sagernet/sing/common/observable.NewObserver[...] in goroutine 17
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing@v0.9.7-0.20261206004715-de294b3b5cc2/common/observable/observer.go:27 +0xf0
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  goroutine 8 [select]:
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing/common/observable.(*Observer[...]).process(0x77d7953ea0)
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing@v0.9.7-0.20261206004715-de294b3b5cc2/common/observable/observer.go:35 +0x80
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  created by github.com/sagernet/sing/common/observable.NewObserver[...] in goroutine 17
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing@v0.9.7-0.20261206004715-de294b3b5cc2/common/observable/observer.go:27 +0xf0
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  goroutine 9 [select]:
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing/common/observable.(*Observer[...]).process(0x77d7953ea0)
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing@v0.9.7-0.20261206004715-de294b3b5cc2/common/observable/observer.go:35 +0x80
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  created by github.com/sagernet/sing/common/observable.NewObserver[...] in goroutine 17
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing@v0.9.7-0.20261206004715-de294b3b5cc2/common/observable/observer.go:27 +0xf0
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  goroutine 10 [select]:
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing/common/observable.(*Observer[...]).process(0x77d7953de0)
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing@v0.9.7-0.20261206004715-de294b3b5cc2/common/observable/observer.go:35 +0x84
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  created by github.com/sagernet/sing/common/observable.NewObserver[...] in goroutine 17
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing@v0.9.7-0.20261206004715-de294b3b5cc2/common/observable/observer.go:27 +0xf0
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  goroutine 11 [IO wait]:
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  internal/poll.runtime_pollWait(0x7b4349e000, 0x72)
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	runtime/netpoll.go:351 +0xa0
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  internal/poll.(*pollDesc).wait(0x778bac4100?, 0x77d5de0180?, 0x0)
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	internal/poll/fd_poll_runtime.go:84 +0x28
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  internal/poll.(*pollDesc).waitRead(...)
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	internal/poll/fd_poll_runtime.go:89
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  internal/poll.(*FD).Accept(0x778bac4100)
+2026-12-20 13:24:46.528 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	internal/poll/fd_unix.go:618 +0x210
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  net.(*netFD).accept(0x778bac4100)
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	net/fd_unix.go:149 +0x28
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  net.(*UnixListener).accept(0x77d8116ba0?)
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	net/unixsock_posix.go:172 +0x20
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  net.(*UnixListener).Accept(0x778bab0720)
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	net/unixsock.go:275 +0x2c
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  google.golang.org/grpc.(*Server).Serve(0x778baec488, {0x77d81167b0, 0x778bab0720})
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	google.golang.org/grpc@v1.85.0/server.go:952 +0x3dc
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  created by github.com/sagernet/sing-box/experimental/libbox.(*CommandServer).Start in goroutine 17
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-box/experimental/libbox/command_server.go:182 +0x654
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  goroutine 35 [select]:
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing/common/observable.(*Observer[...]).process(0x77d7954320)
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing@v0.9.7-0.20261206004715-de294b3b5cc2/common/observable/observer.go:35 +0xac
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  created by github.com/sagernet/sing/common/observable.NewObserver[...] in goroutine 17
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing@v0.9.7-0.20261206004715-de294b3b5cc2/common/observable/observer.go:27 +0xf0
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  goroutine 36 [select]:
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing/common/observable.(*Observer[...]).process(0x77d7953f60)
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing@v0.9.7-0.20261206004715-de294b3b5cc2/common/observable/observer.go:35 +0x90
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  created by github.com/sagernet/sing/common/observable.NewObserver[...] in goroutine 17
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing@v0.9.7-0.20261206004715-de294b3b5cc2/common/observable/observer.go:27 +0xf0
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  goroutine 39 [select]:
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing-box/experimental/cachefile.(*CacheFile).loopFlush(0x778b958ea0, {0x77d811b060, 0x778b75c9b0})
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-box/experimental/cachefile/pending.go:46 +0x88
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing-box/experimental/cachefile.(*CacheFile).Start.func3()
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-box/experimental/cachefile/cache.go:178 +0x24
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  sync.(*WaitGroup).Go.func1()
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	sync/waitgroup.go:258 +0x48
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  created by sync.(*WaitGroup).Go in goroutine 17
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	sync/waitgroup.go:238 +0x78
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  goroutine 28 [select]:
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing-tun.(*UDPNat).cleanupLoop(0x778ba7a1e0)
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-tun@v0.9.7-0.20261210153315-5f062b671157/udp_nat_cleanup.go:168 +0x168
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  created by github.com/sagernet/sing-tun.(*UDPNat).Start in goroutine 17
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-tun@v0.9.7-0.20261210153315-5f062b671157/udp_nat_cleanup.go:27 +0x1ac
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  goroutine 29 [syscall]:
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  syscall.Syscall6(0x16, 0x6e, 0x778b8d4a64, 0x42, 0x3e8, 0x0, 0x0)
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	syscall/syscall_linux.go:96 +0x2c
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  golang.org/x/sys/unix.EpollWait(0x16?, {0x778b8d4a64?, 0x778b8d4a64?, 0x42?}, 0x0?)
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	golang.org/x/sys@v0.50.0/unix/zsyscall_linux.go:710 +0x44
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing-tun.(*goPoller).wait(0x778b8d4a28, 0x77d5cf1a70?, {0x778b950800, 0x40, 0x778bc2ce08?})
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-tun@v0.9.7-0.20261210153315-5f062b671157/stack_go_poller_linux.go:93 +0x108
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing-tun.(*goLinuxIO).wait(0x778bc2ce38?, 0xffffffffffffffff?, {0x778b950800?, 0x0?, 0x778bc2ce98?})
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-tun@v0.9.7-0.20261210153315-5f062b671157/stack_go_io_linux.go:153 +0x28
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing-tun.(*goEngine).park(0x778bc20008)
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-tun@v0.9.7-0.20261210153315-5f062b671157/stack_go_engine.go:391 +0x1a4
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing-tun.(*goEngine).run(0x778bc20008)
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-tun@v0.9.7-0.20261210153315-5f062b671157/stack_go_engine.go:257 +0x98
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  created by github.com/sagernet/sing-tun.(*Go).Start in goroutine 17
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-tun@v0.9.7-0.20261210153315-5f062b671157/stack_go.go:170 +0x414
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  goroutine 30 [select]:
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing-box/route.(*ReferenceManager).loop(0x778b997d40)
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-box/route/reference.go:145 +0x70
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing-box/route.(*ReferenceManager).Start.func1()
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-box/route/reference.go:120 +0x2c
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  created by github.com/sagernet/sing-box/route.(*ReferenceManager).Start in goroutine 17
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-box/route/reference.go:118 +0x1b8
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  goroutine 85 [runnable]:
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  github.com/sagernet/sing-tun.(*ForwardStage).dispatch.gowrap2()
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-tun@v0.9.7-0.20261210153315-5f062b671157/flow_dispatch.go:368
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  runtime.goexit({})
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	runtime/asm_arm64.s:1039 +0x4
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  created by github.com/sagernet/sing-tun.(*ForwardStage).dispatch in goroutine 29
+2026-12-20 13:24:46.529 32134-0     Go                      com.aistudio.masquevpn.krmtqv        E  	github.com/sagernet/sing-tun@v0.9.7-0.20261210153315-5f062b671157/flow_dispatch.go:368 +0xa10
+2026-12-20 13:24:46.530 32134-32162 libc                    com.aistudio.masquevpn.krmtqv        A  Fatal signal 6 (SIGABRT), code -6 (SI_TKILL) in tid 32162 (Thread-7), pid 32134 (evpn.krmtqv:vpn)
+2026-12-20 13:24:46.875 32187-32187 DEBUG                   crash_dump64                         A  Executable: /system/bin/app_process64
+                                                                                                    Cmdline: com.aistudio.masquevpn.krmtqv:vpn
+                                                                                                    pid: 32134, ppid: 1764, tid: 32162, name: Thread-7  >>> com.aistudio.masquevpn.krmtqv:vpn <<<
+                                                                                                    uid: 10509
+                                                                                                    tagged_addr_ctrl: 0000000000000001 (PR_TAGGED_ADDR_ENABLE)
+                                                                                                    pac_enabled_keys: 000000000000000f (PR_PAC_APIAKEY, PR_PAC_APIBKEY, PR_PAC_APDAKEY, PR_PAC_APDBKEY)
+                                                                                                    esr: 0000000092000006 (Data Abort Exception 0x24)
+                                                                                                    signal 6 (SIGABRT), code -6 (SI_TKILL), fault addr --------
+                                                                                                    
+                                                                                                        x0  0000000000000000  x1  0000000000007da2  x2  0000000000000006  x3  0000000000000008
+                                                                                                        x4  0000000000000001  x5  0000000000000001  x6  0000000000000000  x7  0000000000000001
+                                                                                                        x8  0000000000000083  x9  00000077d3c93670  x10 000000000000000a  x11 0000000000000030
+                                                                                                        x12 000000000000005f  x13 0000000002a780a6  x14 0000069d6a4405e3  x15 000000001a0aaaab
+                                                                                                        x16 00000078504ca760  x17 0000069d6a41fb67  x18 000000778512c000  x19 0000000000007d86
+                                                                                                        x20 00000078505c19f0  x21 000000778b6d3008  x22 0000000000000001  x23 0000000000000000
+                                                                                                        x24 0000000000000000  x25 0000000000000000  x26 0000000000000000  x27 0000000000000010
+                                                                                                        x28 000000778b9212c0  x29 000000778b7eca08
+                                                                                                        lr  00000077d576e9cc  sp  000000778b7eca10  pc  00000077d579a088  pst 0000000080001000
+                                                                                                        esr 0000000092000006  vg  0000000000000002
+                                                                                                    
+                                                                                                    1 total frames
+                                                                                                    backtrace:
+                                                                                                          #00 pc 00000000024fb088  /data/app/~~9soEuls1B3afGxJrEhCBlA==/com.aistudio.masquevpn.krmtqv-BBtfqUuhbw8uL9CKIYYy6A==/lib/arm64/libbox.so
+                                                                                                    
+                                                                                                    Note: To display stack pointer information, use the pbtombstone tool:
+                                                                                                            pbtombstone --display-sp tombstone_XX.pb
+---------------------------- PROCESS ENDED (32134) for package com.aistudio.masquevpn.krmtqv ----------------------------
+2026-12-20 13:24:47.067 31518-31518 InsetsController        com.aistudio.masquevpn.krmtqv        D  hide(ime())
+2026-12-20 13:24:47.067 31518-31518 ImeTracker              com.aistudio.masquevpn.krmtqv        I  com.aistudio.masquevpn.krmtqv:2844ce98: onCancelled at PHASE_CLIENT_ALREADY_HIDDEN

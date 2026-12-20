@@ -793,4 +793,56 @@ class AmneziaWgAndLaunchDiagnosticsTest {
         assertFalse(realityTls.has("alpn"))
         assertTrue(realityTls.getJSONObject("reality").getBoolean("enabled"))
     }
+
+    class FakeConnectionOwner {
+        var userId: Int = 999
+        var userName: String? = null
+        var androidPackageName: String? = null
+        var processPath: String? = null
+    }
+
+    @Test
+    fun `SingBoxLibboxCoreEngine builds non-null ConnectionOwner and supports legacy int UID`() {
+        val parsed = com.example.core.SingBoxLibboxCoreEngine.extractConnectionOwnerArgs(
+            arrayOf<Any?>(6, "172.19.0.1", 51608, "1.1.1.1", 443)
+        )
+        assertEquals(6, parsed.ipProto)
+        assertEquals("172.19.0.1", parsed.srcAddr)
+        assertEquals(51608, parsed.srcPort)
+        assertEquals("1.1.1.1", parsed.dstAddr)
+        assertEquals(443, parsed.dstPort)
+
+        val cache = java.util.concurrent.atomic.AtomicReference<com.example.core.SingBoxLibboxCoreEngine.ConnectionOwnerReflection?>(null)
+        val owner = com.example.core.SingBoxLibboxCoreEngine.buildConnectionOwnerReturnValue(
+            loader = FakeConnectionOwner::class.java.classLoader!!,
+            returnType = FakeConnectionOwner::class.java,
+            uid = 10245,
+            packageName = "org.telegram.messenger",
+            cache = cache
+        ) as FakeConnectionOwner
+        assertEquals(10245, owner.userId)
+        assertEquals("org.telegram.messenger", owner.androidPackageName)
+        assertEquals("", owner.userName)
+        assertEquals("", owner.processPath)
+        assertNotNull(cache.get())
+
+        val unknownOwner = com.example.core.SingBoxLibboxCoreEngine.buildConnectionOwnerReturnValue(
+            loader = FakeConnectionOwner::class.java.classLoader!!,
+            returnType = FakeConnectionOwner::class.java,
+            uid = -1,
+            packageName = "",
+            cache = cache
+        ) as FakeConnectionOwner
+        assertEquals(-1, unknownOwner.userId)
+        assertEquals("", unknownOwner.androidPackageName)
+
+        val legacyInt = com.example.core.SingBoxLibboxCoreEngine.buildConnectionOwnerReturnValue(
+            loader = FakeConnectionOwner::class.java.classLoader!!,
+            returnType = Int::class.javaPrimitiveType!!,
+            uid = 10245,
+            packageName = "org.telegram.messenger"
+        )
+        assertEquals(10245, legacyInt)
+    }
 }
+

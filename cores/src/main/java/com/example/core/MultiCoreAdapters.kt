@@ -301,6 +301,8 @@ class SingBoxLibboxCoreEngine private constructor(
             activePhysicalNetwork = findBestPhysicalNetwork(cm)
             val physicalDns = findPhysicalIpv4Dns(cm, activePhysicalNetwork)
             val localDnsProxy = createLocalDnsTransportProxy(loader, cm)
+            val connectionOwnerCache = java.util.concurrent.atomic.AtomicReference<ConnectionOwnerReflection?>(null)
+            val connectionOwnerWarned = AtomicBoolean(false)
 
             // 2. Build PlatformInterface proxy with real physical network monitoring, interface table, and local DNS
             val platformIface = Class.forName("io.nekohasekai.libbox.PlatformInterface", true, loader)
@@ -372,7 +374,23 @@ class SingBoxLibboxCoreEngine private constructor(
                     "clearDNSCache", "registerMyInterface", "sendNotification", "cancelNotification" -> null
                     "underNetworkExtension", "underAppStore", "includeAllNetworks",
                     "usePlatformBridge", "usePlatformShell" -> false
-                    "readWIFIState", "findConnectionOwner" -> null
+                    "readWIFIState" -> null
+                    "findConnectionOwner" -> {
+                        val result = resolveConnectionOwner(
+                            loader = loader,
+                            cm = cm,
+                            returnType = method.returnType,
+                            args = args,
+                            cache = connectionOwnerCache
+                        )
+                        if (result == null && method.returnType != Void.TYPE && connectionOwnerWarned.compareAndSet(false, true)) {
+                            callbacks.onLog(
+                                LogLevel.WARN,
+                                "[sing-box] Не удалось создать объект ConnectionOwner (${method.returnType.name}) для findConnectionOwner"
+                            )
+                        }
+                        result
+                    }
                     "tailscaleHostname" -> ""
                     else -> defaultReturnValue(method.returnType)
                 }
@@ -984,6 +1002,70 @@ class SingBoxLibboxCoreEngine private constructor(
         android.net.TrafficStats.getUidTxBytes(uid)
     }.getOrDefault(-1L)
 
+    private fun resolveConnectionOwner(
+        loader: ClassLoader,
+        cm: android.net.ConnectivityManager?,
+        returnType: Class<*>,
+        args: Array<out Any?>?,
+        cache: java.util.concurrent.atomic.AtomicReference<ConnectionOwnerReflection?>
+    ): Any? {
+        val (ipProto, srcAddr, srcPort, dstAddr, dstPort) = extractConnectionOwnerArgs(args)
+        val uid = lookupConnectionOwnerUid(cm, ipProto, srcAddr, srcPort, dstAddr, dstPort)
+        val packageName = if (uid >= 0) {
+            runCatching { appContext.packageManager.getPackagesForUid(uid)?.firstOrNull().orEmpty() }.getOrDefault("")
+        } else {
+            ""
+        }
+        return buildConnectionOwnerReturnValue(
+            loader = loader,
+            returnType = returnType,
+            uid = uid,
+            packageName = packageName,
+            cache = cache
+        )
+    }
+
+    private fun lookupConnectionOwnerUid(
+        cm: android.net.ConnectivityManager?,
+        ipProto: Int,
+        srcAddr: String,
+        srcPort: Int,
+        dstAddr: String,
+        dstPort: Int
+    ): Int {
+        if (cm == null) return android.os.Process.INVALID_UID
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
+            return android.os.Process.INVALID_UID
+        }
+        if (ipProto != android.system.OsConstants.IPPROTO_TCP && ipProto != android.system.OsConstants.IPPROTO_UDP) {
+            return android.os.Process.INVALID_UID
+        }
+        if (srcPort !in 0..65535 || dstPort !in 0..65535) return android.os.Process.INVALID_UID
+        val srcInet = parseNumericAddressOrNull(srcAddr) ?: return android.os.Process.INVALID_UID
+        val dstInet = parseNumericAddressOrNull(dstAddr) ?: return android.os.Process.INVALID_UID
+        return runCatching {
+            cm.getConnectionOwnerUid(
+                ipProto,
+                java.net.InetSocketAddress(srcInet, srcPort),
+                java.net.InetSocketAddress(dstInet, dstPort)
+            )
+        }.getOrDefault(android.os.Process.INVALID_UID)
+    }
+
+    private fun parseNumericAddressOrNull(raw: String): java.net.InetAddress? {
+        val cleaned = raw.trim().removePrefix("[").removeSuffix("]").substringBefore('%')
+        if (cleaned.isEmpty()) return null
+        return runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                android.net.InetAddresses.parseNumericAddress(cleaned)
+            } else {
+                val isLiteral = cleaned.matches(IPV4_LITERAL_REGEX) || cleaned.contains(':')
+                if (!isLiteral) return@runCatching null
+                java.net.InetAddress.getByName(cleaned)
+            }
+        }.getOrNull()
+    }
+
     private fun defaultReturnValue(type: Class<*>): Any? = when (type) {
         Boolean::class.javaPrimitiveType -> false
         Byte::class.javaPrimitiveType -> 0.toByte()
@@ -996,9 +1078,121 @@ class SingBoxLibboxCoreEngine private constructor(
         else -> null
     }
 
+    data class ConnectionOwnerArgs(
+        val ipProto: Int,
+        val srcAddr: String,
+        val srcPort: Int,
+        val dstAddr: String,
+        val dstPort: Int
+    )
+
+    class ConnectionOwnerReflection(
+        val ownerClass: Class<*>,
+        private val constructor: java.lang.reflect.Constructor<*>,
+        private val setUserId: java.lang.reflect.Method?,
+        private val setUserName: java.lang.reflect.Method?,
+        private val setAndroidPackageName: java.lang.reflect.Method?,
+        private val setProcessPath: java.lang.reflect.Method?
+    ) {
+        fun newInstance(uid: Int, packageName: String): Any {
+            val instance = constructor.newInstance()
+            runCatching { setUserId?.invoke(instance, uid) }
+            runCatching { setUserName?.invoke(instance, "") }
+            runCatching { setAndroidPackageName?.invoke(instance, packageName) }
+            runCatching { setProcessPath?.invoke(instance, "") }
+            return instance
+        }
+    }
+
     companion object {
         const val AAR_FILE_NAME = "libbox.aar"
         const val REPO_URL = "https://github.com/Leadaxe/sing-box-lx"
+        private val IPV4_LITERAL_REGEX = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
+
+        fun extractConnectionOwnerArgs(args: Array<out Any?>?): ConnectionOwnerArgs {
+            if (args == null || args.isEmpty()) {
+                return ConnectionOwnerArgs(0, "", 0, "", 0)
+            }
+            if (args.size >= 5) {
+                return ConnectionOwnerArgs(
+                    ipProto = (args[0] as? Number)?.toInt() ?: 0,
+                    srcAddr = args[1]?.toString().orEmpty(),
+                    srcPort = (args[2] as? Number)?.toInt() ?: 0,
+                    dstAddr = args[3]?.toString().orEmpty(),
+                    dstPort = (args[4] as? Number)?.toInt() ?: 0
+                )
+            }
+            val req = args[0] ?: return ConnectionOwnerArgs(0, "", 0, "", 0)
+            val methods = req.javaClass.methods
+            fun readInt(name: String): Int = runCatching {
+                (methods.firstOrNull { it.name.equals(name, ignoreCase = true) && it.parameterTypes.isEmpty() }
+                    ?.invoke(req) as? Number)?.toInt() ?: 0
+            }.getOrDefault(0)
+            fun readStr(name: String): String = runCatching {
+                methods.firstOrNull { it.name.equals(name, ignoreCase = true) && it.parameterTypes.isEmpty() }
+                    ?.invoke(req)?.toString().orEmpty()
+            }.getOrDefault("")
+            return ConnectionOwnerArgs(
+                ipProto = readInt("getIpProtocol"),
+                srcAddr = readStr("getSourceAddress"),
+                srcPort = readInt("getSourcePort"),
+                dstAddr = readStr("getDestinationAddress"),
+                dstPort = readInt("getDestinationPort")
+            )
+        }
+
+        fun buildConnectionOwnerReturnValue(
+            loader: ClassLoader,
+            returnType: Class<*>,
+            uid: Int,
+            packageName: String,
+            cache: java.util.concurrent.atomic.AtomicReference<ConnectionOwnerReflection?>? = null
+        ): Any? {
+            if (returnType == Int::class.javaPrimitiveType || returnType == Int::class.javaObjectType) {
+                return uid
+            }
+            if (returnType == Void.TYPE) return null
+
+            val targetClass = when {
+                returnType.name.contains("ConnectionOwner") -> returnType
+                else -> runCatching {
+                    Class.forName("io.nekohasekai.libbox.ConnectionOwner", true, loader)
+                }.getOrNull() ?: return null
+            }
+            val existing = cache?.get()
+            val reflection = if (existing != null && existing.ownerClass == targetClass) {
+                existing
+            } else {
+                val created = runCatching {
+                    val ctor = targetClass.getDeclaredConstructor().apply { isAccessible = true }
+                    val methods = targetClass.methods
+                    fun findIntSetter(name: String) = methods.firstOrNull {
+                        it.name.equals(name, ignoreCase = true) &&
+                            it.parameterTypes.size == 1 &&
+                            (it.parameterTypes[0] == Int::class.javaPrimitiveType || it.parameterTypes[0] == Int::class.javaObjectType)
+                    }
+                    fun findStrSetter(name: String) = methods.firstOrNull {
+                        it.name.equals(name, ignoreCase = true) &&
+                            it.parameterTypes.size == 1 &&
+                            it.parameterTypes[0] == String::class.java
+                    }
+                    ConnectionOwnerReflection(
+                        ownerClass = targetClass,
+                        constructor = ctor,
+                        setUserId = findIntSetter("setUserId"),
+                        setUserName = findStrSetter("setUserName"),
+                        setAndroidPackageName = findStrSetter("setAndroidPackageName"),
+                        setProcessPath = findStrSetter("setProcessPath")
+                    )
+                }.getOrNull() ?: return null
+                cache?.set(created)
+                created
+            }
+
+            return runCatching {
+                reflection.newInstance(uid, packageName)
+            }.getOrNull()
+        }
 
         fun tryCreate(
             context: Context,
