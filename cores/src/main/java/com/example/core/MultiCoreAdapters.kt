@@ -300,9 +300,11 @@ class SingBoxLibboxCoreEngine private constructor(
             val cm = appContext.getSystemService(android.net.ConnectivityManager::class.java)
             activePhysicalNetwork = findBestPhysicalNetwork(cm)
             val physicalDns = findPhysicalIpv4Dns(cm, activePhysicalNetwork)
-            val localDnsProxy = createLocalDnsTransportProxy(loader, cm)
+            val localDnsProxy = createLocalDnsTransportProxy(loader, cm, callbacks)
             val connectionOwnerCache = java.util.concurrent.atomic.AtomicReference<ConnectionOwnerReflection?>(null)
             val connectionOwnerWarned = AtomicBoolean(false)
+            val protectWarned = AtomicBoolean(false)
+            val activeCallbacks = callbacks
 
             // 2. Build PlatformInterface proxy with real physical network monitoring, interface table, and local DNS
             val platformIface = Class.forName("io.nekohasekai.libbox.PlatformInterface", true, loader)
@@ -339,13 +341,25 @@ class SingBoxLibboxCoreEngine private constructor(
                                 tunFactory.onTunDetached(established)
                                 val detachedFd = established.detachFd()
                                 activeDetachedTunFd = detachedFd
+                                activeCallbacks.onLog(
+                                    LogLevel.INFO,
+                                    "[sing-box] TUN открыт (fd=$detachedFd, ipv4=$requestedIpv4${if (!requestedIpv6.isNullOrBlank()) ", ipv6=$requestedIpv6" else ""}, mtu=$requestedMtu)"
+                                )
                                 detachedFd
                             }
                         }
                     }
                     "autoDetectInterfaceControl" -> {
                         val fd = (args?.getOrNull(0) as? Number)?.toInt()
-                        if (fd != null && fd >= 0) protector.protectFd(fd)
+                        if (fd != null && fd >= 0) {
+                            val ok = protector.protectFd(fd)
+                            if (!ok && protectWarned.compareAndSet(false, true)) {
+                                activeCallbacks.onLog(
+                                    LogLevel.WARN,
+                                    "[sing-box] VpnService.protect(fd=$fd) вернул false — исходящие сокеты могут зацикливаться"
+                                )
+                            }
+                        }
                         null
                     }
                     "usePlatformAutoDetectInterfaceControl" -> true
@@ -357,11 +371,11 @@ class SingBoxLibboxCoreEngine private constructor(
                         }
                         null
                     }
-                    "getInterfaces" -> buildNetworkInterfaceIterator(loader, cm)
+                    "getInterfaces" -> buildNetworkInterfaceIterator(loader, cm, activeCallbacks)
                     "startDefaultInterfaceMonitor" -> {
                         val listener = args?.getOrNull(0)
                         if (listener != null) {
-                            startPhysicalNetworkMonitor(cm, listener)
+                            startPhysicalNetworkMonitor(cm, listener, activeCallbacks)
                         }
                         null
                     }
@@ -460,6 +474,11 @@ class SingBoxLibboxCoreEngine private constructor(
                 } ?: throw IllegalStateException("Метод CommandServer.startOrReloadService не найден в libbox.aar")
 
                 startOrReload.invoke(server, singBoxJson, overrideOptions)
+                if (activeDetachedTunFd < 0) {
+                    throw IllegalStateException(
+                        "sing-box не вызвал openTun() после старта сервиса — трафик не будет идти через VPN"
+                    )
+                }
             } else {
                 // Legacy sing-box 1.10 / 1.11 path
                 val established = tunFactory.establishTun(
@@ -581,11 +600,15 @@ class SingBoxLibboxCoreEngine private constructor(
 
     override suspend fun probeLatency(profile: VpnProfileSpec): Long? = tcpProbe(profile)
 
-    private fun startPhysicalNetworkMonitor(cm: android.net.ConnectivityManager?, listener: Any) {
+    private fun startPhysicalNetworkMonitor(
+        cm: android.net.ConnectivityManager?,
+        listener: Any,
+        callbacks: CoreEventCallbacks? = null
+    ) {
         activeInterfaceListener = listener
         val initial = findBestPhysicalNetwork(cm)
         activePhysicalNetwork = initial
-        notifyDefaultInterface(cm, listener, initial)
+        notifyDefaultInterface(cm, listener, initial, callbacks)
 
         if (cm == null) return
         stopPhysicalNetworkMonitor(cm, clearListener = false)
@@ -593,7 +616,7 @@ class SingBoxLibboxCoreEngine private constructor(
             override fun onAvailable(network: android.net.Network) {
                 val best = findBestPhysicalNetwork(cm) ?: network
                 activePhysicalNetwork = best
-                activeInterfaceListener?.let { notifyDefaultInterface(cm, it, best) }
+                activeInterfaceListener?.let { notifyDefaultInterface(cm, it, best, callbacks) }
             }
 
             override fun onLinkPropertiesChanged(
@@ -602,7 +625,7 @@ class SingBoxLibboxCoreEngine private constructor(
             ) {
                 val best = findBestPhysicalNetwork(cm) ?: network
                 activePhysicalNetwork = best
-                activeInterfaceListener?.let { notifyDefaultInterface(cm, it, best) }
+                activeInterfaceListener?.let { notifyDefaultInterface(cm, it, best, callbacks) }
             }
 
             override fun onCapabilitiesChanged(
@@ -612,13 +635,13 @@ class SingBoxLibboxCoreEngine private constructor(
                 if (!networkCapabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return
                 val best = findBestPhysicalNetwork(cm) ?: network
                 activePhysicalNetwork = best
-                activeInterfaceListener?.let { notifyDefaultInterface(cm, it, best) }
+                activeInterfaceListener?.let { notifyDefaultInterface(cm, it, best, callbacks) }
             }
 
             override fun onLost(network: android.net.Network) {
                 val next = findBestPhysicalNetwork(cm)
                 activePhysicalNetwork = next
-                activeInterfaceListener?.let { notifyDefaultInterface(cm, it, next) }
+                activeInterfaceListener?.let { notifyDefaultInterface(cm, it, next, callbacks) }
             }
         }
         val req = android.net.NetworkRequest.Builder()
@@ -628,6 +651,8 @@ class SingBoxLibboxCoreEngine private constructor(
         runCatching {
             cm.registerNetworkCallback(req, callback)
             registeredNetworkCallback = callback
+        }.onFailure { err ->
+            callbacks?.onLog(LogLevel.WARN, "[sing-box] Ошибка мониторинга сети: ${err.message ?: err.javaClass.simpleName}")
         }
     }
 
@@ -680,16 +705,23 @@ class SingBoxLibboxCoreEngine private constructor(
         }.getOrNull()
     }
 
+    private var lastReportedInterfaceKey: String = ""
+
     private fun notifyDefaultInterface(
         cm: android.net.ConnectivityManager?,
         listener: Any,
-        network: android.net.Network?
+        network: android.net.Network?,
+        callbacks: CoreEventCallbacks? = null
     ) {
         runCatching {
             val updateMethod = listener.javaClass.methods.firstOrNull {
                 it.name == "updateDefaultInterface"
             } ?: return
             if (cm == null || network == null) {
+                if (lastReportedInterfaceKey != "none") {
+                    lastReportedInterfaceKey = "none"
+                    callbacks?.onLog(LogLevel.WARN, "[sing-box] Физический интерфейс по умолчанию недоступен")
+                }
                 when (updateMethod.parameterTypes.size) {
                     2 -> updateMethod.invoke(listener, "", -1)
                     4 -> updateMethod.invoke(listener, "", -1, false, false)
@@ -703,10 +735,17 @@ class SingBoxLibboxCoreEngine private constructor(
             val caps = cm.getNetworkCapabilities(network)
             val isExpensive = caps != null && !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
             val isConstrained = false
+            val key = "$ifName:$ifIndex:$isExpensive"
+            if (lastReportedInterfaceKey != key) {
+                lastReportedInterfaceKey = key
+                callbacks?.onLog(LogLevel.INFO, "[sing-box] Интерфейс по умолчанию: $ifName (idx=$ifIndex, metered=$isExpensive)")
+            }
             when (updateMethod.parameterTypes.size) {
                 2 -> updateMethod.invoke(listener, ifName, ifIndex)
                 4 -> updateMethod.invoke(listener, ifName, ifIndex, isExpensive, isConstrained)
             }
+        }.onFailure { err ->
+            callbacks?.onLog(LogLevel.WARN, "[sing-box] Ошибка updateDefaultInterface: ${err.message ?: err.javaClass.simpleName}")
         }
     }
 
@@ -717,7 +756,8 @@ class SingBoxLibboxCoreEngine private constructor(
     @Suppress("DEPRECATION")
     private fun buildNetworkInterfaceIterator(
         loader: ClassLoader,
-        cm: android.net.ConnectivityManager?
+        cm: android.net.ConnectivityManager?,
+        callbacks: CoreEventCallbacks? = null
     ): Any? {
         return runCatching {
             val iterIface = Class.forName("io.nekohasekai.libbox.NetworkInterfaceIterator", true, loader)
@@ -796,6 +836,8 @@ class SingBoxLibboxCoreEngine private constructor(
                     else -> defaultReturnValue(m.returnType)
                 }
             }
+        }.onFailure { err ->
+            callbacks?.onLog(LogLevel.WARN, "[sing-box] Ошибка getInterfaces: ${err.message ?: err.javaClass.simpleName}")
         }.getOrNull()
     }
 
@@ -820,7 +862,8 @@ class SingBoxLibboxCoreEngine private constructor(
      */
     private fun createLocalDnsTransportProxy(
         loader: ClassLoader,
-        cm: android.net.ConnectivityManager?
+        cm: android.net.ConnectivityManager?,
+        callbacks: CoreEventCallbacks? = null
     ): Any? {
         return runCatching {
             val dnsIface = Class.forName("io.nekohasekai.libbox.LocalDNSTransport", true, loader)
@@ -837,14 +880,20 @@ class SingBoxLibboxCoreEngine private constructor(
                         val ctx = args?.getOrNull(0)
                         val networkType = args?.getOrNull(1)?.toString().orEmpty().lowercase()
                         val domain = args?.getOrNull(2)?.toString().orEmpty().trim()
-                        if (ctx != null && domain.isNotBlank()) {
-                            resolveLocalDnsForSingBox(cm, ctx, networkType, domain)
+                        if (ctx != null) {
+                            if (domain.isNotBlank()) {
+                                resolveLocalDnsForSingBox(cm, ctx, networkType, domain, callbacks)
+                            } else {
+                                invokeDnsError(ctx, 1) // FORMERR
+                            }
                         }
                         null
                     }
                     else -> defaultReturnValue(method.returnType)
                 }
             }
+        }.onFailure { err ->
+            callbacks?.onLog(LogLevel.WARN, "[sing-box] Ошибка создания LocalDNSTransport: ${err.message ?: err.javaClass.simpleName}")
         }.getOrNull()
     }
 
@@ -852,14 +901,22 @@ class SingBoxLibboxCoreEngine private constructor(
         cm: android.net.ConnectivityManager?,
         exchangeContext: Any,
         networkType: String,
-        domain: String
+        domain: String,
+        callbacks: CoreEventCallbacks? = null
     ) {
         try {
             val phys = activePhysicalNetwork ?: findBestPhysicalNetwork(cm)
-            val addrs = if (phys != null) {
-                phys.getAllByName(domain)
-            } else {
-                java.net.InetAddress.getAllByName(domain)
+            val addrs = runCatching {
+                if (phys != null) phys.getAllByName(domain) else java.net.InetAddress.getAllByName(domain)
+            }.getOrElse {
+                val refreshed = findBestPhysicalNetwork(cm)
+                activePhysicalNetwork = refreshed
+                if (refreshed != null && refreshed != phys) {
+                    runCatching { refreshed.getAllByName(domain) }
+                        .getOrElse { java.net.InetAddress.getAllByName(domain) }
+                } else {
+                    java.net.InetAddress.getAllByName(domain)
+                }
             }
             val filtered = addrs.mapNotNull { addr ->
                 when (networkType) {
@@ -875,11 +932,14 @@ class SingBoxLibboxCoreEngine private constructor(
                     it.name == "success" && it.parameterTypes.size == 1 && it.parameterTypes[0] == String::class.java
                 }?.invoke(exchangeContext, resultStr)
             } else {
+                callbacks?.onLog(LogLevel.WARN, "[sing-box] LocalDNS пустой ответ для $domain ($networkType)")
                 invokeDnsError(exchangeContext, 3) // NXDOMAIN
             }
         } catch (_: java.net.UnknownHostException) {
+            callbacks?.onLog(LogLevel.WARN, "[sing-box] LocalDNS не разрешил $domain ($networkType)")
             invokeDnsError(exchangeContext, 3)
-        } catch (_: Throwable) {
+        } catch (err: Throwable) {
+            callbacks?.onLog(LogLevel.WARN, "[sing-box] LocalDNS ошибка для $domain: ${err.message ?: err.javaClass.simpleName}")
             invokeDnsError(exchangeContext, 2) // SERVFAIL
         }
     }
@@ -920,11 +980,14 @@ class SingBoxLibboxCoreEngine private constructor(
     }
 
     private fun computeGoInterfaceFlags(sysNi: java.net.NetworkInterface?): Int {
-        if (sysNi == null) return 1 or 32 // FlagUp | FlagRunning
+        if (sysNi == null) return 1 or 2 or 32 // FlagUp | FlagBroadcast | FlagRunning
         var flags = 0
         if (runCatching { sysNi.isUp }.getOrDefault(true)) flags = flags or 1 or 32
-        if (runCatching { sysNi.isLoopback }.getOrDefault(false)) flags = flags or 4
-        if (runCatching { sysNi.isPointToPoint }.getOrDefault(false)) flags = flags or 8
+        val isP2p = runCatching { sysNi.isPointToPoint }.getOrDefault(false)
+        val isLoopback = runCatching { sysNi.isLoopback }.getOrDefault(false)
+        if (!isP2p && !isLoopback) flags = flags or 2 // FlagBroadcast
+        if (isLoopback) flags = flags or 4
+        if (isP2p) flags = flags or 8
         if (runCatching { sysNi.supportsMulticast() }.getOrDefault(true)) flags = flags or 16
         return flags
     }

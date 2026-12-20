@@ -547,6 +547,9 @@ class MasqueVpnService : VpnService() {
             override fun onLost(network: Network) {
                 if (currentActiveNetwork == network) {
                     currentActiveNetwork = null
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+                        runCatching { setUnderlyingNetworks(null) }
+                    }
                 }
                 val stillOnline = hasPhysicalInternetNow()
                 networkReadySignal.value = stillOnline
@@ -678,14 +681,12 @@ class MasqueVpnService : VpnService() {
                 }
             }
 
-            val dnsList = when {
-                params.dnsServersOverride.isNotEmpty() -> params.dnsServersOverride
-                profile.dnsServers.isNotBlank() -> profile.dnsServers.split(",", ";", " ")
-                else -> settings.dnsServers.split(",", ";", " ")
+            val rawDns = when {
+                params.dnsServersOverride.isNotEmpty() -> params.dnsServersOverride.joinToString(",")
+                profile.dnsServers.isNotBlank() -> profile.dnsServers
+                else -> settings.dnsServers
             }
-                .map { it.trim() }
-                .filter { it.isNotBlank() }
-                .ifEmpty { listOf("1.1.1.1", "8.8.8.8") }
+            val dnsList = com.example.core.CoreConfigGenerators.parseDnsList(rawDns, allowIpv6 = settings.enableIpv6)
             dnsList.forEach { dns ->
                 runCatching { builder.addDnsServer(dns) }
             }

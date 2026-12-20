@@ -844,5 +844,44 @@ class AmneziaWgAndLaunchDiagnosticsTest {
         )
         assertEquals(10245, legacyInt)
     }
+
+    @Test
+    fun `CoreConfigGenerators disables strict_route on modern Android schema and sanitizes DNS entries`() {
+        val cleaned = com.example.core.CoreConfigGenerators.parseDnsList(
+            "https://1.1.1.1/dns-query, 8.8.8.8:53, tls://dns.google, 2606:4700:4700::1111, [2001:4860:4860::8888]:853",
+            allowIpv6 = false
+        )
+        assertEquals(listOf("1.1.1.1", "8.8.8.8", "dns.google"), cleaned)
+
+        val cleanedWithIpv6 = com.example.core.CoreConfigGenerators.parseDnsList(
+            "1.1.1.1:53, 2606:4700:4700::1111, [2001:4860:4860::8888]:853",
+            allowIpv6 = true
+        )
+        assertEquals(listOf("1.1.1.1", "2606:4700:4700::1111", "2001:4860:4860::8888"), cleanedWithIpv6)
+
+        val profile = VpnProfileSpec(
+            stableKey = "sb-strict-test",
+            name = "SB Test",
+            protocol = VpnProtocol.VLESS.code,
+            serverHost = "edge.example.com",
+            serverPort = 443,
+            dnsServers = "https://1.1.1.1/dns-query, 8.8.8.8:53, 2606:4700:4700::1111",
+            authToken = "11111111-2222-3333-4444-555555555555",
+            protocolMetaJson = """{"network":"ws","security":"tls"}"""
+        )
+        val json = org.json.JSONObject(
+            com.example.core.CoreConfigGenerators.buildSingBoxJson(
+                profile = profile,
+                settings = CoreSettings(coreBackendMode = CoreBackendMode.SINGBOX, enableIpv6 = false),
+                useModernSchema = true
+            )
+        )
+        val tun = json.getJSONArray("inbounds").getJSONObject(0)
+        assertFalse(tun.getBoolean("strict_route"))
+        assertEquals("gvisor", tun.getString("stack"))
+        val dnsServers = json.getJSONObject("dns").getJSONArray("servers")
+        assertEquals("1.1.1.1", dnsServers.getJSONObject(0).getString("server"))
+        assertEquals("8.8.8.8", dnsServers.getJSONObject(1).getString("server"))
+    }
 }
 

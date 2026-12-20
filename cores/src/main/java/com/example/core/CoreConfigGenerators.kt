@@ -66,7 +66,7 @@ object CoreConfigGenerators {
         }.getOrDefault(JSONObject())
         val meta = enrichMetaFromRawOutbound(rawMeta)
 
-        val dnsServers = parseDnsList(profile.dnsServers.ifBlank { settings.dnsServers })
+        val dnsServers = parseDnsList(profile.dnsServers.ifBlank { settings.dnsServers }, allowIpv6 = settings.enableIpv6)
         val outbound = buildSingBoxOutbound(profile, meta)
 
         val tunIpv4 = effectiveSingBoxTunIpv4(profile)
@@ -157,7 +157,8 @@ object CoreConfigGenerators {
                     }
                     put("mtu", profile.mtu.coerceIn(1200, 1500))
                     put("auto_route", true)
-                    put("strict_route", true)
+                    // Android VpnService enforces routing via Builder.addRoute(); strict_route can block DNS/forwarding
+                    put("strict_route", !useModernSchema)
                     put("stack", "gvisor")
                     if (!useModernSchema) {
                         put("sniff", true)
@@ -852,10 +853,32 @@ object CoreConfigGenerators {
         }.getOrDefault(value)
     }
 
-    private fun parseDnsList(raw: String): List<String> {
-        return raw.split(",", ";", " ")
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .ifEmpty { listOf("1.1.1.1", "8.8.8.8") }
+    fun parseDnsList(raw: String, allowIpv6: Boolean = true): List<String> {
+        val cleaned = raw.split(",", ";", " ")
+            .mapNotNull { sanitizeDnsHost(it) }
+            .filter { host -> allowIpv6 || !host.contains(':') }
+            .distinct()
+        return cleaned.ifEmpty { listOf("1.1.1.1", "8.8.8.8") }
+    }
+
+    fun sanitizeDnsHost(entry: String): String? {
+        var value = entry.trim()
+        if (value.isEmpty()) return null
+        val schemeIdx = value.indexOf("://")
+        if (schemeIdx >= 0) {
+            value = value.substring(schemeIdx + 3)
+        }
+        value = value.substringBefore('/').substringBefore('?').substringBefore('#').trim()
+        if (value.isEmpty()) return null
+        if (value.startsWith("[")) {
+            val end = value.indexOf(']')
+            if (end > 1) return value.substring(1, end)
+            return null
+        }
+        // Strip :port for IPv4 or domain entries (leave multi-colon bare IPv6 literals intact)
+        if (value.count { it == ':' } == 1) {
+            value = value.substringBefore(':').trim()
+        }
+        return value.takeIf { it.isNotBlank() }
     }
 }
