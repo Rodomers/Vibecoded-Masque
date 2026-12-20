@@ -8,6 +8,7 @@ import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.MasqueVpnApp
+import com.example.core.CoreBinaryVersionDetector
 import com.example.data.local.MasqueProfileEntity
 import com.example.data.local.SplitTunnelAppEntity
 import com.example.data.local.SubscriptionEntity
@@ -95,6 +96,7 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
     private val splitDirty = MutableStateFlow(false)
     private val _appLanguage = MutableStateFlow(AppLocaleManager.getSavedLanguage(application))
     private val _lastCrashReport = MutableStateFlow(CrashReportStore.readCrashReport(application))
+    private val _detectedCoreVersions = MutableStateFlow<Map<String, String>>(emptyMap())
 
     private val _installedApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
     val installedApps: StateFlow<List<InstalledAppInfo>> = _installedApps.asStateFlow()
@@ -146,9 +148,10 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
     private val prefsFlow = combine(
         repository.themeMode,
         _appLanguage,
-        _lastCrashReport
-    ) { themeMode, appLang, crashReport ->
-        PrefsBundle(themeMode, appLang, crashReport)
+        _lastCrashReport,
+        _detectedCoreVersions
+    ) { themeMode, appLang, crashReport, detectedVersions ->
+        PrefsBundle(themeMode, appLang, crashReport, detectedVersions)
     }
 
     val uiState: StateFlow<MasqueUiState> = combine(
@@ -159,6 +162,8 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
     ) { vpn, data, flags, prefs ->
         val activeProfile = data.profiles.firstOrNull { it.id == data.activeProfileId }
             ?: data.profiles.firstOrNull()
+        val patchedCores = applyDetectedCoreVersions(coreEngine.supportedCores, prefs.detectedCoreVersions)
+        val patchedEngineInfo = buildPatchedEngineInfo(coreEngine.engineInfo, patchedCores)
         MasqueUiState(
             connectionState = vpn.state,
             lastError = vpn.error,
@@ -170,8 +175,8 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
             splitTunnelMode = data.splitMode,
             selectedSplitApps = data.splitApps,
             coreSettings = flags.settings,
-            coreEngineInfo = coreEngine.engineInfo,
-            supportedCores = coreEngine.supportedCores,
+            coreEngineInfo = patchedEngineInfo,
+            supportedCores = patchedCores,
             isSyncingSubscriptionIds = flags.syncingIds,
             isAddingSubscription = flags.adding,
             pingingProfileIds = flags.pingingIds,
@@ -193,9 +198,17 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         loadInstalledApps()
+        refreshLocalCoreVersions()
         checkCoreVersions()
         if (AppUpdateConfig.isConfigured) {
             checkAppUpdates()
+        }
+        viewModelScope.launch {
+            VpnRuntimeState.connectionState.collect { state ->
+                if (state == VpnConnectionState.CONNECTED) {
+                    refreshLocalCoreVersions()
+                }
+            }
         }
     }
 
@@ -225,6 +238,7 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
         if (latestCrash != _lastCrashReport.value) {
             _lastCrashReport.value = latestCrash
         }
+        refreshLocalCoreVersions()
     }
 
     fun dismissCrashReport() {
@@ -550,12 +564,67 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
         setThemeMode(next)
     }
 
+    fun refreshLocalCoreVersions() {
+        viewModelScope.launch {
+            val detected = withContext(Dispatchers.IO) {
+                CoreBinaryVersionDetector.detectVersionsMap(app, coreEngine.supportedCores)
+            }
+            if (detected.isNotEmpty() && detected != _detectedCoreVersions.value) {
+                _detectedCoreVersions.value = detected
+            }
+        }
+    }
+
     fun checkCoreVersions() {
         viewModelScope.launch {
             _coreVersionsState.value = CoreVersionsState.Loading
-            val statuses = repository.checkAllCoreVersions(coreEngine.supportedCores)
+            val localDetected = withContext(Dispatchers.IO) {
+                CoreBinaryVersionDetector.detectVersionsMap(app, coreEngine.supportedCores)
+            }
+            if (localDetected.isNotEmpty() && localDetected != _detectedCoreVersions.value) {
+                _detectedCoreVersions.value = localDetected
+            }
+            val patchedCores = applyDetectedCoreVersions(coreEngine.supportedCores, localDetected)
+            val statuses = repository.checkAllCoreVersions(patchedCores)
             _coreVersionsState.value = CoreVersionsState.Loaded(statuses)
         }
+    }
+
+    private fun applyDetectedCoreVersions(
+        cores: List<SupportedCoreEntry>,
+        detected: Map<String, String>
+    ): List<SupportedCoreEntry> {
+        if (detected.isEmpty()) return cores
+        return cores.map { entry ->
+            val ver = detected[entry.id]
+            if (entry.isBundled && !ver.isNullOrBlank() && CoreBinaryVersionDetector.isConcreteVersion(ver)) {
+                entry.copy(versionLabel = ver)
+            } else {
+                entry
+            }
+        }
+    }
+
+    private fun buildPatchedEngineInfo(
+        base: CoreEngineInfo,
+        cores: List<SupportedCoreEntry>
+    ): CoreEngineInfo {
+        val parts = buildList {
+            cores.firstOrNull { it.id == CoreBinaryVersionDetector.CORE_SINGBOX && it.isBundled }
+                ?.versionLabel
+                ?.takeIf { CoreBinaryVersionDetector.isConcreteVersion(it) }
+                ?.let { add("sing-box-lx $it") }
+            cores.firstOrNull { it.id == CoreBinaryVersionDetector.CORE_XRAY && it.isBundled }
+                ?.versionLabel
+                ?.takeIf { CoreBinaryVersionDetector.isConcreteVersion(it) }
+                ?.let { add("Xray $it") }
+            cores.firstOrNull { it.id == CoreBinaryVersionDetector.CORE_AMNEZIA && it.isBundled }
+                ?.versionLabel
+                ?.takeIf { CoreBinaryVersionDetector.isConcreteVersion(it) }
+                ?.let { add("AmneziaWG $it") }
+        }
+        val versionSummary = if (parts.isNotEmpty()) parts.joinToString(" · ") else base.version
+        return base.copy(version = versionSummary)
     }
 
     fun checkAppUpdates() {
@@ -632,7 +701,8 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
     private data class PrefsBundle(
         val themeMode: ThemeMode,
         val appLanguage: AppLanguage,
-        val lastCrashReport: String?
+        val lastCrashReport: String?,
+        val detectedCoreVersions: Map<String, String>
     )
 }
 

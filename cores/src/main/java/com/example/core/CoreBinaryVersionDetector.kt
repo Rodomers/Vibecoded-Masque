@@ -34,17 +34,25 @@ object CoreBinaryVersionDetector {
     const val CORE_XRAY = "xray_libv2ray"
 
     private val SINGBOX_LX_REGEX = Regex(
-        """(?:^|[^0-9A-Za-z._-])(v?1\.\d+\.\d+-lx\.\d+(?:-(?:rc|beta|alpha)[.\d]*)?)(?:$|[^0-9A-Za-z._-])"""
+        """(v?1\.\d+\.\d+-lx\.\d+(?:-(?:rc|beta|alpha)[.\d]*)?)""",
+        RegexOption.IGNORE_CASE
     )
     private val SINGBOX_MOD_REGEX = Regex(
-        """(?:mod|dep)\tgithub\.com/(?:Leadaxe/sing-box-lx|sagernet/sing-box)\t(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)"""
+        """(?:mod|dep)\tgithub\.com/(?:Leadaxe/sing-box-lx|sagernet/sing-box)\t(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val SINGBOX_LDFLAGS_REGEX = Regex(
+        """-X[= ]+['"]?github\.com/(?:Leadaxe/sing-box-lx|sagernet/sing-box)/constant\.Version=([^"'\s\t\u0000]+)""",
+        RegexOption.IGNORE_CASE
     )
     private val SINGBOX_BANNER_REGEX = Regex(
-        """sing-box[/ ](v?1\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)"""
+        """sing-box[/ ](v?1\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)""",
+        RegexOption.IGNORE_CASE
     )
 
     private val AMNEZIA_MOD_REGEX = Regex(
-        """(?:mod|dep)\tgithub\.com/amnezia-vpn/amneziawg-go\t(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)"""
+        """(?:mod|dep)\tgithub\.com/amnezia-vpn/amneziawg-go\t(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)""",
+        RegexOption.IGNORE_CASE
     )
     private val AMNEZIA_BANNER_REGEX = Regex(
         """amneziawg(?:-go)?[/ v:](v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)""",
@@ -57,10 +65,19 @@ object CoreBinaryVersionDetector {
     private val VCS_TIME_REGEX = Regex("""build\tvcs\.time=(\d{4}-\d{2}-\d{2})""")
 
     private val XRAY_MOD_REGEX = Regex(
-        """(?:mod|dep)\tgithub\.com/xtls/xray-core\t(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)"""
+        """(?:mod|dep)\tgithub\.com/xtls/xray-core\t(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val XRAY_LDFLAGS_REGEX = Regex(
+        """-X[= ]+['"]?github\.com/xtls/xray-core/core\.(?:build|version)=([^"'\s\t\u0000]+)""",
+        RegexOption.IGNORE_CASE
     )
     private val XRAY_BANNER_REGEX = Regex(
-        """Xray (v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)"""
+        """Xray[/ ]+(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)"""
+    )
+    private val XRAY_RUNTIME_BANNER_REGEX = Regex(
+        """^\s*Xray\s+(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)(?:\s|\(|$)""",
+        RegexOption.IGNORE_CASE
     )
 
     private val PLACEHOLDER_LABELS = setOf(
@@ -153,17 +170,53 @@ object CoreBinaryVersionDetector {
     }
 
     /**
+     * Resolves versions for all bundled cores in [supportedCores] using cached runtime data,
+     * build-time labels, pure-Java BuildConfig reflection, and pure-byte `.so`/APK scanning.
+     * Safe to invoke from a background dispatcher inside the UI process (never calls `dlopen()`).
+     */
+    fun detectVersionsMap(
+        context: Context,
+        supportedCores: List<com.example.data.model.SupportedCoreEntry>
+    ): Map<String, String> {
+        val result = LinkedHashMap<String, String>()
+        for (core in supportedCores) {
+            if (!core.isBundled) continue
+            if (core.id != CORE_SINGBOX && core.id != CORE_AMNEZIA && core.id != CORE_XRAY) continue
+            val detected = detectVersion(
+                context = context,
+                coreId = core.id,
+                buildConfigVersion = core.versionLabel
+            )
+            if (!detected.isNullOrBlank() && isConcreteVersion(detected)) {
+                result[core.id] = detected
+            }
+        }
+        return result
+    }
+
+    /**
      * Pure-byte scanner for `sing-box` / `sing-box-lx` Go binaries (`libgojni.so`).
      */
     fun scanStreamForSingBoxVersion(input: InputStream): String? {
         var lxVersion: String? = null
+        var ldVersion: String? = null
         var modVersion: String? = null
         var bannerVersion: String? = null
+        var vcsRev: String? = null
+        var vcsDate: String? = null
 
         scanAsciiChunks(input) { text ->
             if (lxVersion == null) {
                 SINGBOX_LX_REGEX.find(text)?.groupValues?.getOrNull(1)?.let { found ->
                     lxVersion = normalizeVersion(found)
+                }
+            }
+            if (ldVersion == null) {
+                SINGBOX_LDFLAGS_REGEX.find(text)?.groupValues?.getOrNull(1)?.let { found ->
+                    val normalized = normalizeVersion(found)
+                    if (isConcreteVersion(normalized)) {
+                        ldVersion = normalized
+                    }
                 }
             }
             if (modVersion == null) {
@@ -178,11 +231,25 @@ object CoreBinaryVersionDetector {
                     bannerVersion = normalizeVersion(found)
                 }
             }
-            // Stop early as soon as we find an exact Leadaxe -lx version
-            lxVersion != null
+            if (vcsRev == null) {
+                VCS_REV_REGEX.find(text)?.groupValues?.getOrNull(1)?.let { rev ->
+                    vcsRev = rev.take(7)
+                }
+            }
+            if (vcsDate == null) {
+                VCS_TIME_REGEX.find(text)?.groupValues?.getOrNull(1)?.let { date ->
+                    vcsDate = date
+                }
+            }
+            // Stop early as soon as we find an exact Leadaxe -lx or -ldflags version
+            lxVersion != null || ldVersion != null
         }
 
-        return lxVersion ?: modVersion ?: bannerVersion
+        return lxVersion
+            ?: ldVersion
+            ?: modVersion
+            ?: bannerVersion
+            ?: vcsRev?.let { rev -> if (vcsDate != null) "git-$rev ($vcsDate)" else "git-$rev" }
     }
 
     /**
@@ -239,7 +306,10 @@ object CoreBinaryVersionDetector {
      */
     fun scanStreamForXrayVersion(input: InputStream): String? {
         var modVersion: String? = null
+        var ldVersion: String? = null
         var bannerVersion: String? = null
+        var vcsRev: String? = null
+        var vcsDate: String? = null
 
         scanAsciiChunks(input) { text ->
             if (modVersion == null) {
@@ -249,15 +319,36 @@ object CoreBinaryVersionDetector {
                     }
                 }
             }
+            if (ldVersion == null) {
+                XRAY_LDFLAGS_REGEX.find(text)?.groupValues?.getOrNull(1)?.let { found ->
+                    val normalized = normalizeVersion(found)
+                    if (isConcreteVersion(normalized)) {
+                        ldVersion = normalized
+                    }
+                }
+            }
             if (bannerVersion == null) {
                 XRAY_BANNER_REGEX.find(text)?.groupValues?.getOrNull(1)?.let { found ->
                     bannerVersion = normalizeVersion(found)
                 }
             }
+            if (vcsRev == null) {
+                VCS_REV_REGEX.find(text)?.groupValues?.getOrNull(1)?.let { rev ->
+                    vcsRev = rev.take(7)
+                }
+            }
+            if (vcsDate == null) {
+                VCS_TIME_REGEX.find(text)?.groupValues?.getOrNull(1)?.let { date ->
+                    vcsDate = date
+                }
+            }
             modVersion != null
         }
 
-        return modVersion ?: bannerVersion
+        return modVersion
+            ?: ldVersion
+            ?: bannerVersion
+            ?: vcsRev?.let { rev -> if (vcsDate != null) "git-$rev ($vcsDate)" else "git-$rev" }
     }
 
     private fun scanCoreLibraries(
@@ -354,9 +445,10 @@ object CoreBinaryVersionDetector {
         }
     }
 
-    private fun normalizeVersion(raw: String): String {
+    fun normalizeVersion(raw: String): String {
         val trimmed = raw.trim().trim('"', '\'', ',', ';')
         if (trimmed.isEmpty()) return ""
+        XRAY_RUNTIME_BANNER_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.let { return it }
         return trimmed
     }
 

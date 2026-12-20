@@ -52,7 +52,9 @@ class CoreUpdateChecker(
                 null
             }
             val aarName = entry?.aarFileName?.takeIf { it.isNotBlank() } ?: "libbox.aar"
+            val skippedAar = entry?.skippedAarName?.takeIf { it.isNotBlank() }
             val installed = when {
+                !bundled && skippedAar != null -> "пропущено ($skippedAar · конфликт go.Seq)"
                 !bundled -> "не подключено"
                 detectedVersion != null -> "$detectedVersion ($aarName)"
                 else -> "подключено ($aarName · определится при запуске)"
@@ -118,10 +120,13 @@ class CoreUpdateChecker(
             } else {
                 null
             }
+            val aarName = entry?.aarFileName?.takeIf { it.isNotBlank() } ?: "libv2ray.aar"
+            val skippedAar = entry?.skippedAarName?.takeIf { it.isNotBlank() }
             val installed = when {
+                !bundled && skippedAar != null -> "пропущено ($skippedAar · конфликт go.Seq)"
                 !bundled -> "не подключено (опционально)"
-                detectedVersion != null -> detectedVersion
-                else -> "подключено (libv2ray.aar)"
+                detectedVersion != null -> "$detectedVersion ($aarName)"
+                else -> "подключено ($aarName · определится при запуске)"
             }
             val latest = fetchGithubLatestTag(XRAY_RELEASES_API)
             buildStatus(

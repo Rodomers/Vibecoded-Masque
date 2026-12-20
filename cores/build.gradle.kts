@@ -32,6 +32,28 @@ val localAmneziaSearchDirs = listOf(
   layout.projectDirectory.dir("libs").asFile,
   rootProject.file("app/libs")
 )
+fun aarIsAmneziaAndroid(file: File): Boolean {
+  if (!file.isFile || !file.name.lowercase().endsWith(".aar")) return false
+  return runCatching {
+    ZipFile(file).use { zip ->
+      val classesEntry = zip.getEntry("classes.jar") ?: return@use false
+      zip.getInputStream(classesEntry).use { raw ->
+        ZipInputStream(raw).use { jis ->
+          var entry = jis.nextEntry
+          while (entry != null) {
+            if (entry.name == "org/amnezia/awg/backend/GoBackend.class" ||
+              entry.name == "org/amnezia/awg/GoBackend.class"
+            ) {
+              return@use true
+            }
+            entry = jis.nextEntry
+          }
+          false
+        }
+      }
+    }
+  }.getOrDefault(false)
+}
 fun findLocalAmneziaAar(): File? {
   for (dir in localAmneziaSearchDirs) {
     if (!dir.isDirectory) continue
@@ -44,6 +66,10 @@ fun findLocalAmneziaAar(): File? {
       }?.sortedByDescending { it.name }?.firstOrNull()
       if (versioned != null) return versioned
     }
+    val byClass = dir.listFiles { f ->
+      f.isFile && f.name.lowercase().endsWith(".aar") && aarIsAmneziaAndroid(f)
+    }?.sortedByDescending { it.name }?.firstOrNull()
+    if (byClass != null) return byClass
   }
   return null
 }
@@ -63,13 +89,15 @@ fun scanAmneziaVersionInAarBinary(file: File): String {
         val ver = manifestVerRegex.find(xml)?.groupValues?.getOrNull(1)?.trim().orEmpty()
         if (ver.isNotBlank() && ver.any(Char::isDigit)) return@use ver
       }
-      // 2. Scan jni/<abi>/libwg-go.so (or libawg-go.so / libam-go.so) for Go BuildInfo
+  // 2. Scan jni/<abi>/libwg-go.so (or libawg-go.so / libam-go.so) for Go BuildInfo
+      val preferredNames = listOf("libwg-go.so", "libawg-go.so", "libam-go.so")
       val soEntry = zip.entries().asSequence()
         .filter { !it.isDirectory && it.name.startsWith("jni/") && it.name.endsWith(".so") }
-        .sortedBy {
-          val abiRank = if (it.name.contains("arm64-v8a")) 0 else 1
-          val nameRank = if (it.name.endsWith("libwg-go.so") || it.name.endsWith("libawg-go.so")) 0 else 1
-          abiRank * 10 + nameRank
+        .sortedBy { entry ->
+          val fileName = entry.name.substringAfterLast('/')
+          val nameRank = preferredNames.indexOf(fileName).let { if (it >= 0) it else preferredNames.size }
+          val abiRank = if (entry.name.contains("arm64-v8a")) 0 else 1
+          nameRank * 10 + abiRank
         }
         .firstOrNull() ?: return@use ""
       var modFound = ""

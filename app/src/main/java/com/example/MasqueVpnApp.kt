@@ -48,7 +48,11 @@ class MasqueVpnApp : Application() {
         coreEngine = MasqueCoreRegistry.createActiveEngine(
             context = this,
             singBoxAarName = BuildConfig.SINGBOX_AAR_NAME,
-            singBoxBundledVersion = BuildConfig.SINGBOX_BUNDLED_VERSION
+            singBoxBundledVersion = BuildConfig.SINGBOX_BUNDLED_VERSION,
+            xrayAarName = BuildConfig.XRAY_AAR_NAME,
+            xrayBundledVersion = BuildConfig.XRAY_BUNDLED_VERSION,
+            xraySkippedAarName = BuildConfig.XRAY_SKIPPED_AAR_NAME,
+            singBoxSkippedAarName = BuildConfig.SINGBOX_SKIPPED_AAR_NAME
         )
 
         // Isolated `:vpn` process: NEVER open Room DB, DataStore, WorkManager, or UI widgets here!

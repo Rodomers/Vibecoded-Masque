@@ -22,7 +22,9 @@ import kotlin.coroutines.coroutineContext
  */
 class XrayLibV2rayCoreEngine private constructor(
     private val appContext: Context,
-    private val libClass: Class<*>
+    private val libClass: Class<*>,
+    val bundledAarName: String = AAR_FILE_NAME,
+    val bundledVersionLabel: String = ""
 ) : MasqueCoreEngine {
 
     private val running = AtomicBoolean(false)
@@ -30,8 +32,8 @@ class XrayLibV2rayCoreEngine private constructor(
     private var activeController: Any? = null
 
     override val engineInfo: CoreEngineInfo = CoreEngineInfo(
-        engineName = "Xray-core (libv2ray.aar)",
-        version = BuildConfig.XRAY_RELEASE_TAG.ifBlank { "AndroidLibXrayLite" },
+        engineName = "Xray-core (${bundledAarName.ifBlank { AAR_FILE_NAME }})",
+        version = bundledVersionLabel.ifBlank { "libv2ray" },
         protocolSpec = "VLESS · Reality · VMess · Trojan · Shadowsocks · WireGuard · SOCKS5",
         isExternalGomobileAar = true,
         abi = "native",
@@ -165,10 +167,19 @@ class XrayLibV2rayCoreEngine private constructor(
         const val AAR_FILE_NAME = "libv2ray.aar"
         const val REPO_URL = "https://github.com/2dust/AndroidLibXrayLite"
 
-        fun tryCreate(context: Context): XrayLibV2rayCoreEngine? {
+        fun tryCreate(
+            context: Context,
+            bundledAarName: String = AAR_FILE_NAME,
+            bundledVersionLabel: String = ""
+        ): XrayLibV2rayCoreEngine? {
             return runCatching {
                 val cls = Class.forName("libv2ray.Libv2ray", false, context.classLoader)
-                XrayLibV2rayCoreEngine(context.applicationContext, cls)
+                XrayLibV2rayCoreEngine(
+                    appContext = context.applicationContext,
+                    libClass = cls,
+                    bundledAarName = bundledAarName.ifBlank { AAR_FILE_NAME },
+                    bundledVersionLabel = bundledVersionLabel
+                )
             }.getOrNull()
         }
     }

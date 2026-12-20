@@ -115,29 +115,44 @@ dependencies {
   // CAN safely coexist alongside `libbox.aar`.
   val gomobileChoice = providers.gradleProperty("vpn.core.gomobileCore").orElse("auto").get().trim().lowercase()
   val singBoxPrefixes = listOf("libbox", "sing-box-lx", "singbox-lx", "sing-box", "singbox")
-  val knownGomobilePrefixes = singBoxPrefixes + listOf("libv2ray")
+  val xrayPrefixes = listOf("libv2ray", "lbv2ray", "xray", "xray-core", "androidlibxraylite")
+  val knownGomobilePrefixes = singBoxPrefixes + xrayPrefixes
   val amneziaPrefixes = listOf("amneziawg", "amnezia-wg", "awg", "tunnel-amnezia")
   val coreSearchDirs = listOf(file("${rootDir}/cores/libs"), file("libs"))
 
-  fun aarHasGoSeq(file: File): Boolean {
-    if (!file.isFile || !file.name.lowercase().endsWith(".aar")) return false
+  data class AarInspection(
+    val hasGoSeq: Boolean = false,
+    val isSingBox: Boolean = false,
+    val isXray: Boolean = false,
+    val isAmnezia: Boolean = false
+  )
+
+  fun inspectAarClasses(file: File): AarInspection {
+    if (!file.isFile || !file.name.lowercase().endsWith(".aar")) return AarInspection()
     return runCatching {
       ZipFile(file).use { zip ->
-        val classesEntry = zip.getEntry("classes.jar") ?: return@use false
+        val classesEntry = zip.getEntry("classes.jar") ?: return@use AarInspection()
+        var hasGoSeq = false
+        var isSingBox = false
+        var isXray = false
+        var isAmnezia = false
         zip.getInputStream(classesEntry).use { raw ->
           ZipInputStream(raw).use { jis ->
             var entry = jis.nextEntry
             while (entry != null) {
-              if (entry.name == "go/Seq.class" || entry.name == "go/Seq\$GoObject.class") {
-                return@use true
+              when (entry.name) {
+                "go/Seq.class", "go/Seq\$GoObject.class" -> hasGoSeq = true
+                "io/nekohasekai/libbox/Libbox.class" -> isSingBox = true
+                "libv2ray/Libv2ray.class" -> isXray = true
+                "org/amnezia/awg/backend/GoBackend.class", "org/amnezia/awg/GoBackend.class" -> isAmnezia = true
               }
               entry = jis.nextEntry
             }
-            false
           }
         }
+        AarInspection(hasGoSeq = hasGoSeq, isSingBox = isSingBox, isXray = isXray, isAmnezia = isAmnezia)
       }
-    }.getOrDefault(false)
+    }.getOrDefault(AarInspection())
   }
 
   fun matchesPrefixes(file: File, prefixes: List<String>): Boolean {
@@ -147,36 +162,19 @@ dependencies {
     }
   }
 
-  fun findCoreAar(vararg prefixes: String): File? {
-    for (dir in coreSearchDirs) {
-      if (!dir.isDirectory) continue
-      for (prefix in prefixes) {
-        val exact = File(dir, "$prefix.aar")
-        if (exact.isFile) return exact
-        val versioned = dir.listFiles { f ->
-          val lower = f.name.lowercase()
-          f.isFile && lower.endsWith(".aar") && (lower.startsWith("$prefix-") || lower.startsWith("${prefix}_"))
-        }?.sortedByDescending { it.name }?.firstOrNull()
-        if (versioned != null) return versioned
-      }
-    }
-    return null
-  }
-
-  fun scanSingBoxVersionInAarBinary(file: File): String {
-    if (!file.isFile || !file.name.lowercase().endsWith(".aar")) return ""
-    val lxRegex = Regex("""(?:^|[^0-9A-Za-z._-])(v?1\.\d+\.\d+-lx\.\d+(?:-(?:rc|beta|alpha)[.\d]*)?)(?:$|[^0-9A-Za-z._-])""")
-    val modRegex = Regex("""(?:mod|dep)\tgithub\.com/(?:Leadaxe/sing-box-lx|sagernet/sing-box)\t(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)""")
-    val bannerRegex = Regex("""sing-box[/ ](v?1\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)""")
-    return runCatching {
+  fun scanGoSoEntry(file: File, preferredSoNames: List<String>, scanChunk: (String) -> Boolean) {
+    if (!file.isFile || !file.name.lowercase().endsWith(".aar")) return
+    runCatching {
       ZipFile(file).use { zip ->
         val soEntry = zip.entries().asSequence()
           .filter { !it.isDirectory && it.name.startsWith("jni/") && it.name.endsWith(".so") }
-          .sortedBy { if (it.name.contains("arm64-v8a")) 0 else 1 }
-          .firstOrNull() ?: return@use ""
-        var lxFound = ""
-        var modFound = ""
-        var bannerFound = ""
+          .sortedBy { entry ->
+            val fileName = entry.name.substringAfterLast('/')
+            val nameIdx = preferredSoNames.indexOf(fileName).let { if (it >= 0) it else preferredSoNames.size }
+            val abiRank = if (entry.name.contains("arm64-v8a")) 0 else 1
+            nameIdx * 10 + abiRank
+          }
+          .firstOrNull() ?: return@use
         zip.getInputStream(soEntry).buffered().use { input ->
           val buf = ByteArray(256 * 1024)
           var tail = ByteArray(0)
@@ -188,38 +186,91 @@ dependencies {
               System.arraycopy(buf, 0, out, tail.size, read)
             }
             val text = String(combined, Charsets.ISO_8859_1)
-            if (lxFound.isEmpty()) {
-              lxRegex.find(text)?.groupValues?.getOrNull(1)?.let { lxFound = it }
-            }
-            if (modFound.isEmpty()) {
-              modRegex.find(text)?.groupValues?.getOrNull(1)?.takeIf { !it.contains("0.0.0-") }?.let { modFound = it }
-            }
-            if (bannerFound.isEmpty()) {
-              bannerRegex.find(text)?.groupValues?.getOrNull(1)?.let { bannerFound = it }
-            }
-            if (lxFound.isNotEmpty()) break
+            if (scanChunk(text)) break
             val keep = minOf(1024, combined.size)
             tail = combined.copyOfRange(combined.size - keep, combined.size)
           }
         }
-        lxFound.ifEmpty { modFound.ifEmpty { bannerFound } }
       }
-    }.getOrDefault("")
+    }
+  }
+
+  fun scanSingBoxVersionInAarBinary(file: File): String {
+    val lxRegex = Regex("""(v?1\.\d+\.\d+-lx\.\d+(?:-(?:rc|beta|alpha)[.\d]*)?)""", RegexOption.IGNORE_CASE)
+    val modRegex = Regex("""(?:mod|dep)\tgithub\.com/(?:Leadaxe/sing-box-lx|sagernet/sing-box)\t(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)""", RegexOption.IGNORE_CASE)
+    val ldflagsRegex = Regex("""-X[= ]+['"]?github\.com/(?:Leadaxe/sing-box-lx|sagernet/sing-box)/constant\.Version=([^"'\s\t\u0000]+)""", RegexOption.IGNORE_CASE)
+    val bannerRegex = Regex("""sing-box[/ ](v?1\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)""", RegexOption.IGNORE_CASE)
+    val vcsRevRegex = Regex("""build\tvcs\.revision=([0-9a-f]{7,40})""")
+    val vcsTimeRegex = Regex("""build\tvcs\.time=(\d{4}-\d{2}-\d{2})""")
+    var lxFound = ""
+    var ldFound = ""
+    var modFound = ""
+    var bannerFound = ""
+    var vcsRev = ""
+    var vcsDate = ""
+    scanGoSoEntry(file, listOf("libgojni.so", "libbox.so")) { text ->
+      if (lxFound.isEmpty()) lxRegex.find(text)?.groupValues?.getOrNull(1)?.let { lxFound = it }
+      if (ldFound.isEmpty()) ldflagsRegex.find(text)?.groupValues?.getOrNull(1)?.takeIf { it.any(Char::isDigit) }?.let { ldFound = it }
+      if (modFound.isEmpty()) modRegex.find(text)?.groupValues?.getOrNull(1)?.takeIf { !it.contains("0.0.0-") }?.let { modFound = it }
+      if (bannerFound.isEmpty()) bannerRegex.find(text)?.groupValues?.getOrNull(1)?.let { bannerFound = it }
+      if (vcsRev.isEmpty()) vcsRevRegex.find(text)?.groupValues?.getOrNull(1)?.let { vcsRev = it.take(7) }
+      if (vcsDate.isEmpty()) vcsTimeRegex.find(text)?.groupValues?.getOrNull(1)?.let { vcsDate = it }
+      lxFound.isNotEmpty() || ldFound.isNotEmpty()
+    }
+    return lxFound
+      .ifEmpty { ldFound }
+      .ifEmpty { modFound }
+      .ifEmpty { bannerFound }
+      .ifEmpty { if (vcsRev.isNotEmpty()) (if (vcsDate.isNotEmpty()) "git-$vcsRev ($vcsDate)" else "git-$vcsRev") else "" }
+  }
+
+  fun scanXrayVersionInAarBinary(file: File): String {
+    val modRegex = Regex("""(?:mod|dep)\tgithub\.com/xtls/xray-core\t(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)""", RegexOption.IGNORE_CASE)
+    val ldflagsRegex = Regex("""-X[= ]+['"]?github\.com/xtls/xray-core/core\.(?:build|version)=([^"'\s\t\u0000]+)""", RegexOption.IGNORE_CASE)
+    val bannerRegex = Regex("""Xray[/ ]+(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)""")
+    val vcsRevRegex = Regex("""build\tvcs\.revision=([0-9a-f]{7,40})""")
+    val vcsTimeRegex = Regex("""build\tvcs\.time=(\d{4}-\d{2}-\d{2})""")
+    var modFound = ""
+    var ldFound = ""
+    var bannerFound = ""
+    var vcsRev = ""
+    var vcsDate = ""
+    scanGoSoEntry(file, listOf("libgojni.so", "libv2ray.so")) { text ->
+      if (modFound.isEmpty()) modRegex.find(text)?.groupValues?.getOrNull(1)?.takeIf { !it.contains("0.0.0-") }?.let { modFound = it }
+      if (ldFound.isEmpty()) ldflagsRegex.find(text)?.groupValues?.getOrNull(1)?.takeIf { it.any(Char::isDigit) }?.let { ldFound = it }
+      if (bannerFound.isEmpty()) bannerRegex.find(text)?.groupValues?.getOrNull(1)?.let { bannerFound = it }
+      if (vcsRev.isEmpty()) vcsRevRegex.find(text)?.groupValues?.getOrNull(1)?.let { vcsRev = it.take(7) }
+      if (vcsDate.isEmpty()) vcsTimeRegex.find(text)?.groupValues?.getOrNull(1)?.let { vcsDate = it }
+      modFound.isNotEmpty()
+    }
+    return modFound
+      .ifEmpty { ldFound }
+      .ifEmpty { bannerFound }
+      .ifEmpty { if (vcsRev.isNotEmpty()) (if (vcsDate.isNotEmpty()) "git-$vcsRev ($vcsDate)" else "git-$vcsRev") else "" }
+  }
+
+  fun extractVersionFromFileName(file: File?, prefixes: List<String>): String {
+    if (file == null) return ""
+    var base = file.name.removeSuffix(".aar").removeSuffix(".AAR")
+    for (p in prefixes.sortedByDescending { it.length }) {
+      val lower = base.lowercase()
+      if (lower.startsWith("$p-legacy-")) { base = base.substring(p.length + 8); break }
+      if (lower.startsWith("$p-legacy_")) { base = base.substring(p.length + 8); break }
+      if (lower.startsWith("$p-")) { base = base.substring(p.length + 1); break }
+      if (lower.startsWith("${p}_")) { base = base.substring(p.length + 1); break }
+      if (lower == p) return ""
+    }
+    return base.trim('-', '_', ' ').takeIf { it.any(Char::isDigit) }.orEmpty()
   }
 
   fun extractSingBoxVersion(file: File?): String {
     if (file == null) return ""
-    val fromBinary = scanSingBoxVersionInAarBinary(file)
-    if (fromBinary.isNotBlank()) return fromBinary
-    val base = file.name.removeSuffix(".aar").removeSuffix(".AAR")
-    val fromName = base
-      .removePrefix("libbox-legacy-").removePrefix("libbox-legacy_")
-      .removePrefix("libbox-").removePrefix("libbox_")
-      .removePrefix("sing-box-lx-").removePrefix("singbox-lx-")
-      .removePrefix("sing-box-").removePrefix("singbox-")
-      .removePrefix("libbox").removePrefix("sing-box").removePrefix("singbox")
-      .trim('-', '_', ' ')
-    return fromName.takeIf { it.any(Char::isDigit) }.orEmpty()
+    return scanSingBoxVersionInAarBinary(file).ifBlank { extractVersionFromFileName(file, singBoxPrefixes) }
+  }
+
+  fun extractXrayVersion(file: File?): String {
+    if (file == null) return ""
+    return scanXrayVersionInAarBinary(file).ifBlank { extractVersionFromFileName(file, xrayPrefixes) }
   }
 
   val allLocalLibs = coreSearchDirs
@@ -228,14 +279,20 @@ dependencies {
       dir.listFiles { f -> f.isFile && (f.extension.equals("aar", true) || f.extension.equals("jar", true)) }.orEmpty().toList()
     }
 
-  val goSeqCache = allLocalLibs.filter { it.extension.equals("aar", true) }.associateWith { aarHasGoSeq(it) }
+  val inspectionCache = allLocalLibs.filter { it.extension.equals("aar", true) }.associateWith { inspectAarClasses(it) }
   fun isGomobileAar(file: File): Boolean =
-    (goSeqCache[file] == true) || matchesPrefixes(file, knownGomobilePrefixes)
+    (inspectionCache[file]?.hasGoSeq == true) || matchesPrefixes(file, knownGomobilePrefixes)
+  fun isSingBoxAar(file: File): Boolean =
+    (inspectionCache[file]?.isSingBox == true) || matchesPrefixes(file, singBoxPrefixes)
+  fun isXrayAar(file: File): Boolean =
+    (inspectionCache[file]?.isXray == true) || matchesPrefixes(file, xrayPrefixes)
+  fun isAmneziaAar(file: File): Boolean =
+    (inspectionCache[file]?.isAmnezia == true) || matchesPrefixes(file, amneziaPrefixes)
 
-  val singBoxAar = findCoreAar(*singBoxPrefixes.toTypedArray())
-  val xrayAar = findCoreAar("libv2ray")
-  val localAmneziaAar = findCoreAar(*amneziaPrefixes.toTypedArray())
-  val localAmneziaIsGomobile = localAmneziaAar != null && (goSeqCache[localAmneziaAar] == true)
+  val singBoxAar = allLocalLibs.filter { it.extension.equals("aar", true) && isSingBoxAar(it) }.sortedByDescending { it.name }.firstOrNull()
+  val xrayAar = allLocalLibs.filter { it.extension.equals("aar", true) && isXrayAar(it) }.sortedByDescending { it.name }.firstOrNull()
+  val localAmneziaAar = allLocalLibs.filter { it.extension.equals("aar", true) && isAmneziaAar(it) }.sortedByDescending { it.name }.firstOrNull()
+  val localAmneziaIsGomobile = localAmneziaAar != null && (inspectionCache[localAmneziaAar]?.hasGoSeq == true)
 
   val selectedGomobileAar = when (gomobileChoice) {
     "singbox", "libbox" -> singBoxAar ?: xrayAar
@@ -244,32 +301,48 @@ dependencies {
     else -> singBoxAar ?: xrayAar // auto: prefer unified Leadaxe/sing-box-lx
   }
 
-  val selectedIsSingBox = selectedGomobileAar != null && matchesPrefixes(selectedGomobileAar, singBoxPrefixes)
+  val selectedIsSingBox = selectedGomobileAar != null && isSingBoxAar(selectedGomobileAar)
+  val selectedIsXray = selectedGomobileAar != null && isXrayAar(selectedGomobileAar)
   val activeLocalAmneziaAar = localAmneziaAar?.takeIf { !localAmneziaIsGomobile }
   val detectedSingBoxVersion = if (selectedIsSingBox) extractSingBoxVersion(selectedGomobileAar) else ""
+  val detectedXrayVersion = if (selectedIsXray) extractXrayVersion(selectedGomobileAar) else ""
+  val skippedXrayAarName = if (xrayAar != null && xrayAar.canonicalPath != selectedGomobileAar?.canonicalPath) xrayAar.name else ""
+  val skippedSingBoxAarName = if (singBoxAar != null && singBoxAar.canonicalPath != selectedGomobileAar?.canonicalPath) singBoxAar.name else ""
 
   android.defaultConfig.apply {
     buildConfigField("boolean", "SINGBOX_BUNDLED", selectedIsSingBox.toString())
     buildConfigField("String", "SINGBOX_AAR_NAME", "\"${selectedGomobileAar?.name?.takeIf { selectedIsSingBox }.orEmpty()}\"")
     buildConfigField("String", "SINGBOX_BUNDLED_VERSION", "\"$detectedSingBoxVersion\"")
+    buildConfigField("boolean", "XRAY_BUNDLED", selectedIsXray.toString())
+    buildConfigField("String", "XRAY_AAR_NAME", "\"${selectedGomobileAar?.name?.takeIf { selectedIsXray }.orEmpty()}\"")
+    buildConfigField("String", "XRAY_BUNDLED_VERSION", "\"$detectedXrayVersion\"")
+    buildConfigField("String", "XRAY_SKIPPED_AAR_NAME", "\"$skippedXrayAarName\"")
+    buildConfigField("String", "SINGBOX_SKIPPED_AAR_NAME", "\"$skippedSingBoxAarName\"")
     buildConfigField("String", "ACTIVE_GOMOBILE_AAR_NAME", "\"${selectedGomobileAar?.name.orEmpty()}\"")
     buildConfigField("boolean", "AMNEZIAWG_LOCAL_AAR", (activeLocalAmneziaAar != null).toString())
     buildConfigField("String", "AMNEZIAWG_AAR_NAME", "\"${activeLocalAmneziaAar?.name.orEmpty()}\"")
   }
 
   if (selectedGomobileAar != null) {
+    val activeVer = if (selectedIsSingBox) detectedSingBoxVersion else detectedXrayVersion
     logger.lifecycle(
       "[VbPN :app] Active gomobile (go.Seq) core: ${selectedGomobileAar.name} " +
-        "(version='${detectedSingBoxVersion.ifBlank { "unknown" }}', vpn.core.gomobileCore=$gomobileChoice)."
+        "(version='${activeVer.ifBlank { "unknown" }}', vpn.core.gomobileCore=$gomobileChoice)."
     )
     implementation(files(selectedGomobileAar))
   }
 
-  // Warn clearly if an accidental go.Seq AAR (e.g. from gomobile bind) is skipped
+  // Warn clearly if a second go.Seq AAR (e.g. libv2ray.aar alongside libbox.aar) is skipped
   allLocalLibs.filter { isGomobileAar(it) && it.canonicalPath != selectedGomobileAar?.canonicalPath }.forEach { skipped ->
+    val hint = if (isXrayAar(skipped)) {
+      "To build with Xray-core instead, set vpn.core.gomobileCore=xray in gradle.properties (or -Pvpn.core.gomobileCore=xray)."
+    } else if (isSingBoxAar(skipped)) {
+      "To build with sing-box-lx instead, set vpn.core.gomobileCore=singbox (or auto)."
+    } else {
+      "For AmneziaWG alongside libbox.aar, build :tunnel:assembleRelease from amnezia-vpn/amneziawg-android (no go.Seq)."
+    }
     logger.warn(
-      "[VbPN :app] Skipping ${skipped.name}: contains go.Seq / libgojni.so (conflicts with ${selectedGomobileAar?.name ?: "gomobileCore=none"}). " +
-        "For AmneziaWG alongside libbox.aar, build :tunnel:assembleRelease from amnezia-vpn/amneziawg-android (no go.Seq)."
+      "[VbPN :app] Skipping ${skipped.name}: contains go.Seq / libgojni.so (conflicts with ${selectedGomobileAar?.name ?: "gomobileCore=none"}). $hint"
     )
   }
 

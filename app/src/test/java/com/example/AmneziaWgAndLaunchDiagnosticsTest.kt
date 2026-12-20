@@ -558,6 +558,41 @@ class AmneziaWgAndLaunchDiagnosticsTest {
             com.example.core.CoreBinaryVersionDetector.scanStreamForXrayVersion(fakeXraySo.inputStream())
         )
 
+        val fakeSingBoxConcat = "rodataXYZ1.14.2-lx.3abc".toByteArray(Charsets.ISO_8859_1)
+        assertEquals(
+            "1.14.2-lx.3",
+            com.example.core.CoreBinaryVersionDetector.scanStreamForSingBoxVersion(fakeSingBoxConcat.inputStream())
+        )
+
+        val fakeSingBoxLdflags = "ELF\u0000-X github.com/sagernet/sing-box/constant.Version=1.13.8-lx.2\u0000".toByteArray(Charsets.ISO_8859_1)
+        assertEquals(
+            "1.13.8-lx.2",
+            com.example.core.CoreBinaryVersionDetector.scanStreamForSingBoxVersion(fakeSingBoxLdflags.inputStream())
+        )
+
+        val fakeSingBoxVcs = "ELF\u0000build\tvcs.revision=1234567abcdef\nbuild\tvcs.time=2026-05-01T12:00:00Z\n".toByteArray(Charsets.ISO_8859_1)
+        assertEquals(
+            "git-1234567 (2026-05-01)",
+            com.example.core.CoreBinaryVersionDetector.scanStreamForSingBoxVersion(fakeSingBoxVcs.inputStream())
+        )
+
+        val fakeXrayLdflags = "ELF\u0000-X github.com/xtls/xray-core/core.build=26.2.6\u0000".toByteArray(Charsets.ISO_8859_1)
+        assertEquals(
+            "26.2.6",
+            com.example.core.CoreBinaryVersionDetector.scanStreamForXrayVersion(fakeXrayLdflags.inputStream())
+        )
+
+        val fakeXrayVcs = "ELF\u0000build\tvcs.revision=deadbeef01234\nbuild\tvcs.time=2026-06-15T00:00:00Z\n".toByteArray(Charsets.ISO_8859_1)
+        assertEquals(
+            "git-deadbee (2026-06-15)",
+            com.example.core.CoreBinaryVersionDetector.scanStreamForXrayVersion(fakeXrayVcs.inputStream())
+        )
+
+        assertEquals(
+            "26.2.6",
+            com.example.core.CoreBinaryVersionDetector.normalizeVersion("Xray 26.2.6 (Xray, Penetrates Everything.)")
+        )
+
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         com.example.core.CoreBinaryVersionDetector.saveRuntimeVersion(
             ctx,
@@ -571,6 +606,63 @@ class AmneziaWgAndLaunchDiagnosticsTest {
                 com.example.core.CoreBinaryVersionDetector.CORE_SINGBOX
             )
         )
+        com.example.core.CoreBinaryVersionDetector.saveRuntimeVersion(
+            ctx,
+            com.example.core.CoreBinaryVersionDetector.CORE_XRAY,
+            "Xray 26.2.6 (Xray, Penetrates Everything.)"
+        )
+        assertEquals(
+            "26.2.6",
+            com.example.core.CoreBinaryVersionDetector.getCachedVersion(
+                ctx,
+                com.example.core.CoreBinaryVersionDetector.CORE_XRAY
+            )
+        )
+        val fakeSingBoxQuotedLd = "ELF\u0000-X 'github.com/sagernet/sing-box/constant.Version=1.14.3-lx.1'\u0000".toByteArray(Charsets.ISO_8859_1)
+        assertEquals(
+            "1.14.3-lx.1",
+            com.example.core.CoreBinaryVersionDetector.scanStreamForSingBoxVersion(fakeSingBoxQuotedLd.inputStream())
+        )
+
+        val fakeXrayQuotedLd = "ELF\u0000-X 'github.com/xtls/xray-core/core.version=26.3.1'\u0000".toByteArray(Charsets.ISO_8859_1)
+        assertEquals(
+            "26.3.1",
+            com.example.core.CoreBinaryVersionDetector.scanStreamForXrayVersion(fakeXrayQuotedLd.inputStream())
+        )
+
+        val wgSpec = VpnProfileSpec(
+            stableKey = "wg-xray",
+            name = "WG Xray",
+            protocol = VpnProtocol.WIREGUARD.code,
+            serverHost = "1.2.3.4",
+            serverPort = 51820
+        )
+        assertEquals(
+            GoNativeRuntimeGuard.GoRuntimeFamily.GOMOBILE_LIBGOJNI,
+            VpnProcessIpc.requiredGoFamilyForProfile(
+                wgSpec,
+                CoreSettings(coreBackendMode = CoreBackendMode.AUTO),
+                singBoxBundled = false,
+                localAmneziaBundled = false,
+                xrayBundled = true
+            )
+        )
+    }
+
+    @Test
+    fun `HybridMasqueCoreEngine exposes skipped lbv2ray AAR without fake Xray version`() {
+        val engine = HybridMasqueCoreEngine(
+            singBoxAarName = "libbox.aar",
+            singBoxBundledVersion = "",
+            xraySkippedAarName = "lbv2ray.aar"
+        )
+        val xray = engine.supportedCores.first { it.id == "xray_libv2ray" }
+        assertFalse(xray.isBundled)
+        assertEquals("lbv2ray.aar", xray.aarFileName)
+        assertEquals("lbv2ray.aar", xray.skippedAarName)
+        assertEquals("", xray.versionLabel)
+        assertTrue(xray.statusLabel.contains("go.Seq"))
+        assertTrue(xray.statusLabel.contains("vpn.core.gomobileCore=xray"))
     }
 
     @Test

@@ -95,17 +95,31 @@ class HybridMasqueCoreEngine(
     private val amneziaWgEngine: AmneziaWgCoreEngine? = null,
     private val singBoxAarName: String = "",
     private val singBoxBundledVersion: String = "",
-    private val amneziaDetectedVersion: String = ""
+    private val amneziaDetectedVersion: String = "",
+    private val xrayAarName: String = "",
+    private val xrayBundledVersion: String = "",
+    private val xraySkippedAarName: String = "",
+    private val singBoxSkippedAarName: String = ""
 ) : MasqueCoreEngine {
 
     @Volatile
     private var activeDelegate: MasqueCoreEngine? = null
 
     private val effectiveSingBoxAarName: String =
-        singBoxAarName.ifBlank { singBoxEngine?.bundledAarName.orEmpty() }.ifBlank { SingBoxLibboxCoreEngine.AAR_FILE_NAME }
+        singBoxAarName.ifBlank { singBoxEngine?.bundledAarName.orEmpty() }
+            .ifBlank { singBoxSkippedAarName }
+            .ifBlank { SingBoxLibboxCoreEngine.AAR_FILE_NAME }
 
     private val effectiveSingBoxVersion: String =
         singBoxBundledVersion.ifBlank { singBoxEngine?.bundledVersionLabel.orEmpty() }
+
+    private val effectiveXrayAarName: String =
+        xrayAarName.ifBlank { xrayEngine?.bundledAarName.orEmpty() }
+            .ifBlank { xraySkippedAarName }
+            .ifBlank { XrayLibV2rayCoreEngine.AAR_FILE_NAME }
+
+    private val effectiveXrayVersion: String =
+        xrayBundledVersion.ifBlank { xrayEngine?.bundledVersionLabel.orEmpty() }
 
     private val effectiveAmneziaVersion: String =
         amneziaDetectedVersion.ifBlank { BuildConfig.AMNEZIAWG_VERSION }
@@ -129,17 +143,20 @@ class HybridMasqueCoreEngine(
             isBundled = singBoxEngine != null,
             aarFileName = effectiveSingBoxAarName,
             repoUrl = SingBoxLibboxCoreEngine.REPO_URL,
-            statusLabel = if (singBoxEngine != null) {
-                buildString {
+            statusLabel = when {
+                singBoxEngine != null -> buildString {
                     append("Подключено (")
                     append(effectiveSingBoxAarName)
                     append(") · VLESS/mlkem/XHTTP, Hy2, TUIC v5, AmneziaWG 2.0/3.x")
                 }
-            } else {
-                "Файл libbox*.aar не найден в cores/libs/ или app/libs/ (Leadaxe/sing-box-lx)"
+                singBoxSkippedAarName.isNotBlank() ->
+                    "Найден $singBoxSkippedAarName, но пропущен из-за конфликта go.Seq / libgojni.so с $effectiveXrayAarName. Для сборки с sing-box-lx задайте vpn.core.gomobileCore=singbox."
+                else ->
+                    "Файл libbox*.aar не найден в cores/libs/ или app/libs/ (Leadaxe/sing-box-lx)"
             },
             source = CoreSourceType.LOCAL_AAR,
-            versionLabel = effectiveSingBoxVersion.ifBlank { if (singBoxEngine != null) "libbox" else "" }
+            versionLabel = if (singBoxEngine != null) effectiveSingBoxVersion else "",
+            skippedAarName = singBoxSkippedAarName.takeIf { it.isNotBlank() }
         ),
         SupportedCoreEntry(
             id = "masque_builtin_h2",
@@ -168,11 +185,15 @@ class HybridMasqueCoreEngine(
                     "Положите amneziawg*.aar в cores/libs/ (сборка из amnezia-vpn/amneziawg-android)"
             },
             source = CoreSourceType.LOCAL_AAR,
-            versionLabel = effectiveAmneziaVersion
+            versionLabel = if (amneziaWgEngine != null && CoreBinaryVersionDetector.isConcreteVersion(effectiveAmneziaVersion)) {
+                effectiveAmneziaVersion
+            } else {
+                ""
+            }
         ),
         SupportedCoreEntry(
             id = "xray_libv2ray",
-            name = "Xray-core (опциональный резерв)",
+            name = "Xray-core (libv2ray)",
             protocols = listOf(
                 VpnProtocol.VLESS,
                 VpnProtocol.VMESS,
@@ -183,15 +204,21 @@ class HybridMasqueCoreEngine(
                 VpnProtocol.HTTP
             ),
             isBundled = xrayEngine != null,
-            aarFileName = XrayLibV2rayCoreEngine.AAR_FILE_NAME,
+            aarFileName = effectiveXrayAarName,
             repoUrl = XrayLibV2rayCoreEngine.REPO_URL,
             statusLabel = when {
-                xrayEngine != null -> "Подключено из cores/libs/ · резервный движок VLESS/Xray"
-                singBoxEngine != null -> "Не требуется: Leadaxe/sing-box-lx уже включает VLESS/mlkem/XHTTP"
-                else -> "Опционально: ./gradlew :cores:downloadVpnCores (по умолчанию выключено)"
+                xrayEngine != null ->
+                    "Подключено ($effectiveXrayAarName) · VLESS/Reality/mlkem, XHTTP, VMess, Trojan, SS"
+                xraySkippedAarName.isNotBlank() ->
+                    "Найден $xraySkippedAarName, но пропущен из-за конфликта go.Seq / libgojni.so с $effectiveSingBoxAarName. Одновременно в APK может быть только одно gomobile-ядро: для Xray задайте vpn.core.gomobileCore=xray."
+                singBoxEngine != null ->
+                    "Не подключено: Leadaxe/sing-box-lx уже включает VLESS/mlkem/XHTTP"
+                else ->
+                    "Опционально: положите libv2ray.aar в cores/libs/ (или ./gradlew :cores:downloadVpnCores)"
             },
-            source = CoreSourceType.GITHUB_RELEASE,
-            versionLabel = BuildConfig.XRAY_RELEASE_TAG.ifBlank { "v26.12.11" }
+            source = if (xrayEngine != null || xraySkippedAarName.isNotBlank()) CoreSourceType.LOCAL_AAR else CoreSourceType.GITHUB_RELEASE,
+            versionLabel = if (xrayEngine != null) effectiveXrayVersion else "",
+            skippedAarName = xraySkippedAarName.takeIf { it.isNotBlank() }
         )
     )
 
@@ -202,9 +229,15 @@ class HybridMasqueCoreEngine(
         if (amneziaWgEngine != null) activeCores.add("AmneziaWG")
         if (xrayEngine != null) activeCores.add("Xray-core")
 
+        val primaryVersion = listOfNotNull(
+            effectiveSingBoxVersion.takeIf { singBoxEngine != null && CoreBinaryVersionDetector.isConcreteVersion(it) },
+            effectiveXrayVersion.takeIf { xrayEngine != null && CoreBinaryVersionDetector.isConcreteVersion(it) },
+            effectiveAmneziaVersion.takeIf { amneziaWgEngine != null && CoreBinaryVersionDetector.isConcreteVersion(it) }
+        ).firstOrNull() ?: http2Engine.engineInfo.version
+
         http2Engine.engineInfo.copy(
             engineName = activeCores.joinToString(" + "),
-            version = effectiveSingBoxVersion.ifBlank { http2Engine.engineInfo.version },
+            version = primaryVersion,
             protocolSpec = "MASQUE · VLESS/Reality/mlkem/XHTTP · Hy2 · TUIC v5 · AmneziaWG 2.0/3.x · WG · VMess · Trojan · SS",
             isExternalGomobileAar = singBoxEngine != null || xrayEngine != null,
             capabilities = buildList {
@@ -364,10 +397,12 @@ class HybridMasqueCoreEngine(
                     }
                     SelectionResult(xrayEngine)
                 } else {
-                    SelectionResult(
-                        engine = null,
-                        errorMessage = "В настройках выбрано ядро Xray-core, но этот APK собран без libv2ray.aar (по умолчанию используется единое ядро Leadaxe/sing-box-lx)."
-                    )
+                    val reason = if (xraySkippedAarName.isNotBlank()) {
+                        "В настройках выбрано ядро Xray-core, но $xraySkippedAarName был пропущен при сборке из-за конфликта go.Seq с $effectiveSingBoxAarName. Для сборки с Xray задайте vpn.core.gomobileCore=xray."
+                    } else {
+                        "В настройках выбрано ядро Xray-core, но этот APK собран без libv2ray.aar (по умолчанию используется единое ядро Leadaxe/sing-box-lx)."
+                    }
+                    SelectionResult(engine = null, errorMessage = reason)
                 }
             }
             CoreBackendMode.SINGBOX -> {
@@ -456,13 +491,22 @@ object MasqueCoreRegistry {
     fun createActiveEngine(
         context: Context,
         singBoxAarName: String = "",
-        singBoxBundledVersion: String = ""
+        singBoxBundledVersion: String = "",
+        xrayAarName: String = "",
+        xrayBundledVersion: String = "",
+        xraySkippedAarName: String = "",
+        singBoxSkippedAarName: String = ""
     ): MasqueCoreEngine {
         val resolvedSingBoxVersion = CoreBinaryVersionDetector.getCachedVersion(
             context,
             CoreBinaryVersionDetector.CORE_SINGBOX
         )?.takeIf { CoreBinaryVersionDetector.isConcreteVersion(it) }
             ?: singBoxBundledVersion
+        val resolvedXrayVersion = CoreBinaryVersionDetector.getCachedVersion(
+            context,
+            CoreBinaryVersionDetector.CORE_XRAY
+        )?.takeIf { CoreBinaryVersionDetector.isConcreteVersion(it) }
+            ?: xrayBundledVersion
         val resolvedAmneziaVersion = CoreBinaryVersionDetector.getCachedVersion(
             context,
             CoreBinaryVersionDetector.CORE_AMNEZIA
@@ -471,7 +515,11 @@ object MasqueCoreRegistry {
 
         return HybridMasqueCoreEngine(
             http2Engine = NativeMasqueCoreEngine(),
-            xrayEngine = XrayLibV2rayCoreEngine.tryCreate(context),
+            xrayEngine = XrayLibV2rayCoreEngine.tryCreate(
+                context = context,
+                bundledAarName = xrayAarName,
+                bundledVersionLabel = resolvedXrayVersion
+            ),
             singBoxEngine = SingBoxLibboxCoreEngine.tryCreate(
                 context = context,
                 bundledAarName = singBoxAarName,
@@ -480,7 +528,11 @@ object MasqueCoreRegistry {
             amneziaWgEngine = AmneziaWgCoreEngine.tryCreate(context),
             singBoxAarName = singBoxAarName,
             singBoxBundledVersion = resolvedSingBoxVersion,
-            amneziaDetectedVersion = resolvedAmneziaVersion
+            amneziaDetectedVersion = resolvedAmneziaVersion,
+            xrayAarName = xrayAarName,
+            xrayBundledVersion = resolvedXrayVersion,
+            xraySkippedAarName = xraySkippedAarName,
+            singBoxSkippedAarName = singBoxSkippedAarName
         )
     }
 }

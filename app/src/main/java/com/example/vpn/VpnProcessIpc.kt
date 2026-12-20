@@ -105,7 +105,8 @@ object VpnProcessIpc {
         profile: VpnProfileSpec,
         settings: CoreSettings,
         singBoxBundled: Boolean = com.example.BuildConfig.SINGBOX_BUNDLED,
-        localAmneziaBundled: Boolean = com.example.BuildConfig.AMNEZIAWG_LOCAL_AAR
+        localAmneziaBundled: Boolean = com.example.BuildConfig.AMNEZIAWG_LOCAL_AAR,
+        xrayBundled: Boolean = com.example.BuildConfig.XRAY_BUNDLED
     ): GoNativeRuntimeGuard.GoRuntimeFamily {
         return when (profile.vpnProtocol) {
             VpnProtocol.AMNEZIA_WG, VpnProtocol.WIREGUARD -> {
@@ -114,6 +115,8 @@ object VpnProcessIpc {
                         GoNativeRuntimeGuard.GoRuntimeFamily.GOMOBILE_LIBGOJNI
                     localAmneziaBundled -> GoNativeRuntimeGuard.GoRuntimeFamily.AMNEZIA_LIBAMGO
                     singBoxBundled && settings.coreBackendMode != CoreBackendMode.XRAY ->
+                        GoNativeRuntimeGuard.GoRuntimeFamily.GOMOBILE_LIBGOJNI
+                    profile.vpnProtocol == VpnProtocol.WIREGUARD && xrayBundled ->
                         GoNativeRuntimeGuard.GoRuntimeFamily.GOMOBILE_LIBGOJNI
                     else -> GoNativeRuntimeGuard.GoRuntimeFamily.AMNEZIA_LIBAMGO
                 }

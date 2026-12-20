@@ -296,8 +296,18 @@ fun CoreSettingsScreen(
             item {
                 StaggeredReveal(index = 2) {
                     val info = uiState.coreEngineInfo
-                    val hasXray = uiState.supportedCores.any { it.id == "xray_libv2ray" && it.isBundled }
-                    val hasSingBox = uiState.supportedCores.any { it.id == "singbox_libbox" && it.isBundled }
+                    val xrayEntry = uiState.supportedCores.firstOrNull { it.id == "xray_libv2ray" }
+                    val singBoxEntry = uiState.supportedCores.firstOrNull { it.id == "singbox_libbox" }
+                    val hasXray = xrayEntry?.isBundled == true
+                    val hasSingBox = singBoxEntry?.isBundled == true
+                    val skippedXray = xrayEntry?.skippedAarName?.takeIf { it.isNotBlank() }
+                    val skippedSingBox = singBoxEntry?.skippedAarName?.takeIf { it.isNotBlank() }
+                    val activeAarLabel = singBoxEntry?.aarFileName?.takeIf { hasSingBox && it.isNotBlank() }
+                        ?: xrayEntry?.aarFileName?.takeIf { hasXray && it.isNotBlank() }
+                        ?: "другим gomobile-ядром"
+                    val selectedModeUnavailable =
+                        (uiState.coreSettings.coreBackendMode == CoreBackendMode.XRAY && !hasXray) ||
+                            (uiState.coreSettings.coreBackendMode == CoreBackendMode.SINGBOX && !hasSingBox)
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -401,7 +411,60 @@ fun CoreSettingsScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                if (!hasSingBox) {
+                                if (selectedModeUnavailable) {
+                                    Surface(
+                                        shape = MaterialTheme.shapes.small,
+                                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("core_mode_unavailable_banner")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.WarningAmber,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "Выбранный ранее режим «${uiState.coreSettings.coreBackendMode.labelRu}» недоступен в этом APK — переключитесь на «Авто» или доступное ядро.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onErrorContainer
+                                            )
+                                        }
+                                    }
+                                }
+                                if (!hasSingBox && skippedSingBox != null) {
+                                    Surface(
+                                        shape = MaterialTheme.shapes.small,
+                                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("singbox_skipped_banner")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Info,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.tertiary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "Файл $skippedSingBox найден в cores/libs/, но пропущен из-за конфликта go.Seq / libgojni.so с $activeAarLabel. Для сборки с sing-box-lx задайте vpn.core.gomobileCore=singbox в gradle.properties (или -Pvpn.core.gomobileCore=singbox).",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                } else if (!hasSingBox) {
                                     Surface(
                                         shape = MaterialTheme.shapes.small,
                                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
@@ -443,7 +506,34 @@ fun CoreSettingsScreen(
                                                 modifier = Modifier.size(16.dp)
                                             )
                                             Text(
-                                                text = "Активно единое ядро Leadaxe/sing-box-lx — поддержка VLESS mlkem768x25519plus, XHTTP, Hysteria2, TUIC v5 и AmneziaWG 2.0/3.x без дублирования Xray.",
+                                                text = "Активно единое ядро Leadaxe/sing-box-lx — поддержка VLESS mlkem768x25519plus, XHTTP, Hysteria2, TUIC v5 и AmneziaWG 2.0/3.x.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                                if (!hasXray && skippedXray != null) {
+                                    Surface(
+                                        shape = MaterialTheme.shapes.small,
+                                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("xray_skipped_banner")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.WarningAmber,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.tertiary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "Найден $skippedXray в cores/libs/, но пропущен: Android не позволяет вшить два gomobile-AAR (go.Seq / libgojni.so) вместе с $activeAarLabel. Чтобы собрать APK с Xray-core, задайте vpn.core.gomobileCore=xray в gradle.properties (или -Pvpn.core.gomobileCore=xray).",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )

@@ -106,7 +106,8 @@ data class SupportedCoreEntry(
     val protocols: List<VpnProtocol>,
     val statusLabel: String = "",
     val source: CoreSourceType = CoreSourceType.LOCAL_AAR,
-    val versionLabel: String = ""
+    val versionLabel: String = "",
+    val skippedAarName: String? = null
 )
 
 data class CoreSettings(
