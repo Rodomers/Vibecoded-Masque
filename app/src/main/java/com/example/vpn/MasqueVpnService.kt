@@ -499,6 +499,11 @@ class MasqueVpnService : VpnService() {
     }
 
     private fun reportLog(level: LogLevel, message: String) {
+        when (level) {
+            LogLevel.ERROR -> android.util.Log.e("VbPN-VPN", message)
+            LogLevel.WARN -> android.util.Log.w("VbPN-VPN", message)
+            else -> android.util.Log.i("VbPN-VPN", message)
+        }
         VpnProcessIpc.broadcastLog(this, level, message)
     }
 

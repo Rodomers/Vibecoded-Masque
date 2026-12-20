@@ -53,7 +53,7 @@ class MasquePreferences(private val context: Context) {
 
     val coreSettings: Flow<CoreSettings> = context.masqueDataStore.data.map { prefs ->
         CoreSettings(
-            coreBackendMode = CoreBackendMode.fromCode(prefs[Keys.CORE_BACKEND_MODE]),
+            coreBackendMode = CoreBackendMode.AUTO,
             transportMode = TransportMode.fromCode(prefs[Keys.TRANSPORT_MODE]),
             mtu = (prefs[Keys.MTU] ?: 1280).coerceIn(1200, 1500),
             congestionControl = CongestionControl.fromCode(prefs[Keys.CONGESTION]),

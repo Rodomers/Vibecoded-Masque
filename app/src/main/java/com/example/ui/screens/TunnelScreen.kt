@@ -91,7 +91,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.model.CoreBackendMode
 import com.example.data.model.LogLevel
 import com.example.data.model.SplitTunnelMode
 import com.example.data.model.TransportMode
@@ -239,12 +238,15 @@ fun TunnelScreen(
                                         tint = MaterialTheme.colorScheme.secondary,
                                         modifier = Modifier.size(16.dp)
                                     )
+                                    val bundledLabel = remember(uiState.supportedCores) {
+                                        when {
+                                            uiState.supportedCores.any { it.id == "singbox_libbox" && it.isBundled } -> "sing-box"
+                                            uiState.supportedCores.any { it.id == "xray_libv2ray" && it.isBundled } -> "Xray"
+                                            else -> "Ядро"
+                                        }
+                                    }
                                     Text(
-                                        text = when (uiState.coreSettings.coreBackendMode) {
-                                            CoreBackendMode.XRAY -> "Xray"
-                                            CoreBackendMode.SINGBOX -> "sing-box"
-                                            CoreBackendMode.AUTO -> "Авто"
-                                        },
+                                        text = bundledLabel,
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )

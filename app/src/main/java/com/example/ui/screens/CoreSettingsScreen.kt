@@ -73,7 +73,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.CongestionControl
-import com.example.data.model.CoreBackendMode
 import com.example.data.model.CoreFreshness
 import com.example.data.model.CoreVersionStatus
 import com.example.data.model.ThemeMode
@@ -95,7 +94,6 @@ fun CoreSettingsScreen(
     appUpdateState: AppUpdateState,
     onThemeModeChanged: (ThemeMode) -> Unit,
     onLanguageChanged: (AppLanguage) -> Unit,
-    onCoreBackendChanged: (CoreBackendMode) -> Unit,
     onRefreshCoreVersions: () -> Unit,
     onCheckAppUpdates: () -> Unit,
     onTransportChanged: (TransportMode) -> Unit,
@@ -305,9 +303,11 @@ fun CoreSettingsScreen(
                     val activeAarLabel = singBoxEntry?.aarFileName?.takeIf { hasSingBox && it.isNotBlank() }
                         ?: xrayEntry?.aarFileName?.takeIf { hasXray && it.isNotBlank() }
                         ?: "другим gomobile-ядром"
-                    val selectedModeUnavailable =
-                        (uiState.coreSettings.coreBackendMode == CoreBackendMode.XRAY && !hasXray) ||
-                            (uiState.coreSettings.coreBackendMode == CoreBackendMode.SINGBOX && !hasSingBox)
+                    val bundledCoreSummary = when {
+                        hasSingBox -> "Встроенное ядро: sing-box-lx (${singBoxEntry?.aarFileName?.ifBlank { "libbox.aar" }})"
+                        hasXray -> "Встроенное ядро: Xray-core (${xrayEntry?.aarFileName?.ifBlank { "libv2ray.aar" }})"
+                        else -> "Встроенное ядро не найдено в APK"
+                    }
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -380,64 +380,15 @@ fun CoreSettingsScreen(
 
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
-                                    text = "Выбор ядра (VLESS / VMess / Trojan / SS / AWG / WG)",
+                                    text = bundledCoreSummary,
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
-                                SingleChoiceSegmentedButtonRow(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("core_backend_selector")
-                                ) {
-                                    CoreBackendMode.entries.forEachIndexed { idx, mode ->
-                                        val enabled = when (mode) {
-                                            CoreBackendMode.AUTO -> true
-                                            CoreBackendMode.XRAY -> hasXray
-                                            CoreBackendMode.SINGBOX -> hasSingBox
-                                        }
-                                        SegmentedButton(
-                                            selected = uiState.coreSettings.coreBackendMode == mode,
-                                            onClick = { onCoreBackendChanged(mode) },
-                                            enabled = enabled,
-                                            shape = SegmentedButtonDefaults.itemShape(idx, CoreBackendMode.entries.size),
-                                            modifier = Modifier.testTag("core_backend_${mode.code}")
-                                        ) {
-                                            Text(mode.labelRu, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                    }
-                                }
                                 Text(
-                                    text = uiState.coreSettings.coreBackendMode.descriptionRu,
+                                    text = "В один APK можно вшить только одно gomobile-ядро (sing-box-lx или Xray-core), поэтому используется встроенное ядро автоматически.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                if (selectedModeUnavailable) {
-                                    Surface(
-                                        shape = MaterialTheme.shapes.small,
-                                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("core_mode_unavailable_banner")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.WarningAmber,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Text(
-                                                text = "Выбранный ранее режим «${uiState.coreSettings.coreBackendMode.labelRu}» недоступен в этом APK — переключитесь на «Авто» или доступное ядро.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onErrorContainer
-                                            )
-                                        }
-                                    }
-                                }
                                 if (!hasSingBox && skippedSingBox != null) {
                                     Surface(
                                         shape = MaterialTheme.shapes.small,

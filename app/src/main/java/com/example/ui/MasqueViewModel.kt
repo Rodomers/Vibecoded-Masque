@@ -13,7 +13,6 @@ import com.example.data.local.MasqueProfileEntity
 import com.example.data.local.SplitTunnelAppEntity
 import com.example.data.local.SubscriptionEntity
 import com.example.data.model.CongestionControl
-import com.example.data.model.CoreBackendMode
 import com.example.data.model.CoreEngineInfo
 import com.example.data.model.CoreSettings
 import com.example.data.model.CoreVersionStatus
@@ -645,22 +644,6 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
     fun exportActiveProfileJson(): String? {
         val active = uiState.value.activeProfile ?: return null
         return MasqueConfigParser.exportProfileToJson(active)
-    }
-
-    fun updateCoreBackendMode(mode: CoreBackendMode) {
-        viewModelScope.launch {
-            val previous = uiState.value.coreSettings.coreBackendMode
-            repository.updateCoreSettings { it.copy(coreBackendMode = mode) }
-            val state = uiState.value.connectionState
-            if (previous != mode &&
-                (state == VpnConnectionState.CONNECTED || state == VpnConnectionState.CONNECTING)
-            ) {
-                emitMessage("Переключение ядра на ${mode.labelRu}…")
-                VpnConnectionLauncher.startConnect(getApplication())
-            } else {
-                emitMessage("Выбрано ядро: ${mode.labelRu}")
-            }
-        }
     }
 
     fun clearLogs() {
