@@ -1,5 +1,7 @@
 package com.example.data.repository
 
+import android.content.Context
+import com.example.core.CoreBinaryVersionDetector
 import com.example.data.model.CoreFreshness
 import com.example.data.model.CoreVersionStatus
 import com.example.data.model.SupportedCoreEntry
@@ -17,12 +19,18 @@ import java.util.concurrent.TimeUnit
 /**
  * Read-only upstream version checker for all non-MASQUE VPN cores bundled or supported in `:cores`:
  * - sing-box-lx (`Leadaxe/sing-box-lx` via GitHub Releases API, with pre-release fallback)
- * - AmneziaWG / WireGuard (`amnezia-vpn/amneziawg-android` via GitHub Releases API)
+ * - AmneziaWG (`amnezia-vpn/amneziawg-go` for `0.x.y` Go core versions, or `amnezia-vpn/amneziawg-android` for `>= 1.x` AARs)
  * - Xray-core (`2dust/AndroidLibXrayLite` via GitHub Releases API — optional fallback)
+ *
+ * Detects installed versions automatically from runtime `:vpn` cache, Gradle build-time binary scan,
+ * or pure-byte `.so`/APK scanning (never calling `dlopen()` in the UI process, and never requiring
+ * version numbers in `.aar` filenames).
  *
  * Intentionally never prompts to download or dynamically update native `.aar` / `.so` binaries.
  */
-class CoreUpdateChecker {
+class CoreUpdateChecker(
+    private val appContext: Context? = null
+) {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -37,15 +45,17 @@ class CoreUpdateChecker {
         val singBoxDeferred = async(Dispatchers.IO) {
             val entry = byId["singbox_libbox"]
             val bundled = entry?.isBundled == true
-            val detectedVersion = entry?.versionLabel?.trim().orEmpty()
-                .takeIf { it.isNotBlank() && !it.equals("libbox", ignoreCase = true) }
+            val buildVer = entry?.versionLabel?.trim().orEmpty()
+            val detectedVersion = if (bundled) {
+                resolveVersion(CoreBinaryVersionDetector.CORE_SINGBOX, buildVer)
+            } else {
+                null
+            }
             val aarName = entry?.aarFileName?.takeIf { it.isNotBlank() } ?: "libbox.aar"
-            // Never call Libbox.version() eagerly in the UI process (would load libgojni.so).
-            // Use the version extracted by Gradle from the bundled `libbox-<ver>.aar` filename.
             val installed = when {
                 !bundled -> "не подключено"
                 detectedVersion != null -> "$detectedVersion ($aarName)"
-                else -> "подключено ($aarName, версия не в имени)"
+                else -> "подключено ($aarName · определится при запуске)"
             }
             val latest = fetchGithubLatestTag(SINGBOX_LX_LATEST_RELEASE_API)
                 ?: fetchGithubLatestTag(SINGBOX_LX_RELEASES_LIST_API)
@@ -56,42 +66,62 @@ class CoreUpdateChecker {
                 installedVersion = installed,
                 latestVersion = latest,
                 isBundled = bundled,
-                comparableInstalledVersion = detectedVersion.takeIf { bundled }
+                comparableInstalledVersion = detectedVersion.takeIf { bundled && SemVerComparator.parseNumericParts(it.orEmpty()) != null }
             )
         }
 
         val awgDeferred = async(Dispatchers.IO) {
             val entry = byId["amneziawg_go"]
-            val rawVersion = entry?.versionLabel?.trim().orEmpty()
-            val comparableVersion = rawVersion
-                .takeIf { it.isNotBlank() && !it.equals("local", ignoreCase = true) }
             val bundled = entry?.isBundled == true
+            val buildVer = entry?.versionLabel?.trim().orEmpty()
+            val detectedVersion = if (bundled) {
+                resolveVersion(CoreBinaryVersionDetector.CORE_AMNEZIA, buildVer)
+            } else {
+                null
+            }
             val aarName = entry?.aarFileName?.takeIf { it.isNotBlank() } ?: "amneziawg.aar"
             val installed = when {
                 !bundled -> "не подключено"
-                comparableVersion != null -> "$comparableVersion ($aarName)"
-                else -> "подключено ($aarName, версия не в имени)"
+                detectedVersion != null -> "$detectedVersion ($aarName)"
+                else -> "подключено ($aarName · определится при запуске)"
             }
-            val latest = fetchGithubLatestTag(AMNEZIAWG_OFFICIAL_LATEST_API)
-                ?: fetchGithubLatestTag(AMNEZIAWG_OFFICIAL_LIST_API)
+            val parsedMajor = detectedVersion?.let { SemVerComparator.parseNumericParts(it)?.firstOrNull() }
+            val compareAgainstGoRepo = parsedMajor != null && parsedMajor == 0
+            val (latest, sourceLabel) = if (compareAgainstGoRepo) {
+                val tag = fetchGithubLatestTag(AMNEZIAWG_GO_LATEST_API)
+                    ?: fetchGithubLatestTag(AMNEZIAWG_GO_LIST_API)
+                tag to "amnezia-vpn/amneziawg-go"
+            } else {
+                val tag = fetchGithubLatestTag(AMNEZIAWG_OFFICIAL_LATEST_API)
+                    ?: fetchGithubLatestTag(AMNEZIAWG_OFFICIAL_LIST_API)
+                    ?: fetchGithubLatestTag(AMNEZIAWG_GO_LATEST_API)
+                    ?: fetchGithubLatestTag(AMNEZIAWG_GO_LIST_API)
+                tag to "amnezia-vpn/amneziawg-android"
+            }
             buildStatus(
                 coreId = "amneziawg_go",
                 name = "AmneziaWG (amneziawg-android)",
-                sourceLabel = "amnezia-vpn/amneziawg-android",
+                sourceLabel = sourceLabel,
                 installedVersion = installed,
                 latestVersion = latest,
                 isBundled = bundled,
-                comparableInstalledVersion = comparableVersion.takeIf { bundled }
+                comparableInstalledVersion = detectedVersion.takeIf { bundled && SemVerComparator.parseNumericParts(it.orEmpty()) != null }
             )
         }
 
         val xrayDeferred = async(Dispatchers.IO) {
             val entry = byId["xray_libv2ray"]
             val bundled = entry?.isBundled == true
-            val installed = if (bundled) {
-                entry.versionLabel.takeIf { it.isNotBlank() } ?: "v26.12.11"
+            val buildVer = entry?.versionLabel?.trim().orEmpty()
+            val detectedVersion = if (bundled) {
+                resolveVersion(CoreBinaryVersionDetector.CORE_XRAY, buildVer)
             } else {
-                "не подключено (опционально)"
+                null
+            }
+            val installed = when {
+                !bundled -> "не подключено (опционально)"
+                detectedVersion != null -> detectedVersion
+                else -> "подключено (libv2ray.aar)"
             }
             val latest = fetchGithubLatestTag(XRAY_RELEASES_API)
             buildStatus(
@@ -101,11 +131,23 @@ class CoreUpdateChecker {
                 installedVersion = installed,
                 latestVersion = latest,
                 isBundled = bundled,
-                comparableInstalledVersion = installed.takeIf { bundled }
+                comparableInstalledVersion = detectedVersion.takeIf { bundled && SemVerComparator.parseNumericParts(it.orEmpty()) != null }
             )
         }
 
         listOf(singBoxDeferred.await(), awgDeferred.await(), xrayDeferred.await())
+    }
+
+    private fun resolveVersion(coreId: String, buildConfigVersion: String): String? {
+        val ctx = appContext
+        if (ctx != null) {
+            return CoreBinaryVersionDetector.detectVersion(
+                context = ctx,
+                coreId = coreId,
+                buildConfigVersion = buildConfigVersion
+            )
+        }
+        return buildConfigVersion.takeIf { CoreBinaryVersionDetector.isConcreteVersion(it) }
     }
 
     private fun buildStatus(
@@ -155,6 +197,10 @@ class CoreUpdateChecker {
             "https://api.github.com/repos/Leadaxe/sing-box-lx/releases/latest"
         const val SINGBOX_LX_RELEASES_LIST_API =
             "https://api.github.com/repos/Leadaxe/sing-box-lx/releases?per_page=1"
+        const val AMNEZIAWG_GO_LATEST_API =
+            "https://api.github.com/repos/amnezia-vpn/amneziawg-go/releases/latest"
+        const val AMNEZIAWG_GO_LIST_API =
+            "https://api.github.com/repos/amnezia-vpn/amneziawg-go/releases?per_page=1"
         const val AMNEZIAWG_OFFICIAL_LATEST_API =
             "https://api.github.com/repos/amnezia-vpn/amneziawg-android/releases/latest"
         const val AMNEZIAWG_OFFICIAL_LIST_API =

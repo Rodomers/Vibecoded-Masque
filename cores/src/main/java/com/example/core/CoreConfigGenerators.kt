@@ -57,21 +57,36 @@ object CoreConfigGenerators {
         profile: VpnProfileSpec,
         settings: CoreSettings,
         tunFd: Int? = null,
-        useModernSchema: Boolean = true
+        useModernSchema: Boolean = true,
+        useLocalDirectDns: Boolean = false,
+        directDnsServer: String? = null
     ): String {
-        val meta = runCatching {
+        val rawMeta = runCatching {
             if (profile.protocolMetaJson.isNotBlank()) JSONObject(profile.protocolMetaJson) else JSONObject()
         }.getOrDefault(JSONObject())
+        val meta = enrichMetaFromRawOutbound(rawMeta)
 
         val dnsServers = parseDnsList(profile.dnsServers.ifBlank { settings.dnsServers })
         val outbound = buildSingBoxOutbound(profile, meta)
 
+        val tunIpv4 = effectiveSingBoxTunIpv4(profile)
         val tunAddresses = JSONArray().apply {
-            put(profile.clientIpv4.ifBlank { "172.19.0.1/30" })
+            put(tunIpv4)
             if (settings.enableIpv6 && profile.clientIpv6.isNotBlank()) {
                 put(profile.clientIpv6)
             }
         }
+        val cleanServerHost = profile.serverHost.trim().trim('[', ']')
+        val serverHostIsDomain = cleanServerHost.isNotBlank() && !isIpLiteral(cleanServerHost)
+
+        val useTcpProxyDns = profile.vpnProtocol in setOf(
+            VpnProtocol.VLESS,
+            VpnProtocol.VMESS,
+            VpnProtocol.TROJAN,
+            VpnProtocol.SHADOWSOCKS,
+            VpnProtocol.SOCKS,
+            VpnProtocol.HTTP
+        )
 
         val root = JSONObject().apply {
             put("log", JSONObject().put("level", "info").put("timestamp", true))
@@ -81,7 +96,7 @@ object CoreConfigGenerators {
                         if (useModernSchema) {
                             put(JSONObject().apply {
                                 put("tag", "dns-$idx")
-                                put("type", "udp")
+                                put("type", if (useTcpProxyDns) "tcp" else "udp")
                                 put("server", server)
                                 put("server_port", 53)
                                 put("detour", "proxy")
@@ -89,7 +104,7 @@ object CoreConfigGenerators {
                         } else {
                             put(JSONObject().apply {
                                 put("tag", "dns-$idx")
-                                put("address", server)
+                                put("address", if (useTcpProxyDns) "tcp://$server" else server)
                                 put("detour", "proxy")
                             })
                         }
@@ -97,12 +112,32 @@ object CoreConfigGenerators {
                     if (useModernSchema) {
                         put(JSONObject().apply {
                             put("tag", "dns-direct")
-                            put("type", "udp")
-                            put("server", dnsServers.firstOrNull() ?: "1.1.1.1")
-                            put("server_port", 53)
+                            if (useLocalDirectDns) {
+                                put("type", "local")
+                            } else {
+                                put("type", "udp")
+                                put("server", directDnsServer?.takeIf { it.isNotBlank() } ?: dnsServers.firstOrNull() ?: "1.1.1.1")
+                                put("server_port", 53)
+                            }
+                        })
+                    } else {
+                        put(JSONObject().apply {
+                            put("tag", "dns-direct")
+                            put("address", directDnsServer?.takeIf { it.isNotBlank() } ?: dnsServers.firstOrNull() ?: "1.1.1.1")
+                            put("detour", "direct")
                         })
                     }
                 })
+                if (serverHostIsDomain) {
+                    put("rules", JSONArray().apply {
+                        put(JSONObject().apply {
+                            put("domain", JSONArray(listOf(cleanServerHost)))
+                            put("server", "dns-direct")
+                        })
+                    })
+                }
+                put("final", "dns-0")
+                put("independent_cache", true)
                 if (useModernSchema) {
                     put("strategy", if (settings.enableIpv6) "prefer_ipv4" else "ipv4_only")
                 }
@@ -114,7 +149,7 @@ object CoreConfigGenerators {
                     if (useModernSchema) {
                         put("address", tunAddresses)
                     } else {
-                        put("inet4_address", profile.clientIpv4.ifBlank { "172.19.0.1/30" })
+                        put("inet4_address", tunIpv4)
                         if (settings.enableIpv6 && profile.clientIpv6.isNotBlank()) {
                             put("inet6_address", profile.clientIpv6)
                         }
@@ -153,6 +188,100 @@ object CoreConfigGenerators {
             })
         }
         return root.toString(2)
+    }
+
+    /**
+     * Dedicated TUN IPv4 CIDR used by sing-box `tun-in` and matched by `openTun`.
+     * Uses `172.19.0.1/30` for proxy/WireGuard profiles to avoid colliding with LAN `10.x`
+     * or WireGuard outbound `local_address` subnets.
+     */
+    fun effectiveSingBoxTunIpv4(profile: VpnProfileSpec): String {
+        val raw = profile.clientIpv4.trim()
+        if (profile.vpnProtocol == VpnProtocol.AMNEZIA_WG || profile.vpnProtocol == VpnProtocol.WIREGUARD) {
+            return "172.19.0.1/30"
+        }
+        return if (raw.isBlank() || raw == "10.8.0.2/24") "172.19.0.1/30" else raw
+    }
+
+    /**
+     * Backfills missing top-level transport/TLS metadata from `rawOutbound.streamSettings`
+     * so already-saved Xray `/json/` profiles work immediately without re-importing subscriptions.
+     */
+    private fun enrichMetaFromRawOutbound(source: JSONObject): JSONObject {
+        val rawOut = source.optJSONObject("rawOutbound") ?: return source
+        val stream = rawOut.optJSONObject("streamSettings") ?: return source
+        val enriched = JSONObject(source.toString())
+
+        if (enriched.optString("network").isBlank()) {
+            stream.optString("network").takeIf { it.isNotBlank() }?.let { enriched.put("network", it) }
+        }
+        if (enriched.optString("security").isBlank()) {
+            stream.optString("security").takeIf { it.isNotBlank() }?.let { enriched.put("security", it) }
+        }
+
+        val ws = stream.optJSONObject("wsSettings")
+        val grpc = stream.optJSONObject("grpcSettings")
+        val xhttp = stream.optJSONObject("xhttpSettings") ?: stream.optJSONObject("splithttpSettings")
+        val httpUpgrade = stream.optJSONObject("httpupgradeSettings")
+        val http = stream.optJSONObject("httpSettings")
+        val tls = stream.optJSONObject("tlsSettings")
+        val reality = stream.optJSONObject("realitySettings")
+
+        if (enriched.optString("path").isBlank()) {
+            listOf(
+                ws?.optString("path").orEmpty(),
+                xhttp?.optString("path").orEmpty(),
+                httpUpgrade?.optString("path").orEmpty(),
+                http?.optString("path").orEmpty()
+            ).firstOrNull { it.isNotBlank() }?.let { enriched.put("path", it) }
+        }
+        if (enriched.optString("serviceName").isBlank()) {
+            listOf(
+                grpc?.optString("serviceName").orEmpty(),
+                grpc?.optString("service_name").orEmpty()
+            ).firstOrNull { it.isNotBlank() }?.let { enriched.put("serviceName", it) }
+        }
+        if (enriched.optString("host").isBlank()) {
+            val wsHeaders = ws?.optJSONObject("headers")
+            listOf(
+                wsHeaders?.optString("Host").orEmpty(),
+                wsHeaders?.optString("host").orEmpty(),
+                ws?.optString("host").orEmpty(),
+                xhttp?.optString("host").orEmpty(),
+                httpUpgrade?.optString("host").orEmpty(),
+                http?.optJSONArray("host")?.optString(0).orEmpty()
+            ).firstOrNull { it.isNotBlank() }?.let { enriched.put("host", it) }
+        }
+        if (enriched.optString("mode").isBlank()) {
+            val mode = xhttp?.optString("mode").orEmpty()
+                .ifBlank { if (grpc?.optBoolean("multiMode", false) == true) "multi" else "" }
+            if (mode.isNotBlank()) enriched.put("mode", mode)
+        }
+        if (enriched.optString("fp").isBlank()) {
+            val fp = reality?.optString("fingerprint").orEmpty()
+                .ifBlank { tls?.optString("fingerprint").orEmpty() }
+            if (fp.isNotBlank()) enriched.put("fp", fp)
+        }
+        if (enriched.optString("alpn").isBlank()) {
+            val alpnArr = tls?.optJSONArray("alpn")
+            if (alpnArr != null && alpnArr.length() > 0) {
+                val joined = (0 until alpnArr.length())
+                    .mapNotNull { i -> alpnArr.optString(i).trim().takeIf { it.isNotBlank() } }
+                    .joinToString(",")
+                if (joined.isNotBlank()) enriched.put("alpn", joined)
+            }
+        }
+        if (enriched.optString("pbk").isBlank()) {
+            reality?.optString("publicKey")?.takeIf { it.isNotBlank() }?.let { enriched.put("pbk", it) }
+        }
+        if (enriched.optString("sid").isBlank()) {
+            reality?.optString("shortId")?.takeIf { it.isNotBlank() }?.let { enriched.put("sid", it) }
+        }
+        return enriched
+    }
+
+    private fun isIpLiteral(host: String): Boolean {
+        return host.matches(Regex("^\\d{1,3}(?:\\.\\d{1,3}){3}$")) || host.contains(":")
     }
 
     fun buildWireGuardIni(profile: VpnProfileSpec, settings: CoreSettings): String {
@@ -388,15 +517,26 @@ object CoreConfigGenerators {
             }
         }
 
+        val network = meta.optString("network").ifBlank { "tcp" }.lowercase()
         val sni = profile.sni.ifBlank { profile.serverHost }
         val fp = meta.optString("fp").trim()
         val baseTls = JSONObject().apply {
             put("enabled", true)
             put("server_name", sni)
             put("insecure", profile.insecureSkipVerify)
-            val alpn = meta.optString("alpn").ifBlank { profile.alpn }
-            if (alpn.isNotBlank()) {
-                put("alpn", JSONArray(alpn.split(",").map { it.trim() }.filter { it.isNotBlank() }))
+            val configuredAlpn = meta.optString("alpn").ifBlank { profile.alpn }
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+            val effectiveAlpn = when (network) {
+                // WebSocket / HTTPUpgrade require HTTP/1.1 Upgrade; negotiating h2 via uTLS breaks WS immediately
+                "ws", "websocket", "httpupgrade" -> listOf("http/1.1")
+                // gRPC requires HTTP/2 ALPN over TLS
+                "grpc" -> if (configuredAlpn.any { it.equals("h2", ignoreCase = true) }) configuredAlpn else listOf("h2")
+                else -> configuredAlpn
+            }
+            if (effectiveAlpn.isNotEmpty()) {
+                put("alpn", JSONArray(effectiveAlpn))
             }
             if (fp.isNotBlank()) {
                 put("utls", JSONObject().put("enabled", true).put("fingerprint", fp))
@@ -434,7 +574,10 @@ object CoreConfigGenerators {
                 put("server", profile.serverHost)
                 put("server_port", profile.serverPort)
                 put("uuid", meta.optString("uuid").ifBlank { profile.authToken })
-                meta.optString("flow").takeIf { it.isNotBlank() }?.let { put("flow", it) }
+                // XTLS Vision flow is only valid on raw TCP; emitting it on WS/gRPC/XHTTP causes immediate drops
+                if (transportObj == null) {
+                    meta.optString("flow").takeIf { it.isNotBlank() }?.let { put("flow", it) }
+                }
                 // Supported natively by Leadaxe/sing-box-lx (VLESS encryption / mlkem768x25519plus)
                 val enc = HybridMasqueCoreEngine.extractVlessEncryption(profile)
                 if (enc.isNotBlank()) {
@@ -450,6 +593,7 @@ object CoreConfigGenerators {
                 if (sec == "tls" || sec == "reality") {
                     val tlsObj = JSONObject(baseTls.toString())
                     if (sec == "reality") {
+                        tlsObj.remove("alpn")
                         tlsObj.put("reality", JSONObject().apply {
                             put("enabled", true)
                             put("public_key", meta.optString("pbk").ifBlank { profile.serverPublicKey })
@@ -483,7 +627,22 @@ object CoreConfigGenerators {
                 put("server", profile.serverHost)
                 put("server_port", profile.serverPort)
                 put("password", meta.optString("password").ifBlank { profile.authToken })
-                put("tls", baseTls)
+                val sec = meta.optString("security").lowercase()
+                if (sec != "none") {
+                    val tlsObj = JSONObject(baseTls.toString())
+                    if (sec == "reality") {
+                        tlsObj.remove("alpn")
+                        tlsObj.put("reality", JSONObject().apply {
+                            put("enabled", true)
+                            put("public_key", meta.optString("pbk").ifBlank { profile.serverPublicKey })
+                            put("short_id", meta.optString("sid"))
+                        })
+                        if (!tlsObj.has("utls")) {
+                            tlsObj.put("utls", JSONObject().put("enabled", true).put("fingerprint", fp.ifBlank { "chrome" }))
+                        }
+                    }
+                    put("tls", tlsObj)
+                }
                 if (transportObj != null) put("transport", transportObj)
             }
             VpnProtocol.SHADOWSOCKS -> JSONObject().apply {
@@ -618,39 +777,79 @@ object CoreConfigGenerators {
     ): JSONObject? {
         val network = meta.optString("network").ifBlank { "tcp" }.lowercase()
         val hostHeader = meta.optString("host").ifBlank { sni }
-        val path = meta.optString("path").ifBlank { profile.connectIpPath.ifBlank { "/" } }
+        val rawPath = safeDecodeIfEncoded(meta.optString("path").ifBlank { profile.connectIpPath.ifBlank { "/" } })
         return when (network) {
             "ws", "websocket" -> JSONObject().apply {
                 put("type", "ws")
-                put("path", path)
+                val (cleanPath, maxEarlyData) = extractWsEarlyData(rawPath)
+                put("path", cleanPath)
                 if (hostHeader.isNotBlank()) {
                     put("headers", JSONObject().put("Host", hostHeader))
+                }
+                if (maxEarlyData > 0) {
+                    put("max_early_data", maxEarlyData)
+                    put("early_data_header_name", "Sec-WebSocket-Protocol")
                 }
             }
             "grpc" -> JSONObject().apply {
                 put("type", "grpc")
-                val svcName = meta.optString("serviceName").ifBlank { path.trimStart('/') }
+                val svcName = safeDecodeIfEncoded(
+                    meta.optString("serviceName").ifBlank { rawPath.trimStart('/') }
+                ).trim()
                 if (svcName.isNotBlank()) put("service_name", svcName)
+                put("idle_timeout", "15s")
+                put("ping_timeout", "15s")
+                put("permit_without_stream", false)
             }
             "xhttp", "splithttp" -> JSONObject().apply {
                 put("type", "xhttp")
-                put("path", path)
+                put("path", rawPath)
                 if (hostHeader.isNotBlank()) put("host", hostHeader)
                 val mode = meta.optString("mode").trim()
                 if (mode.isNotBlank()) put("mode", mode) else put("mode", "auto")
             }
             "httpupgrade" -> JSONObject().apply {
                 put("type", "httpupgrade")
-                put("path", path)
+                put("path", rawPath)
                 if (hostHeader.isNotBlank()) put("host", hostHeader)
             }
             "h2", "http" -> JSONObject().apply {
                 put("type", "http")
-                put("path", path)
+                put("path", rawPath)
                 if (hostHeader.isNotBlank()) put("host", JSONArray(listOf(hostHeader)))
             }
             else -> null
         }
+    }
+
+    private fun extractWsEarlyData(rawPath: String): Pair<String, Int> {
+        val normalized = if (rawPath.isBlank()) "/" else rawPath
+        val qIdx = normalized.indexOf('?')
+        if (qIdx < 0) return normalized to 0
+        val basePath = normalized.substring(0, qIdx).ifBlank { "/" }
+        val query = normalized.substring(qIdx + 1)
+        var ed = 0
+        val remaining = mutableListOf<String>()
+        query.split("&").forEach { part ->
+            if (part.isBlank()) return@forEach
+            val eq = part.indexOf('=')
+            val key = if (eq >= 0) part.substring(0, eq) else part
+            val value = if (eq >= 0) part.substring(eq + 1) else ""
+            if (key.equals("ed", ignoreCase = true)) {
+                ed = value.toIntOrNull()?.coerceIn(0, 65536) ?: 0
+            } else {
+                remaining.add(part)
+            }
+        }
+        val rebuilt = if (remaining.isEmpty()) basePath else "$basePath?${remaining.joinToString("&")}"
+        return rebuilt to ed
+    }
+
+    private fun safeDecodeIfEncoded(value: String): String {
+        if (!value.contains('%')) return value
+        return runCatching {
+            java.net.URLDecoder.decode(value, "UTF-8")
+        }.getOrDefault(value)
     }
 
     private fun parseDnsList(raw: String): List<String> {

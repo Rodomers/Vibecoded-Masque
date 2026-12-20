@@ -63,7 +63,7 @@ class MasqueVpnApp : Application() {
             preferences = preferences,
             subscriptionFetcher = SubscriptionFetcher(),
             subscriptionScheduler = SubscriptionScheduler(this),
-            coreUpdateChecker = CoreUpdateChecker()
+            coreUpdateChecker = CoreUpdateChecker(this)
         )
 
         VpnRuntimeState.init(

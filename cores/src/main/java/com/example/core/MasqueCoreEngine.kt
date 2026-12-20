@@ -94,7 +94,8 @@ class HybridMasqueCoreEngine(
     private val singBoxEngine: SingBoxLibboxCoreEngine? = null,
     private val amneziaWgEngine: AmneziaWgCoreEngine? = null,
     private val singBoxAarName: String = "",
-    private val singBoxBundledVersion: String = ""
+    private val singBoxBundledVersion: String = "",
+    private val amneziaDetectedVersion: String = ""
 ) : MasqueCoreEngine {
 
     @Volatile
@@ -105,6 +106,9 @@ class HybridMasqueCoreEngine(
 
     private val effectiveSingBoxVersion: String =
         singBoxBundledVersion.ifBlank { singBoxEngine?.bundledVersionLabel.orEmpty() }
+
+    private val effectiveAmneziaVersion: String =
+        amneziaDetectedVersion.ifBlank { BuildConfig.AMNEZIAWG_VERSION }
 
     override val supportedCores: List<SupportedCoreEntry> = listOf(
         SupportedCoreEntry(
@@ -164,7 +168,7 @@ class HybridMasqueCoreEngine(
                     "Положите amneziawg*.aar в cores/libs/ (сборка из amnezia-vpn/amneziawg-android)"
             },
             source = CoreSourceType.LOCAL_AAR,
-            versionLabel = BuildConfig.AMNEZIAWG_VERSION
+            versionLabel = effectiveAmneziaVersion
         ),
         SupportedCoreEntry(
             id = "xray_libv2ray",
@@ -286,6 +290,16 @@ class HybridMasqueCoreEngine(
             }
             VpnProtocol.AMNEZIA_WG -> {
                 when {
+                    settings.coreBackendMode == CoreBackendMode.SINGBOX && singBoxEngine != null -> {
+                        callbacks.onLog(LogLevel.INFO, "Вручную выбрано ядро sing-box-lx ($effectiveSingBoxAarName) для AmneziaWG")
+                        SelectionResult(singBoxEngine)
+                    }
+                    settings.coreBackendMode == CoreBackendMode.SINGBOX && singBoxEngine == null -> {
+                        SelectionResult(
+                            engine = null,
+                            errorMessage = "В настройках выбрано ядро sing-box-lx, но файл libbox*.aar не найден в cores/libs/ или app/libs/."
+                        )
+                    }
                     amneziaWgEngine != null && BuildConfig.AMNEZIAWG_LOCAL_AAR -> {
                         callbacks.onLog(
                             LogLevel.INFO,
@@ -309,6 +323,16 @@ class HybridMasqueCoreEngine(
             }
             VpnProtocol.WIREGUARD -> {
                 when {
+                    settings.coreBackendMode == CoreBackendMode.SINGBOX && singBoxEngine != null -> {
+                        callbacks.onLog(LogLevel.INFO, "Вручную выбрано ядро sing-box-lx ($effectiveSingBoxAarName) для WireGuard")
+                        SelectionResult(singBoxEngine)
+                    }
+                    settings.coreBackendMode == CoreBackendMode.SINGBOX && singBoxEngine == null -> {
+                        SelectionResult(
+                            engine = null,
+                            errorMessage = "В настройках выбрано ядро sing-box-lx, но файл libbox*.aar не найден в cores/libs/ или app/libs/."
+                        )
+                    }
                     amneziaWgEngine != null && BuildConfig.AMNEZIAWG_LOCAL_AAR -> SelectionResult(amneziaWgEngine)
                     singBoxEngine != null && settings.coreBackendMode != CoreBackendMode.XRAY -> {
                         callbacks.onLog(LogLevel.INFO, "Маршрутизация WireGuard через единое ядро sing-box-lx ($effectiveSingBoxAarName)")
@@ -434,17 +458,29 @@ object MasqueCoreRegistry {
         singBoxAarName: String = "",
         singBoxBundledVersion: String = ""
     ): MasqueCoreEngine {
+        val resolvedSingBoxVersion = CoreBinaryVersionDetector.getCachedVersion(
+            context,
+            CoreBinaryVersionDetector.CORE_SINGBOX
+        )?.takeIf { CoreBinaryVersionDetector.isConcreteVersion(it) }
+            ?: singBoxBundledVersion
+        val resolvedAmneziaVersion = CoreBinaryVersionDetector.getCachedVersion(
+            context,
+            CoreBinaryVersionDetector.CORE_AMNEZIA
+        )?.takeIf { CoreBinaryVersionDetector.isConcreteVersion(it) }
+            ?: BuildConfig.AMNEZIAWG_VERSION
+
         return HybridMasqueCoreEngine(
             http2Engine = NativeMasqueCoreEngine(),
             xrayEngine = XrayLibV2rayCoreEngine.tryCreate(context),
             singBoxEngine = SingBoxLibboxCoreEngine.tryCreate(
                 context = context,
                 bundledAarName = singBoxAarName,
-                bundledVersionLabel = singBoxBundledVersion
+                bundledVersionLabel = resolvedSingBoxVersion
             ),
             amneziaWgEngine = AmneziaWgCoreEngine.tryCreate(context),
             singBoxAarName = singBoxAarName,
-            singBoxBundledVersion = singBoxBundledVersion
+            singBoxBundledVersion = resolvedSingBoxVersion,
+            amneziaDetectedVersion = resolvedAmneziaVersion
         )
     }
 }

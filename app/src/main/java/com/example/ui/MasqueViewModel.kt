@@ -580,13 +580,17 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateCoreBackendMode(mode: CoreBackendMode) {
         viewModelScope.launch {
+            val previous = uiState.value.coreSettings.coreBackendMode
             repository.updateCoreSettings { it.copy(coreBackendMode = mode) }
-            val msg = if (uiState.value.connectionState == VpnConnectionState.CONNECTED) {
-                "Ядро: ${mode.labelRu} (переподключите туннель для применения)"
+            val state = uiState.value.connectionState
+            if (previous != mode &&
+                (state == VpnConnectionState.CONNECTED || state == VpnConnectionState.CONNECTING)
+            ) {
+                emitMessage("Переключение ядра на ${mode.labelRu}…")
+                VpnConnectionLauncher.startConnect(getApplication())
             } else {
-                "Выбрано ядро: ${mode.labelRu}"
+                emitMessage("Выбрано ядро: ${mode.labelRu}")
             }
-            emitMessage(msg)
         }
     }
 

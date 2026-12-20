@@ -114,7 +114,8 @@ dependencies {
   // By contrast, a Gradle-built AAR from `amnezia-vpn/amneziawg-android` (`libam-go.so`, NO `go/Seq.class`)
   // CAN safely coexist alongside `libbox.aar`.
   val gomobileChoice = providers.gradleProperty("vpn.core.gomobileCore").orElse("auto").get().trim().lowercase()
-  val knownGomobilePrefixes = listOf("libbox", "sing-box-lx", "singbox-lx", "libv2ray")
+  val singBoxPrefixes = listOf("libbox", "sing-box-lx", "singbox-lx", "sing-box", "singbox")
+  val knownGomobilePrefixes = singBoxPrefixes + listOf("libv2ray")
   val amneziaPrefixes = listOf("amneziawg", "amnezia-wg", "awg", "tunnel-amnezia")
   val coreSearchDirs = listOf(file("${rootDir}/cores/libs"), file("libs"))
 
@@ -162,15 +163,63 @@ dependencies {
     return null
   }
 
+  fun scanSingBoxVersionInAarBinary(file: File): String {
+    if (!file.isFile || !file.name.lowercase().endsWith(".aar")) return ""
+    val lxRegex = Regex("""(?:^|[^0-9A-Za-z._-])(v?1\.\d+\.\d+-lx\.\d+(?:-(?:rc|beta|alpha)[.\d]*)?)(?:$|[^0-9A-Za-z._-])""")
+    val modRegex = Regex("""(?:mod|dep)\tgithub\.com/(?:Leadaxe/sing-box-lx|sagernet/sing-box)\t(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)""")
+    val bannerRegex = Regex("""sing-box[/ ](v?1\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)""")
+    return runCatching {
+      ZipFile(file).use { zip ->
+        val soEntry = zip.entries().asSequence()
+          .filter { !it.isDirectory && it.name.startsWith("jni/") && it.name.endsWith(".so") }
+          .sortedBy { if (it.name.contains("arm64-v8a")) 0 else 1 }
+          .firstOrNull() ?: return@use ""
+        var lxFound = ""
+        var modFound = ""
+        var bannerFound = ""
+        zip.getInputStream(soEntry).buffered().use { input ->
+          val buf = ByteArray(256 * 1024)
+          var tail = ByteArray(0)
+          while (true) {
+            val read = input.read(buf)
+            if (read <= 0) break
+            val combined = if (tail.isEmpty()) buf.copyOf(read) else ByteArray(tail.size + read).also { out ->
+              System.arraycopy(tail, 0, out, 0, tail.size)
+              System.arraycopy(buf, 0, out, tail.size, read)
+            }
+            val text = String(combined, Charsets.ISO_8859_1)
+            if (lxFound.isEmpty()) {
+              lxRegex.find(text)?.groupValues?.getOrNull(1)?.let { lxFound = it }
+            }
+            if (modFound.isEmpty()) {
+              modRegex.find(text)?.groupValues?.getOrNull(1)?.takeIf { !it.contains("0.0.0-") }?.let { modFound = it }
+            }
+            if (bannerFound.isEmpty()) {
+              bannerRegex.find(text)?.groupValues?.getOrNull(1)?.let { bannerFound = it }
+            }
+            if (lxFound.isNotEmpty()) break
+            val keep = minOf(1024, combined.size)
+            tail = combined.copyOfRange(combined.size - keep, combined.size)
+          }
+        }
+        lxFound.ifEmpty { modFound.ifEmpty { bannerFound } }
+      }
+    }.getOrDefault("")
+  }
+
   fun extractSingBoxVersion(file: File?): String {
     if (file == null) return ""
+    val fromBinary = scanSingBoxVersionInAarBinary(file)
+    if (fromBinary.isNotBlank()) return fromBinary
     val base = file.name.removeSuffix(".aar").removeSuffix(".AAR")
-    return base
+    val fromName = base
       .removePrefix("libbox-legacy-").removePrefix("libbox-legacy_")
       .removePrefix("libbox-").removePrefix("libbox_")
       .removePrefix("sing-box-lx-").removePrefix("singbox-lx-")
-      .removePrefix("libbox")
+      .removePrefix("sing-box-").removePrefix("singbox-")
+      .removePrefix("libbox").removePrefix("sing-box").removePrefix("singbox")
       .trim('-', '_', ' ')
+    return fromName.takeIf { it.any(Char::isDigit) }.orEmpty()
   }
 
   val allLocalLibs = coreSearchDirs
@@ -183,7 +232,7 @@ dependencies {
   fun isGomobileAar(file: File): Boolean =
     (goSeqCache[file] == true) || matchesPrefixes(file, knownGomobilePrefixes)
 
-  val singBoxAar = findCoreAar("libbox", "sing-box-lx", "singbox-lx")
+  val singBoxAar = findCoreAar(*singBoxPrefixes.toTypedArray())
   val xrayAar = findCoreAar("libv2ray")
   val localAmneziaAar = findCoreAar(*amneziaPrefixes.toTypedArray())
   val localAmneziaIsGomobile = localAmneziaAar != null && (goSeqCache[localAmneziaAar] == true)
@@ -195,7 +244,7 @@ dependencies {
     else -> singBoxAar ?: xrayAar // auto: prefer unified Leadaxe/sing-box-lx
   }
 
-  val selectedIsSingBox = selectedGomobileAar != null && matchesPrefixes(selectedGomobileAar, listOf("libbox", "sing-box-lx", "singbox-lx"))
+  val selectedIsSingBox = selectedGomobileAar != null && matchesPrefixes(selectedGomobileAar, singBoxPrefixes)
   val activeLocalAmneziaAar = localAmneziaAar?.takeIf { !localAmneziaIsGomobile }
   val detectedSingBoxVersion = if (selectedIsSingBox) extractSingBoxVersion(selectedGomobileAar) else ""
 

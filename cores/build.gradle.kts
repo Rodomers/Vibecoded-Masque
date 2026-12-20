@@ -47,8 +47,79 @@ fun findLocalAmneziaAar(): File? {
   }
   return null
 }
+fun scanAmneziaVersionInAarBinary(file: File): String {
+  if (!file.isFile || !file.name.lowercase().endsWith(".aar")) return ""
+  val manifestVerRegex = Regex("""android:versionName="([^"]+)"""")
+  val modRegex = Regex("""(?:mod|dep)\tgithub\.com/amnezia-vpn/amneziawg-go\t(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)""")
+  val bannerRegex = Regex("""amneziawg(?:-go)?[/ v:](v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)""", RegexOption.IGNORE_CASE)
+  val wgModRegex = Regex("""(?:mod|dep)\tgolang\.zx2c4\.com/wireguard\t(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)""")
+  val vcsRevRegex = Regex("""build\tvcs\.revision=([0-9a-f]{7,40})""")
+  val vcsTimeRegex = Regex("""build\tvcs\.time=(\d{4}-\d{2}-\d{2})""")
+  return runCatching {
+    ZipFile(file).use { zip ->
+      // 1. Check AndroidManifest.xml versionName if present
+      zip.getEntry("AndroidManifest.xml")?.let { mf ->
+        val xml = zip.getInputStream(mf).bufferedReader().use { it.readText() }
+        val ver = manifestVerRegex.find(xml)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        if (ver.isNotBlank() && ver.any(Char::isDigit)) return@use ver
+      }
+      // 2. Scan jni/<abi>/libwg-go.so (or libawg-go.so / libam-go.so) for Go BuildInfo
+      val soEntry = zip.entries().asSequence()
+        .filter { !it.isDirectory && it.name.startsWith("jni/") && it.name.endsWith(".so") }
+        .sortedBy {
+          val abiRank = if (it.name.contains("arm64-v8a")) 0 else 1
+          val nameRank = if (it.name.endsWith("libwg-go.so") || it.name.endsWith("libawg-go.so")) 0 else 1
+          abiRank * 10 + nameRank
+        }
+        .firstOrNull() ?: return@use ""
+      var modFound = ""
+      var bannerFound = ""
+      var wgFound = ""
+      var vcsRev = ""
+      var vcsDate = ""
+      zip.getInputStream(soEntry).buffered().use { input ->
+        val buf = ByteArray(256 * 1024)
+        var tail = ByteArray(0)
+        while (true) {
+          val read = input.read(buf)
+          if (read <= 0) break
+          val combined = if (tail.isEmpty()) buf.copyOf(read) else ByteArray(tail.size + read).also { out ->
+            System.arraycopy(tail, 0, out, 0, tail.size)
+            System.arraycopy(buf, 0, out, tail.size, read)
+          }
+          val text = String(combined, Charsets.ISO_8859_1)
+          if (modFound.isEmpty()) {
+            modRegex.find(text)?.groupValues?.getOrNull(1)?.takeIf { !it.contains("0.0.0-") }?.let { modFound = it }
+          }
+          if (bannerFound.isEmpty()) {
+            bannerRegex.find(text)?.groupValues?.getOrNull(1)?.let { bannerFound = it }
+          }
+          if (wgFound.isEmpty()) {
+            wgModRegex.find(text)?.groupValues?.getOrNull(1)?.takeIf { !it.contains("0.0.0-") }?.let { wgFound = it }
+          }
+          if (vcsRev.isEmpty()) {
+            vcsRevRegex.find(text)?.groupValues?.getOrNull(1)?.let { vcsRev = it.take(7) }
+          }
+          if (vcsDate.isEmpty()) {
+            vcsTimeRegex.find(text)?.groupValues?.getOrNull(1)?.let { vcsDate = it }
+          }
+          if (modFound.isNotEmpty()) break
+          val keep = minOf(1024, combined.size)
+          tail = combined.copyOfRange(combined.size - keep, combined.size)
+        }
+      }
+      modFound
+        .ifEmpty { bannerFound }
+        .ifEmpty { wgFound }
+        .ifEmpty { if (vcsRev.isNotEmpty()) (if (vcsDate.isNotEmpty()) "git-$vcsRev ($vcsDate)" else "git-$vcsRev") else "" }
+    }
+  }.getOrDefault("")
+}
+
 fun extractAmneziaVersion(file: File?): String {
   if (file == null) return ""
+  val fromBinary = scanAmneziaVersionInAarBinary(file)
+  if (fromBinary.isNotBlank()) return fromBinary
   var base = file.name.removeSuffix(".aar").removeSuffix(".AAR")
   for (prefix in amneziaPrefixes) {
     if (base.lowercase().startsWith("$prefix-")) {
@@ -61,7 +132,7 @@ fun extractAmneziaVersion(file: File?): String {
       return ""
     }
   }
-  return base.trim('-', '_', ' ')
+  return base.trim('-', '_', ' ').takeIf { it.any(Char::isDigit) }.orEmpty()
 }
 
 fun aarHasGoSeq(file: File): Boolean {

@@ -110,6 +110,8 @@ object VpnProcessIpc {
         return when (profile.vpnProtocol) {
             VpnProtocol.AMNEZIA_WG, VpnProtocol.WIREGUARD -> {
                 when {
+                    settings.coreBackendMode == CoreBackendMode.SINGBOX && singBoxBundled ->
+                        GoNativeRuntimeGuard.GoRuntimeFamily.GOMOBILE_LIBGOJNI
                     localAmneziaBundled -> GoNativeRuntimeGuard.GoRuntimeFamily.AMNEZIA_LIBAMGO
                     singBoxBundled && settings.coreBackendMode != CoreBackendMode.XRAY ->
                         GoNativeRuntimeGuard.GoRuntimeFamily.GOMOBILE_LIBGOJNI

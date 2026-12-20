@@ -523,4 +523,182 @@ class AmneziaWgAndLaunchDiagnosticsTest {
 
         assertTrue(TunParams(ipv4Cidr = "10.8.1.2/32").hasDefaultRoute)
     }
+
+    @Test
+    fun `CoreBinaryVersionDetector extracts Go BuildInfo and embedded versions without dlopen`() {
+        val fakeSingBoxSo = ("\u0000\u0001binary header\u0000" +
+            "mod\tgithub.com/sagernet/sing-box\t(devel)\n" +
+            "constant\u00001.14.2-lx.3\u0000tail").toByteArray(Charsets.ISO_8859_1)
+        assertEquals(
+            "1.14.2-lx.3",
+            com.example.core.CoreBinaryVersionDetector.scanStreamForSingBoxVersion(fakeSingBoxSo.inputStream())
+        )
+
+        val fakeSingBoxRc = "\u0000v1.15.0-lx.1-rc.5\u0000".toByteArray(Charsets.ISO_8859_1)
+        assertEquals(
+            "v1.15.0-lx.1-rc.5",
+            com.example.core.CoreBinaryVersionDetector.scanStreamForSingBoxVersion(fakeSingBoxRc.inputStream())
+        )
+
+        val fakeAwgSo = ("ELF\u0000dep\tgithub.com/amnezia-vpn/amneziawg-go\tv0.2.16\n").toByteArray(Charsets.ISO_8859_1)
+        assertEquals(
+            "v0.2.16",
+            com.example.core.CoreBinaryVersionDetector.scanStreamForAmneziaVersion(fakeAwgSo.inputStream())
+        )
+
+        val fakeAwgVcs = ("ELF\u0000build\tvcs.revision=abcdef1234567\nbuild\tvcs.time=2026-04-12T10:00:00Z\n").toByteArray(Charsets.ISO_8859_1)
+        assertEquals(
+            "git-abcdef1 (2026-04-12)",
+            com.example.core.CoreBinaryVersionDetector.scanStreamForAmneziaVersion(fakeAwgVcs.inputStream())
+        )
+
+        val fakeXraySo = ("ELF\u0000dep\tgithub.com/xtls/xray-core\tv26.12.11\n").toByteArray(Charsets.ISO_8859_1)
+        assertEquals(
+            "v26.12.11",
+            com.example.core.CoreBinaryVersionDetector.scanStreamForXrayVersion(fakeXraySo.inputStream())
+        )
+
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        com.example.core.CoreBinaryVersionDetector.saveRuntimeVersion(
+            ctx,
+            com.example.core.CoreBinaryVersionDetector.CORE_SINGBOX,
+            "1.14.2-lx.3"
+        )
+        assertEquals(
+            "1.14.2-lx.3",
+            com.example.core.CoreBinaryVersionDetector.getCachedVersion(
+                ctx,
+                com.example.core.CoreBinaryVersionDetector.CORE_SINGBOX
+            )
+        )
+    }
+
+    @Test
+    fun `SemVerComparator compares -lx fork revisions and prereleases accurately`() {
+        assertTrue(com.example.updater.SemVerComparator.isNewer("v1.14.2-lx.4", "1.14.2-lx.3"))
+        assertFalse(com.example.updater.SemVerComparator.isNewer("v1.14.2-lx.3", "1.14.2-lx.3"))
+        assertTrue(com.example.updater.SemVerComparator.isNewer("v1.15.0-lx.1-rc.5", "v1.15.0-lx.1-rc.4"))
+        assertTrue(com.example.updater.SemVerComparator.isNewer("v1.15.0-lx.1", "v1.15.0-lx.1-rc.5"))
+        assertFalse(com.example.updater.SemVerComparator.isNewer("v1.14.2-lx.3", "v1.15.0-lx.1-rc.5"))
+        assertNull(com.example.updater.SemVerComparator.parseNumericParts("git-abcdef1 (2026-04-12)"))
+        assertFalse(com.example.updater.SemVerComparator.isNewer("v0.2.16", "git-abcdef1 (2026-04-12)"))
+    }
+
+    @Test
+    fun `VpnProcessIpc manual SINGBOX mode routes AmneziaWG to GOMOBILE_LIBGOJNI even when local AAR exists`() {
+        val awg = VpnProfileSpec(
+            stableKey = "awg-manual-sb",
+            name = "AWG",
+            protocol = VpnProtocol.AMNEZIA_WG.code,
+            serverHost = "1.2.3.4",
+            serverPort = 51820
+        )
+        assertEquals(
+            GoNativeRuntimeGuard.GoRuntimeFamily.GOMOBILE_LIBGOJNI,
+            VpnProcessIpc.requiredGoFamilyForProfile(
+                awg,
+                CoreSettings(coreBackendMode = CoreBackendMode.SINGBOX),
+                singBoxBundled = true,
+                localAmneziaBundled = true
+            )
+        )
+    }
+
+    @Test
+    fun `MultiProtocolConfigParser and CoreConfigGenerators preserve Xray JSON WS and gRPC settings for sing-box`() {
+        val settings = CoreSettings(coreBackendMode = CoreBackendMode.SINGBOX)
+
+        val xrayWsJson = """
+            {
+              "remarks": "NL WebSocket",
+              "outbounds": [{
+                "tag": "proxy",
+                "protocol": "vless",
+                "settings": {
+                  "vnext": [{
+                    "address": "ws.example.org",
+                    "port": 443,
+                    "users": [{"id": "11111111-2222-3333-4444-555555555555", "encryption": "none", "flow": "xtls-rprx-vision"}]
+                  }]
+                },
+                "streamSettings": {
+                  "network": "ws",
+                  "security": "tls",
+                  "tlsSettings": {"serverName": "ws.example.org", "alpn": ["h2", "http/1.1"], "fingerprint": "chrome"},
+                  "wsSettings": {"path": "/vless-ws?ed=2048", "headers": {"Host": "cdn.example.org"}}
+                }
+              }]
+            }
+        """.trimIndent()
+
+        val wsProfiles = com.example.data.subscription.MasqueConfigParser.parseProfiles(xrayWsJson, null, "WS")
+        assertEquals(1, wsProfiles.size)
+        val wsSb = org.json.JSONObject(
+            com.example.core.CoreConfigGenerators.buildSingBoxJson(
+                wsProfiles[0].toCoreProfile(),
+                settings,
+                useLocalDirectDns = true
+            )
+        )
+        val wsOut = wsSb.getJSONArray("outbounds").getJSONObject(0)
+        assertFalse(wsOut.has("flow"))
+        val wsTransport = wsOut.getJSONObject("transport")
+        assertEquals("ws", wsTransport.getString("type"))
+        assertEquals("/vless-ws", wsTransport.getString("path"))
+        assertEquals(2048, wsTransport.getInt("max_early_data"))
+        assertEquals("Sec-WebSocket-Protocol", wsTransport.getString("early_data_header_name"))
+        assertEquals("cdn.example.org", wsTransport.getJSONObject("headers").getString("Host"))
+        val wsAlpn = wsOut.getJSONObject("tls").getJSONArray("alpn")
+        assertEquals(1, wsAlpn.length())
+        assertEquals("http/1.1", wsAlpn.getString(0))
+        val dnsObj = wsSb.getJSONObject("dns")
+        assertEquals("dns-0", dnsObj.getString("final"))
+        assertEquals("tcp", dnsObj.getJSONArray("servers").getJSONObject(0).getString("type"))
+        assertEquals("local", dnsObj.getJSONArray("servers").getJSONObject(dnsObj.getJSONArray("servers").length() - 1).getString("type"))
+        assertEquals("ws.example.org", dnsObj.getJSONArray("rules").getJSONObject(0).getJSONArray("domain").getString(0))
+
+        // Simulate an already-saved legacy Room profile where streamSettings only lives inside rawOutbound
+        val legacyGrpcProfile = VpnProfileSpec(
+            stableKey = "legacy-grpc",
+            name = "Legacy gRPC",
+            protocol = VpnProtocol.VLESS.code,
+            serverHost = "grpc.example.org",
+            serverPort = 443,
+            sni = "grpc.example.org",
+            authToken = "11111111-2222-3333-4444-555555555555",
+            protocolMetaJson = """
+                {
+                  "sourceFormat": "xray-outbound",
+                  "network": "grpc",
+                  "security": "tls",
+                  "rawOutbound": {
+                    "streamSettings": {
+                      "network": "grpc",
+                      "security": "tls",
+                      "grpcSettings": {"serviceName": "my-grpc-svc"},
+                      "tlsSettings": {"fingerprint": "chrome"}
+                    }
+                  }
+                }
+            """.trimIndent()
+        )
+        val grpcSb = org.json.JSONObject(com.example.core.CoreConfigGenerators.buildSingBoxJson(legacyGrpcProfile, settings))
+        val grpcOut = grpcSb.getJSONArray("outbounds").getJSONObject(0)
+        val grpcTransport = grpcOut.getJSONObject("transport")
+        assertEquals("grpc", grpcTransport.getString("type"))
+        assertEquals("my-grpc-svc", grpcTransport.getString("service_name"))
+        assertEquals("15s", grpcTransport.getString("idle_timeout"))
+        assertEquals("15s", grpcTransport.getString("ping_timeout"))
+        val grpcAlpn = grpcOut.getJSONObject("tls").getJSONArray("alpn")
+        assertEquals("h2", grpcAlpn.getString(0))
+
+        // gRPC + Reality must NOT emit alpn (sing-box Reality rejects explicit alpn)
+        val realityGrpcProfile = legacyGrpcProfile.copy(
+            protocolMetaJson = """{"network":"grpc","security":"reality","serviceName":"real-svc","pbk":"PUB","sid":"01"}"""
+        )
+        val realitySb = org.json.JSONObject(com.example.core.CoreConfigGenerators.buildSingBoxJson(realityGrpcProfile, settings))
+        val realityTls = realitySb.getJSONArray("outbounds").getJSONObject(0).getJSONObject("tls")
+        assertFalse(realityTls.has("alpn"))
+        assertTrue(realityTls.getJSONObject("reality").getBoolean("enabled"))
+    }
 }

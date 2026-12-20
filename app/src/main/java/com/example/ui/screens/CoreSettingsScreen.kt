@@ -370,7 +370,7 @@ fun CoreSettingsScreen(
 
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
-                                    text = "Выбор ядра (VLESS / VMess / Trojan / SS)",
+                                    text = "Выбор ядра (VLESS / VMess / Trojan / SS / AWG / WG)",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )

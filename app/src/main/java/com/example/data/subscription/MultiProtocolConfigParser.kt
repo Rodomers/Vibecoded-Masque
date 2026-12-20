@@ -414,18 +414,96 @@ object MultiProtocolConfigParser {
         val security = stream?.optString("security").orEmpty()
             .ifBlank { if (tls?.optBoolean("enabled", false) == true) "tls" else "" }
 
+        val sbTransport = outbound.optJSONObject("transport")
+        val wsSettings = stream?.optJSONObject("wsSettings")
+        val grpcSettings = stream?.optJSONObject("grpcSettings")
+        val xhttpSettings = stream?.optJSONObject("xhttpSettings") ?: stream?.optJSONObject("splithttpSettings")
+        val httpUpgradeSettings = stream?.optJSONObject("httpupgradeSettings")
+        val httpSettings = stream?.optJSONObject("httpSettings")
+        val tlsSettings = stream?.optJSONObject("tlsSettings")
+        val realitySettings = stream?.optJSONObject("realitySettings")
+
+        val extractedPath = listOf(
+            wsSettings?.optString("path").orEmpty(),
+            xhttpSettings?.optString("path").orEmpty(),
+            httpUpgradeSettings?.optString("path").orEmpty(),
+            httpSettings?.optString("path").orEmpty(),
+            sbTransport?.optString("path").orEmpty()
+        ).firstOrNull { it.isNotBlank() }.orEmpty()
+
+        val extractedServiceName = listOf(
+            grpcSettings?.optString("serviceName").orEmpty(),
+            grpcSettings?.optString("service_name").orEmpty(),
+            sbTransport?.optString("service_name").orEmpty(),
+            sbTransport?.optString("serviceName").orEmpty()
+        ).firstOrNull { it.isNotBlank() }.orEmpty()
+
+        val wsHeaders = wsSettings?.optJSONObject("headers")
+        val sbHeaders = sbTransport?.optJSONObject("headers")
+        val httpHostFromArray = httpSettings?.optJSONArray("host")?.optString(0).orEmpty()
+        val sbHostFromArray = sbTransport?.optJSONArray("host")?.optString(0).orEmpty()
+        val extractedHost = listOf(
+            wsHeaders?.optString("Host").orEmpty(),
+            wsHeaders?.optString("host").orEmpty(),
+            wsSettings?.optString("host").orEmpty(),
+            xhttpSettings?.optString("host").orEmpty(),
+            httpUpgradeSettings?.optString("host").orEmpty(),
+            httpHostFromArray,
+            sbHeaders?.optString("Host").orEmpty(),
+            sbHeaders?.optString("host").orEmpty(),
+            sbTransport?.optString("host").takeUnless { it.isNullOrBlank() || it.startsWith("[") }.orEmpty(),
+            sbHostFromArray
+        ).firstOrNull { it.isNotBlank() }.orEmpty()
+
+        val extractedMode = listOf(
+            xhttpSettings?.optString("mode").orEmpty(),
+            if (grpcSettings?.optBoolean("multiMode", false) == true) "multi" else "",
+            sbTransport?.optString("mode").orEmpty()
+        ).firstOrNull { it.isNotBlank() }.orEmpty()
+
+        val extractedFp = listOf(
+            realitySettings?.optString("fingerprint").orEmpty(),
+            tlsSettings?.optString("fingerprint").orEmpty(),
+            outbound.optJSONObject("tls")?.optJSONObject("utls")?.optString("fingerprint").orEmpty()
+        ).firstOrNull { it.isNotBlank() }.orEmpty()
+
+        val alpnArray = tlsSettings?.optJSONArray("alpn")
+            ?: outbound.optJSONObject("tls")?.optJSONArray("alpn")
+        val extractedAlpn = if (alpnArray != null && alpnArray.length() > 0) {
+            (0 until alpnArray.length())
+                .mapNotNull { i -> alpnArray.optString(i).trim().takeIf { it.isNotBlank() } }
+                .joinToString(",")
+        } else {
+            tlsSettings?.optString("alpn").orEmpty()
+                .ifBlank { outbound.optJSONObject("tls")?.optString("alpn").orEmpty() }
+                .takeUnless { it.startsWith("[") }
+                .orEmpty()
+        }
+
+        val extractedEncryption = firstUser?.optString("encryption").orEmpty()
+            .ifBlank { outbound.optString("encryption") }
+            .trim()
+
         val meta = JSONObject().apply {
             put("sourceFormat", if (outbound.has("streamSettings") || outbound.has("settings")) "xray-outbound" else "singbox-outbound")
             put("rawOutbound", outbound)
             if (security.isNotBlank()) put("security", security)
             if (network.isNotBlank()) put("network", network)
+            if (extractedEncryption.isNotBlank()) put("encryption", extractedEncryption)
+            if (extractedPath.isNotBlank()) put("path", extractedPath)
+            if (extractedHost.isNotBlank()) put("host", extractedHost)
+            if (extractedServiceName.isNotBlank()) put("serviceName", extractedServiceName)
+            if (extractedMode.isNotBlank()) put("mode", extractedMode)
+            if (extractedFp.isNotBlank()) put("fp", extractedFp)
+            if (extractedAlpn.isNotBlank()) put("alpn", extractedAlpn)
             firstUser?.optString("flow")?.takeIf { it.isNotBlank() }?.let { put("flow", it) }
+            outbound.optString("flow").takeIf { it.isNotBlank() }?.let { put("flow", it) }
             firstServer?.optString("method")?.takeIf { it.isNotBlank() }?.let { put("method", it) }
             outbound.optString("method").takeIf { it.isNotBlank() }?.let { put("method", it) }
-            stream?.optJSONObject("realitySettings")?.let { reality ->
+            realitySettings?.let { reality ->
                 reality.optString("publicKey").takeIf { it.isNotBlank() }?.let { put("pbk", it) }
                 reality.optString("shortId").takeIf { it.isNotBlank() }?.let { put("sid", it) }
-                reality.optString("fingerprint").takeIf { it.isNotBlank() }?.let { put("fp", it) }
+                reality.optString("spiderX").takeIf { it.isNotBlank() }?.let { put("spx", it) }
             }
         }
 
@@ -440,8 +518,9 @@ object MultiProtocolConfigParser {
             serverHost = host,
             serverPort = port,
             sni = sni,
-            connectIpPath = "",
+            connectIpPath = extractedPath,
             transport = network,
+            alpn = extractedAlpn,
             mtu = 1280,
             dnsServers = dns,
             authUsername = authUser,
