@@ -1174,6 +1174,78 @@ class MasqueCoreAndParserTest {
         serverThread.join(3000)
     }
 
+    @Test
+    fun `persists desired VPN connection state across process restarts`() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        com.example.vpn.VpnProcessIpc.writeUserWantsConnected(context, true)
+        assertTrue(com.example.vpn.VpnProcessIpc.readUserWantsConnected(context))
+
+        com.example.vpn.VpnProcessIpc.writeUserWantsConnected(context, false)
+        assertFalse(com.example.vpn.VpnProcessIpc.readUserWantsConnected(context))
+    }
+
+    @Test
+    fun `ranks primary physical networks deterministically and ignores link-local IPv6 churn`() {
+        val wifiValidated = com.example.vpn.VpnProcessIpc.rankPhysicalNetwork(
+            validated = true, isEthernet = false, isWifi = true, isCellular = false
+        )
+        val cellValidated = com.example.vpn.VpnProcessIpc.rankPhysicalNetwork(
+            validated = true, isEthernet = false, isWifi = false, isCellular = true
+        )
+        val wifiUnvalidated = com.example.vpn.VpnProcessIpc.rankPhysicalNetwork(
+            validated = false, isEthernet = false, isWifi = true, isCellular = false
+        )
+        assertTrue(wifiValidated > cellValidated)
+        assertTrue(cellValidated > wifiUnvalidated)
+
+        val sigA = com.example.vpn.VpnProcessIpc.computeStableLinkSignature(
+            interfaceName = "wlan0",
+            ipAddresses = listOf("192.168.1.50", "fe80::1234%wlan0"),
+            dnsAddresses = listOf("8.8.8.8", "1.1.1.1")
+        )
+        val sigB = com.example.vpn.VpnProcessIpc.computeStableLinkSignature(
+            interfaceName = "wlan0",
+            ipAddresses = listOf("fe80::9999%wlan0", "192.168.1.50"),
+            dnsAddresses = listOf("1.1.1.1", "8.8.8.8")
+        )
+        val sigChanged = com.example.vpn.VpnProcessIpc.computeStableLinkSignature(
+            interfaceName = "wlan0",
+            ipAddresses = listOf("192.168.1.99"),
+            dnsAddresses = listOf("1.1.1.1", "8.8.8.8")
+        )
+        assertEquals(sigA, sigB)
+        assertFalse(sigA == sigChanged)
+    }
+
+    @Test
+    fun `emits sing-box TCP dial keepalive and gRPC permit_without_stream for background stability`() {
+        val vlessGrpcProfile = com.example.core.VpnProfileSpec(
+            stableKey = "vless-grpc-bg",
+            name = "VLESS gRPC BG",
+            protocol = com.example.data.model.VpnProtocol.VLESS.code,
+            serverHost = "edge.example.com",
+            serverPort = 443,
+            sni = "edge.example.com",
+            authToken = "11111111-2222-3333-4444-555555555555",
+            protocolMetaJson = """{"uuid":"11111111-2222-3333-4444-555555555555","network":"grpc","serviceName":"gcore","security":"tls"}"""
+        )
+        val jsonStr = com.example.core.CoreConfigGenerators.buildSingBoxJson(
+            profile = vlessGrpcProfile,
+            settings = com.example.data.model.CoreSettings(),
+            useModernSchema = true
+        )
+        val root = org.json.JSONObject(jsonStr)
+        val proxy = root.getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("10s", proxy.getString("connect_timeout"))
+        assertEquals("30s", proxy.getString("tcp_keep_alive"))
+        assertEquals("15s", proxy.getString("tcp_keep_alive_interval"))
+        val transport = proxy.getJSONObject("transport")
+        assertEquals("grpc", transport.getString("type"))
+        assertEquals("30s", transport.getString("idle_timeout"))
+        assertEquals("15s", transport.getString("ping_timeout"))
+        assertTrue(transport.getBoolean("permit_without_stream"))
+    }
+
     private data class RawH2Frame(val type: Int, val flags: Int, val streamId: Int, val payload: ByteArray)
 
     private fun readRawH2Frame(input: DataInputStream): RawH2Frame {

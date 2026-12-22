@@ -214,6 +214,12 @@ class SingBoxLibboxCoreEngine private constructor(
     private var activeInterfaceListener: Any? = null
     @Volatile
     private var registeredNetworkCallback: android.net.ConnectivityManager.NetworkCallback? = null
+    @Volatile
+    private var lastPrimaryLinkSignature: String = ""
+    @Volatile
+    private var lastSoftResetElapsedMs: Long = 0L
+    @Volatile
+    private var lastHardResetElapsedMs: Long = 0L
 
     override val engineInfo: CoreEngineInfo = CoreEngineInfo(
         engineName = "sing-box-lx (${bundledAarName.ifBlank { AAR_FILE_NAME }})",
@@ -614,9 +620,11 @@ class SingBoxLibboxCoreEngine private constructor(
             var tickCount = 0
             var zeroTrafficWarned = false
             var stallTxDeltaAccum = 0L
-            var stallSeconds = 0
-            var stallSoftResetDone = false
-            var lastResetEpochSec = 0
+            var stallSinceElapsedMs = 0L
+            var stallDnsBaseline = 0
+            var stallStage = 0 // 0=healthy, 1=soft reset done, 2=hard reset done
+            var lastResetElapsedMs = 0L
+            var lastDnsCount = dnsQueryCount.get()
             callbacks.onConnected("sing-box · ${profile.vpnProtocol.shortBadge}", tunIpv4Default)
 
             while (running.get() && coroutineContext.isActive) {
@@ -629,8 +637,11 @@ class SingBoxLibboxCoreEngine private constructor(
                 val totalTx = if (baseTx >= 0L && curRawTx >= baseTx) curRawTx - baseTx else lastTx
                 val rxRate = (totalRx - lastRx).coerceAtLeast(0L)
                 val txRate = (totalTx - lastTx).coerceAtLeast(0L)
+                val curDnsCount = dnsQueryCount.get()
+                val dnsDelta = (curDnsCount - lastDnsCount).coerceAtLeast(0)
                 lastRx = totalRx
                 lastTx = totalTx
+                lastDnsCount = curDnsCount
                 if (!zeroTrafficWarned && tickCount >= 5 && totalRx == 0L && totalTx == 0L) {
                     zeroTrafficWarned = true
                     callbacks.onLog(
@@ -640,30 +651,51 @@ class SingBoxLibboxCoreEngine private constructor(
                     )
                 }
 
-                // Background stall watchdog: if uplink TX keeps flowing while downlink RX is completely dead,
-                // first reset sing-box sockets/DNS cache; if still dead, exit cleanly so MasqueVpnService reconnects.
-                if (config.settings.backgroundWatchdog && totalRx > 0L) {
+                // Wall-clock background stall watchdog (immune to Doze delay stretching):
+                // detects dead half-open sockets or broken DNS even with small TX bursts (< 8 KB).
+                if (config.settings.backgroundWatchdog && (totalRx > 0L || tickCount >= 10)) {
+                    val nowElapsed = android.os.SystemClock.elapsedRealtime()
                     if (rxRate > 0L) {
-                        stallSeconds = 0
+                        stallSinceElapsedMs = 0L
                         stallTxDeltaAccum = 0L
-                        stallSoftResetDone = false
-                    } else if (txRate > 0L) {
-                        stallSeconds++
+                        stallStage = 0
+                    } else if (txRate > 0L || dnsDelta > 0) {
+                        if (stallSinceElapsedMs == 0L) {
+                            stallSinceElapsedMs = nowElapsed
+                            stallDnsBaseline = (curDnsCount - dnsDelta).coerceAtLeast(0)
+                        }
                         stallTxDeltaAccum += txRate
-                        if (!stallSoftResetDone && stallSeconds >= 20 && stallTxDeltaAccum >= 8_192L && tickCount - lastResetEpochSec >= 45) {
-                            stallSoftResetDone = true
-                            lastResetEpochSec = tickCount
-                            callbacks.onLog(
-                                LogLevel.WARN,
-                                "[sing-box] Обнаружено зависание канала (TX растёт без RX ${stallSeconds}с) — сброс сетевых сокетов…"
-                            )
-                            resetSingBoxNetwork()
-                        } else if (stallSoftResetDone && stallSeconds >= 45 && stallTxDeltaAccum >= 16_384L) {
-                            callbacks.onLog(
-                                LogLevel.WARN,
-                                "[sing-box] Канал не восстановился после сброса сокетов — перезапуск туннеля…"
-                            )
-                            break
+                        val stallElapsedMs = nowElapsed - stallSinceElapsedMs
+                        val stallDnsAccum = (curDnsCount - stallDnsBaseline).coerceAtLeast(0)
+                        val hasRealAttempt = stallTxDeltaAccum >= 1_536L || stallDnsAccum >= 2
+                        when {
+                            stallStage == 0 && stallElapsedMs >= 12_000L && hasRealAttempt &&
+                                (nowElapsed - lastResetElapsedMs >= 25_000L) -> {
+                                stallStage = 1
+                                lastResetElapsedMs = nowElapsed
+                                callbacks.onLog(
+                                    LogLevel.WARN,
+                                    "[sing-box] Возможный простой канала (${stallElapsedMs / 1000L}с без RX) — мягкое обновление маршрута и DNS…"
+                                )
+                                resetSingBoxNetwork(closeAllConnections = false)
+                            }
+                            stallStage == 1 && stallElapsedMs >= 24_000L &&
+                                (stallTxDeltaAccum >= 2_560L || stallDnsAccum >= 3) -> {
+                                stallStage = 2
+                                lastResetElapsedMs = nowElapsed
+                                callbacks.onLog(
+                                    LogLevel.WARN,
+                                    "[sing-box] Зависание канала подтверждено (${stallElapsedMs / 1000L}с без RX) — пересоздание сокетов…"
+                                )
+                                resetSingBoxNetwork(closeAllConnections = true)
+                            }
+                            stallStage == 2 && stallElapsedMs >= 38_000L -> {
+                                callbacks.onLog(
+                                    LogLevel.WARN,
+                                    "[sing-box] Канал не восстановился после сброса сокетов — перезапуск туннеля…"
+                                )
+                                break
+                            }
                         }
                     }
                 }
@@ -694,26 +726,40 @@ class SingBoxLibboxCoreEngine private constructor(
         }
     }
 
-    override suspend fun onNetworkChanged(hasNetwork: Boolean) {
+    override suspend fun onNetworkChanged(hasNetwork: Boolean, hardReset: Boolean) {
         val cm = appContext.getSystemService(android.net.ConnectivityManager::class.java)
         val phys = if (hasNetwork) findBestPhysicalNetwork(cm) else null
         activePhysicalNetwork = phys
+        if (phys != null && cm != null) {
+            lastPrimaryLinkSignature = computeStableLinkSignature(cm.getLinkProperties(phys))
+        }
         activeInterfaceListener?.let { listener ->
             notifyDefaultInterface(cm, listener, phys)
         }
         if (!hasNetwork) return
-        resetSingBoxNetwork()
+        resetSingBoxNetwork(closeAllConnections = hardReset)
     }
 
-    private fun resetSingBoxNetwork() {
+    private fun resetSingBoxNetwork(closeAllConnections: Boolean) {
         val server = activeCommandServer ?: return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (closeAllConnections) {
+            if (now - lastHardResetElapsedMs < 1_500L) return
+            lastHardResetElapsedMs = now
+            lastSoftResetElapsedMs = now
+        } else {
+            if (now - lastSoftResetElapsedMs < 2_000L) return
+            lastSoftResetElapsedMs = now
+        }
         runCatching {
             server.javaClass.methods.firstOrNull { it.name == "resetNetwork" && it.parameterTypes.isEmpty() }
                 ?.invoke(server)
         }
-        runCatching {
-            server.javaClass.methods.firstOrNull { it.name == "closeConnections" && it.parameterTypes.isEmpty() }
-                ?.invoke(server)
+        if (closeAllConnections) {
+            runCatching {
+                server.javaClass.methods.firstOrNull { it.name == "closeConnections" && it.parameterTypes.isEmpty() }
+                    ?.invoke(server)
+            }
         }
     }
 
@@ -767,6 +813,11 @@ class SingBoxLibboxCoreEngine private constructor(
         activeInterfaceListener = listener
         val initial = findBestPhysicalNetwork(cm)
         activePhysicalNetwork = initial
+        lastPrimaryLinkSignature = if (initial != null && cm != null) {
+            computeStableLinkSignature(cm.getLinkProperties(initial))
+        } else {
+            ""
+        }
         notifyDefaultInterface(cm, listener, initial, callbacks)
 
         if (cm == null) return
@@ -776,9 +827,12 @@ class SingBoxLibboxCoreEngine private constructor(
                 val prev = activePhysicalNetwork
                 val best = findBestPhysicalNetwork(cm) ?: network
                 activePhysicalNetwork = best
-                activeInterfaceListener?.let { notifyDefaultInterface(cm, it, best, callbacks) }
-                if (prev != null && prev != best) {
-                    resetSingBoxNetwork()
+                if (best != prev) {
+                    lastPrimaryLinkSignature = computeStableLinkSignature(cm.getLinkProperties(best))
+                    activeInterfaceListener?.let { notifyDefaultInterface(cm, it, best, callbacks) }
+                    if (prev != null) {
+                        resetSingBoxNetwork(closeAllConnections = true)
+                    }
                 }
             }
 
@@ -786,10 +840,19 @@ class SingBoxLibboxCoreEngine private constructor(
                 network: android.net.Network,
                 linkProperties: android.net.LinkProperties
             ) {
-                val best = findBestPhysicalNetwork(cm) ?: network
-                activePhysicalNetwork = best
-                activeInterfaceListener?.let { notifyDefaultInterface(cm, it, best, callbacks) }
-                resetSingBoxNetwork()
+                // Ignore secondary/standby network updates (e.g., LTE rmnet while on Wi-Fi)
+                val currentPrimary = activePhysicalNetwork ?: findBestPhysicalNetwork(cm)
+                if (currentPrimary != null && network != currentPrimary) return
+                val newSig = computeStableLinkSignature(linkProperties)
+                val prevSig = lastPrimaryLinkSignature
+                if (newSig.isBlank() || newSig == prevSig) return
+                lastPrimaryLinkSignature = newSig
+                activePhysicalNetwork = network
+                activeInterfaceListener?.let { notifyDefaultInterface(cm, it, network, callbacks) }
+                // Soft refresh only: DHCP / DNS update on the same interface must NOT kill live connections
+                if (prevSig.isNotBlank()) {
+                    resetSingBoxNetwork(closeAllConnections = false)
+                }
             }
 
             override fun onCapabilitiesChanged(
@@ -799,19 +862,29 @@ class SingBoxLibboxCoreEngine private constructor(
                 if (!networkCapabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return
                 val prev = activePhysicalNetwork
                 val best = findBestPhysicalNetwork(cm) ?: network
-                activePhysicalNetwork = best
-                activeInterfaceListener?.let { notifyDefaultInterface(cm, it, best, callbacks) }
-                if (prev != null && prev != best) {
-                    resetSingBoxNetwork()
+                if (best != prev) {
+                    activePhysicalNetwork = best
+                    lastPrimaryLinkSignature = computeStableLinkSignature(cm.getLinkProperties(best))
+                    activeInterfaceListener?.let { notifyDefaultInterface(cm, it, best, callbacks) }
+                    if (prev != null) {
+                        resetSingBoxNetwork(closeAllConnections = true)
+                    }
                 }
             }
 
             override fun onLost(network: android.net.Network) {
+                val prev = activePhysicalNetwork
                 val next = findBestPhysicalNetwork(cm)
+                if (network != prev && next == prev) return
                 activePhysicalNetwork = next
+                lastPrimaryLinkSignature = if (next != null) {
+                    computeStableLinkSignature(cm.getLinkProperties(next))
+                } else {
+                    ""
+                }
                 activeInterfaceListener?.let { notifyDefaultInterface(cm, it, next, callbacks) }
-                if (next != null) {
-                    resetSingBoxNetwork()
+                if (next != null && next != prev) {
+                    resetSingBoxNetwork(closeAllConnections = true)
                 }
             }
         }
@@ -833,6 +906,7 @@ class SingBoxLibboxCoreEngine private constructor(
     ) {
         val cb = registeredNetworkCallback
         registeredNetworkCallback = null
+        lastPrimaryLinkSignature = ""
         if (cb != null && cm != null) {
             runCatching { cm.unregisterNetworkCallback(cb) }
         }
@@ -841,12 +915,29 @@ class SingBoxLibboxCoreEngine private constructor(
         }
     }
 
+    private fun computeStableLinkSignature(lp: android.net.LinkProperties?): String {
+        if (lp == null) return ""
+        val ifName = lp.interfaceName?.trim().orEmpty()
+        val addrs = lp.linkAddresses
+            .mapNotNull { it.address?.hostAddress?.substringBefore('%')?.trim() }
+            .filter { it.isNotBlank() && !it.startsWith("fe80:", ignoreCase = true) }
+            .distinct()
+            .sorted()
+        val dns = lp.dnsServers
+            .mapNotNull { it.hostAddress?.substringBefore('%')?.trim() }
+            .filter { it.isNotBlank() && !it.startsWith("fe80:", ignoreCase = true) }
+            .distinct()
+            .sorted()
+        return "$ifName|${addrs.joinToString(",")}|${dns.joinToString(",")}"
+    }
+
     @Suppress("DEPRECATION")
     private fun findBestPhysicalNetwork(cm: android.net.ConnectivityManager?): android.net.Network? {
         if (cm == null) return null
         return runCatching {
             val all = cm.allNetworks.orEmpty()
-            var fallback: android.net.Network? = null
+            var bestNet: android.net.Network? = null
+            var bestScore = -1
             for (net in all) {
                 val caps = cm.getNetworkCapabilities(net) ?: continue
                 if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) continue
@@ -854,12 +945,20 @@ class SingBoxLibboxCoreEngine private constructor(
                 val lp = cm.getLinkProperties(net)
                 val ifName = lp?.interfaceName.orEmpty()
                 if (ifName.startsWith("tun", ignoreCase = true)) continue
-                if (caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
-                    return@runCatching net
+                val validated = caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                val transportScore = when {
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> 40
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> 30
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> 20
+                    else -> 10
                 }
-                if (fallback == null) fallback = net
+                val score = if (validated) transportScore * 10 else transportScore
+                if (score > bestScore) {
+                    bestScore = score
+                    bestNet = net
+                }
             }
-            fallback
+            bestNet
         }.getOrNull()
     }
 
@@ -1177,40 +1276,56 @@ class SingBoxLibboxCoreEngine private constructor(
         callbacks: CoreEventCallbacks? = null,
         queryNumber: Int = 0
     ) {
-        val phys = activePhysicalNetwork ?: findBestPhysicalNetwork(cm)
+        val initialPhys = activePhysicalNetwork ?: findBestPhysicalNetwork(cm)
+        val firstOutcome = executeRawDnsAttempt(initialPhys, message, callbacks, queryNumber)
+        if (firstOutcome.succeeded) {
+            deliverRawDnsOutcome(exchangeContext, firstOutcome)
+            return
+        }
+        // Cached physical Network handle may have gone stale after Doze/network transition; refresh and retry once.
+        val refreshed = findBestPhysicalNetwork(cm)
+        activePhysicalNetwork = refreshed
+        val retryNet = if (refreshed != null && refreshed != initialPhys) refreshed else null
+        if (retryNet != initialPhys) {
+            val secondOutcome = executeRawDnsAttempt(retryNet, message, callbacks, queryNumber)
+            deliverRawDnsOutcome(exchangeContext, secondOutcome)
+            return
+        }
+        deliverRawDnsOutcome(exchangeContext, firstOutcome)
+    }
+
+    private data class RawDnsOutcome(
+        val succeeded: Boolean,
+        val answer: ByteArray? = null,
+        val rcode: Int = 2,
+        val errno: Int? = null
+    )
+
+    @androidx.annotation.RequiresApi(android.os.Build.VERSION_CODES.Q)
+    private fun executeRawDnsAttempt(
+        network: android.net.Network?,
+        message: ByteArray,
+        callbacks: CoreEventCallbacks?,
+        queryNumber: Int
+    ): RawDnsOutcome {
         val signal = android.os.CancellationSignal()
         val latch = java.util.concurrent.CountDownLatch(1)
-        val answered = AtomicBoolean(false)
+        val resultRef = java.util.concurrent.atomic.AtomicReference<RawDnsOutcome?>(null)
         val directExecutor = java.util.concurrent.Executor { it.run() }
 
         val rawCallback = object : android.net.DnsResolver.Callback<ByteArray> {
             override fun onAnswer(answer: ByteArray, rcode: Int) {
-                if (!answered.compareAndSet(false, true)) return
                 if (queryNumber in 1..5) {
                     callbacks?.onLog(LogLevel.INFO, "[sing-box] LocalDNS rawQuery #$queryNumber → rcode=$rcode, bytes=${answer.size}")
                 }
-                if (rcode == 0) {
-                    runCatching {
-                        exchangeContext.javaClass.methods.firstOrNull {
-                            it.name == "rawSuccess" && it.parameterTypes.size == 1 && it.parameterTypes[0] == ByteArray::class.java
-                        }?.invoke(exchangeContext, answer)
-                    }.onFailure {
-                        invokeDnsError(exchangeContext, 2)
-                    }
-                } else {
-                    invokeDnsError(exchangeContext, rcode)
-                }
+                resultRef.compareAndSet(null, RawDnsOutcome(succeeded = true, answer = answer, rcode = rcode))
                 latch.countDown()
             }
 
             override fun onError(error: android.net.DnsResolver.DnsException) {
-                if (!answered.compareAndSet(false, true)) return
                 val cause = error.cause
-                if (cause is android.system.ErrnoException) {
-                    invokeDnsErrno(exchangeContext, cause.errno)
-                } else {
-                    invokeDnsError(exchangeContext, 2) // SERVFAIL
-                }
+                val errno = (cause as? android.system.ErrnoException)?.errno
+                resultRef.compareAndSet(null, RawDnsOutcome(succeeded = false, rcode = 2, errno = errno))
                 callbacks?.onLog(
                     LogLevel.WARN,
                     "[sing-box] LocalDNS rawQuery ошибка: ${error.message ?: error.javaClass.simpleName}"
@@ -1219,25 +1334,45 @@ class SingBoxLibboxCoreEngine private constructor(
             }
         }
 
-        try {
+        return try {
             android.net.DnsResolver.getInstance().rawQuery(
-                phys,
+                network,
                 message,
                 android.net.DnsResolver.FLAG_EMPTY,
                 directExecutor,
                 signal,
                 rawCallback
             )
-            if (!latch.await(5L, java.util.concurrent.TimeUnit.SECONDS) && answered.compareAndSet(false, true)) {
+            if (!latch.await(4L, java.util.concurrent.TimeUnit.SECONDS)) {
                 runCatching { signal.cancel() }
-                callbacks?.onLog(LogLevel.WARN, "[sing-box] LocalDNS rawQuery таймаут (5с)")
-                invokeDnsError(exchangeContext, 2) // SERVFAIL
+                callbacks?.onLog(LogLevel.WARN, "[sing-box] LocalDNS rawQuery таймаут (4с)")
+                resultRef.get() ?: RawDnsOutcome(succeeded = false, rcode = 2)
+            } else {
+                resultRef.get() ?: RawDnsOutcome(succeeded = false, rcode = 2)
             }
         } catch (err: Throwable) {
-            if (answered.compareAndSet(false, true)) {
-                callbacks?.onLog(LogLevel.WARN, "[sing-box] LocalDNS rawQuery сбой: ${err.message ?: err.javaClass.simpleName}")
-                invokeDnsError(exchangeContext, 2) // SERVFAIL
+            callbacks?.onLog(LogLevel.WARN, "[sing-box] LocalDNS rawQuery сбой: ${err.message ?: err.javaClass.simpleName}")
+            RawDnsOutcome(succeeded = false, rcode = 2)
+        }
+    }
+
+    private fun deliverRawDnsOutcome(exchangeContext: Any, outcome: RawDnsOutcome) {
+        if (outcome.succeeded && outcome.answer != null) {
+            if (outcome.rcode == 0) {
+                runCatching {
+                    exchangeContext.javaClass.methods.firstOrNull {
+                        it.name == "rawSuccess" && it.parameterTypes.size == 1 && it.parameterTypes[0] == ByteArray::class.java
+                    }?.invoke(exchangeContext, outcome.answer)
+                }.onFailure {
+                    invokeDnsError(exchangeContext, 2)
+                }
+            } else {
+                invokeDnsError(exchangeContext, outcome.rcode)
             }
+        } else if (outcome.errno != null) {
+            invokeDnsErrno(exchangeContext, outcome.errno)
+        } else {
+            invokeDnsError(exchangeContext, outcome.rcode)
         }
     }
 
@@ -1905,7 +2040,8 @@ class AmneziaWgCoreEngine private constructor(
             var handshakeLogged = false
             var noHandshakeWarned = false
             var elapsedSec = 0
-            var awgStallSec = 0
+            var awgStallSinceElapsedMs = 0L
+            var awgStallTxAccum = 0L
             var awgReprotectedForStall = false
 
             while (running.get() && coroutineContext.isActive) {
@@ -1949,25 +2085,33 @@ class AmneziaWgCoreEngine private constructor(
                     )
                 }
 
-                // Background stall recovery for AmneziaWG: if handshake expired (> 180s) while TX climbs and RX is 0
+                // Wall-clock background stall recovery for AmneziaWG (immune to Doze delay stretching)
                 val rxDelta = (curRx - lastRx).coerceAtLeast(0L)
                 val txDelta = (curTx - lastTx).coerceAtLeast(0L)
                 if (config.settings.backgroundWatchdog && handshakeLogged) {
                     val nowEpochSec = System.currentTimeMillis() / 1000L
+                    val nowElapsed = android.os.SystemClock.elapsedRealtime()
                     val handshakeAgeSec = if (lastHandshakeSec > 0L) (nowEpochSec - lastHandshakeSec) else 0L
                     if (rxDelta > 0L) {
-                        awgStallSec = 0
+                        awgStallSinceElapsedMs = 0L
+                        awgStallTxAccum = 0L
                         awgReprotectedForStall = false
-                    } else if (txDelta > 0L && handshakeAgeSec > 180L) {
-                        awgStallSec++
-                        if (!awgReprotectedForStall && awgStallSec >= 20) {
+                    } else if (txDelta > 0L) {
+                        if (awgStallSinceElapsedMs == 0L) {
+                            awgStallSinceElapsedMs = nowElapsed
+                        }
+                        awgStallTxAccum += txDelta
+                        val stallElapsedMs = nowElapsed - awgStallSinceElapsedMs
+                        val rekeyExpired = handshakeAgeSec > 135L && stallElapsedMs >= 12_000L
+                        val silentNatDrop = awgStallTxAccum >= 2_048L && stallElapsedMs >= 20_000L
+                        if (!awgReprotectedForStall && (rekeyExpired || silentNatDrop)) {
                             awgReprotectedForStall = true
                             callbacks.onLog(
                                 LogLevel.WARN,
-                                "AmneziaWG: рукопожатие устарело (${handshakeAgeSec}с) без RX — обновление защиты UDP-сокетов…"
+                                "AmneziaWG: нет ответа RX (${stallElapsedMs / 1000L}с, рукопожатие ${handshakeAgeSec}с назад) — обновление защиты UDP-сокетов…"
                             )
                             protectActiveSockets(initializedClass, handle, protector)
-                        } else if (awgReprotectedForStall && awgStallSec >= 45) {
+                        } else if (awgReprotectedForStall && stallElapsedMs >= 35_000L) {
                             callbacks.onLog(
                                 LogLevel.WARN,
                                 "AmneziaWG: туннель не отвечает после простоя — перезапуск соединения…"
@@ -2002,7 +2146,7 @@ class AmneziaWgCoreEngine private constructor(
         }
     }
 
-    override suspend fun onNetworkChanged(hasNetwork: Boolean) {
+    override suspend fun onNetworkChanged(hasNetwork: Boolean, hardReset: Boolean) {
         if (!hasNetwork) return
         val handle = activeTunnelHandle
         val protector = activeProtector

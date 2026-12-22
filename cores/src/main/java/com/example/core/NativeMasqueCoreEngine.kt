@@ -685,16 +685,38 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
                     val statsJob = launch(Dispatchers.Default) {
                         var lastRx = 0L
                         var lastTx = 0L
+                        var stallSinceMs = 0L
+                        var stallTxAccum = 0L
                         while (isActive && running.get()) {
                             delay(1000L)
                             val curRx = rxBytes.get()
                             val curTx = txBytes.get()
+                            val rxRate = (curRx - lastRx).coerceAtLeast(0L)
+                            val txRate = (curTx - lastTx).coerceAtLeast(0L)
+                            if (config.settings.backgroundWatchdog && curRx > 0L) {
+                                val nowMs = android.os.SystemClock.elapsedRealtime()
+                                if (rxRate > 0L) {
+                                    stallSinceMs = 0L
+                                    stallTxAccum = 0L
+                                } else if (txRate > 0L) {
+                                    if (stallSinceMs == 0L) stallSinceMs = nowMs
+                                    stallTxAccum += txRate
+                                    if (nowMs - stallSinceMs >= 25_000L && stallTxAccum >= 2_048L) {
+                                        callbacks.onLog(
+                                            LogLevel.WARN,
+                                            "MASQUE HTTP/1.1: зависание канала в фоне — переподключение…"
+                                        )
+                                        closeActiveSocket()
+                                        break
+                                    }
+                                }
+                            }
                             callbacks.onStatsUpdated(
                                 TunnelTrafficStats(
                                     rxBytes = curRx,
                                     txBytes = curTx,
-                                    rxBytesPerSec = (curRx - lastRx).coerceAtLeast(0L),
-                                    txBytesPerSec = (curTx - lastTx).coerceAtLeast(0L),
+                                    rxBytesPerSec = rxRate,
+                                    txBytesPerSec = txRate,
                                     rxPackets = rxPackets.get(),
                                     txPackets = txPackets.get(),
                                     connectedSinceMs = connectedSince,
@@ -720,13 +742,15 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
         }
     }
 
-    override suspend fun onNetworkChanged(hasNetwork: Boolean) {
+    override suspend fun onNetworkChanged(hasNetwork: Boolean, hardReset: Boolean) {
         if (!running.get()) return
         if (!hasNetwork) return
         val h2 = activeHttp2
         if (h2 == null) {
-            // HTTP/1.1 Upgrade has no PING frame; force clean socket recycle on network switch
-            closeActiveSocket()
+            // HTTP/1.1 Upgrade has no PING frame; only recycle socket on hard physical interface switch
+            if (hardReset) {
+                closeActiveSocket()
+            }
             return
         }
         withContext(Dispatchers.IO) {

@@ -786,6 +786,7 @@ object CoreConfigGenerators {
                 if (settings.singBoxMuxEnabled && !has("flow")) {
                     put("multiplex", buildSingBoxMultiplex())
                 }
+                applyTcpKeepaliveDialFields(this)
             }
             VpnProtocol.AMNEZIA_WG, VpnProtocol.WIREGUARD -> buildSingBoxWireGuardOutbound(profile, meta, settings)
             VpnProtocol.VMESS -> JSONObject().apply {
@@ -803,6 +804,7 @@ object CoreConfigGenerators {
                 if (settings.singBoxMuxEnabled) {
                     put("multiplex", buildSingBoxMultiplex())
                 }
+                applyTcpKeepaliveDialFields(this)
             }
             VpnProtocol.TROJAN -> JSONObject().apply {
                 put("type", "trojan")
@@ -830,6 +832,7 @@ object CoreConfigGenerators {
                 if (settings.singBoxMuxEnabled) {
                     put("multiplex", buildSingBoxMultiplex())
                 }
+                applyTcpKeepaliveDialFields(this)
             }
             VpnProtocol.SHADOWSOCKS -> JSONObject().apply {
                 put("type", "shadowsocks")
@@ -841,6 +844,7 @@ object CoreConfigGenerators {
                 if (settings.singBoxMuxEnabled) {
                     put("multiplex", buildSingBoxMultiplex())
                 }
+                applyTcpKeepaliveDialFields(this)
             }
             VpnProtocol.SOCKS -> JSONObject().apply {
                 put("type", "socks")
@@ -849,6 +853,7 @@ object CoreConfigGenerators {
                 put("server_port", profile.serverPort)
                 if (profile.authUsername.isNotBlank()) put("username", profile.authUsername)
                 if (profile.authToken.isNotBlank()) put("password", profile.authToken)
+                applyTcpKeepaliveDialFields(this)
             }
             else -> JSONObject().apply {
                 put("type", profile.vpnProtocol.code)
@@ -951,6 +956,12 @@ object CoreConfigGenerators {
                 }
             })
         }
+    }
+
+    private fun applyTcpKeepaliveDialFields(outbound: JSONObject) {
+        if (!outbound.has("connect_timeout")) outbound.put("connect_timeout", "10s")
+        if (!outbound.has("tcp_keep_alive")) outbound.put("tcp_keep_alive", "30s")
+        if (!outbound.has("tcp_keep_alive_interval")) outbound.put("tcp_keep_alive_interval", "15s")
     }
 
     private fun buildSingBoxMultiplex(): JSONObject = JSONObject().apply {
@@ -1092,9 +1103,9 @@ object CoreConfigGenerators {
                     meta.optString("serviceName").ifBlank { rawPath.trimStart('/') }
                 ).trim()
                 if (svcName.isNotBlank()) put("service_name", svcName)
-                put("idle_timeout", "15s")
+                put("idle_timeout", "30s")
                 put("ping_timeout", "15s")
-                put("permit_without_stream", false)
+                put("permit_without_stream", true)
             }
             "xhttp", "splithttp" -> JSONObject().apply {
                 put("type", "xhttp")

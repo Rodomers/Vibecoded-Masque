@@ -109,11 +109,9 @@ class MasqueVpnService : VpnService() {
     private var screenOffElapsedMs: Long = 0L
 
     @Volatile
-    private var lastLinkSignature: String = ""
-
-    @Volatile
     private var lastNetworkRefreshElapsedMs: Long = 0L
 
+    private val perNetworkLinkSignature = java.util.concurrent.ConcurrentHashMap<Network, String>()
     private val networkReadySignal = MutableStateFlow(true)
     private val networkRegainCounter = MutableStateFlow(0L)
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -137,10 +135,12 @@ class MasqueVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_DISCONNECT -> {
+                VpnProcessIpc.writeUserWantsConnected(this, false)
                 stopVpnTunnel(exitProcessAfterStop = false)
                 return START_NOT_STICKY
             }
             ACTION_STOP_AND_EXIT -> {
+                VpnProcessIpc.writeUserWantsConnected(this, false)
                 stopVpnTunnel(exitProcessAfterStop = true)
                 return START_NOT_STICKY
             }
@@ -157,27 +157,74 @@ class MasqueVpnService : VpnService() {
                     subtitle = initialSubtitle
                 )
 
+                VpnProcessIpc.writeUserWantsConnected(this, true)
                 VpnCrashLoopGuard.resetProcessTrip()
                 startVpnTunnel()
-                return START_NOT_STICKY
+                return START_STICKY
+            }
+            ACTION_HEALTH_CHECK -> {
+                if (currentState == VpnConnectionState.CONNECTED &&
+                    userWantsConnected &&
+                    activeBackgroundWatchdog &&
+                    hasPhysicalInternetNow()
+                ) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastNetworkRefreshElapsedMs >= 20_000L) {
+                        triggerEngineNetworkRefresh(
+                            reason = "Возврат в приложение — проверка сетевого маршрута",
+                            hardReset = false
+                        )
+                    }
+                }
+                return if (userWantsConnected) START_STICKY else START_NOT_STICKY
             }
             null -> {
+                // System restarted `:vpn` after LMK/OEM background kill.
+                // Guard against native crash loops first, then restore automatically if user had VPN ON.
                 val crashedSummary = VpnCrashLoopGuard.consumeUncleanNativeCrash(this)
                 if (crashedSummary != null) {
+                    VpnProcessIpc.writeUserWantsConnected(this, false)
                     val msg = "Аварийное завершение нативного ядра $crashedSummary — автовосстановление отключено для защиты от циклического вылета."
                     reportLog(LogLevel.ERROR, msg)
                     reportState(VpnConnectionState.ERROR, currentProfileName, msg, serviceAlive = false)
-                } else {
-                    reportState(VpnConnectionState.DISCONNECTED, currentProfileName, null, serviceAlive = false)
+                    stopSelf()
+                    return START_NOT_STICKY
                 }
+                val wantsRestore = VpnProcessIpc.readUserWantsConnected(this)
+                val quickPayload = VpnProcessIpc.readStartPayload(this)
+                val vpnPrepared = runCatching { prepare(this) == null }.getOrDefault(false)
+                if (wantsRestore && quickPayload != null && vpnPrepared) {
+                    val initialProfileName = quickPayload.profile.name.ifBlank { getString(R.string.app_name) }
+                    startForegroundWithNotification(
+                        title = getString(R.string.notification_vpn_connecting, initialProfileName),
+                        subtitle = getString(R.string.notification_vpn_reconnecting, initialProfileName)
+                    )
+                    reportLog(
+                        LogLevel.WARN,
+                        "VPN-служба перезапущена системой в фоне — автоматическое восстановление туннеля…"
+                    )
+                    VpnCrashLoopGuard.resetProcessTrip()
+                    startVpnTunnel()
+                    return START_STICKY
+                }
+                reportState(VpnConnectionState.DISCONNECTED, currentProfileName, null, serviceAlive = false)
                 stopSelf()
                 return START_NOT_STICKY
             }
-            else -> return START_NOT_STICKY
+            else -> return if (userWantsConnected) START_STICKY else START_NOT_STICKY
         }
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep VPN alive when the user swipes the app away from Recents!
+        if (userWantsConnected) {
+            reportLog(LogLevel.INFO, "Приложение свернуто/закрыто из списка задач — VPN продолжает работу в фоне")
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onRevoke() {
+        VpnProcessIpc.writeUserWantsConnected(this, false)
         reportLog(LogLevel.WARN, "Системное разрешение VPN отозвано")
         stopVpnTunnel(exitProcessAfterStop = false)
         super.onRevoke()
@@ -357,6 +404,9 @@ class MasqueVpnService : VpnService() {
 
                 var lastErrorMessage: String? = null
                 var wasConnectedInAttempt = false
+                // Acquire a short bounded wake lock ONLY for handshake establishment so CPU stays awake
+                // during TLS/QUIC/WG negotiation in Doze, then release immediately once connected or failed.
+                var handshakeWakeLock: PowerManager.WakeLock? = acquireShortWakeLock("handshake", 15_000L)
 
                 val callbacks = object : CoreEventCallbacks {
                     override fun onLog(level: LogLevel, message: String) {
@@ -378,6 +428,8 @@ class MasqueVpnService : VpnService() {
                     override fun onConnected(activeTransport: String, assignedIp: String) {
                         wasConnectedInAttempt = true
                         attempt = 0
+                        releaseWakeLockQuietly(handshakeWakeLock)
+                        handshakeWakeLock = null
                         VpnCrashLoopGuard.clearInFlight(this@MasqueVpnService)
                         reportState(VpnConnectionState.CONNECTED, curProfile.name, null, serviceAlive = true)
                         reportLog(
@@ -395,6 +447,7 @@ class MasqueVpnService : VpnService() {
                         lastErrorMessage = message
                         reportLog(LogLevel.ERROR, message)
                         if (!curSettings.autoReconnect || isFatalNonRetryableError(message)) {
+                            VpnProcessIpc.writeUserWantsConnected(this@MasqueVpnService, false)
                             reportState(VpnConnectionState.ERROR, curProfile.name, message, serviceAlive = false)
                         }
                     }
@@ -415,6 +468,8 @@ class MasqueVpnService : VpnService() {
                     lastErrorMessage = msg
                     reportLog(LogLevel.ERROR, "Сбой цикла туннеля: $msg")
                 } finally {
+                    releaseWakeLockQuietly(handshakeWakeLock)
+                    handshakeWakeLock = null
                     VpnCrashLoopGuard.clearInFlight(this@MasqueVpnService)
                     closeTunInterface()
                 }
@@ -423,6 +478,7 @@ class MasqueVpnService : VpnService() {
 
                 val fatal = lastErrorMessage?.let(::isFatalNonRetryableError) == true
                 if (!curSettings.autoReconnect || fatal) {
+                    VpnProcessIpc.writeUserWantsConnected(this@MasqueVpnService, false)
                     if (lastErrorMessage != null) {
                         reportState(VpnConnectionState.ERROR, curProfile.name, lastErrorMessage, serviceAlive = false)
                     } else {
@@ -566,14 +622,37 @@ class MasqueVpnService : VpnService() {
         return runCatching { pm.isInteractive }.getOrDefault(true)
     }
 
-    private fun triggerEngineNetworkRefresh(reason: String) {
+    private fun acquireShortWakeLock(tagSuffix: String, timeoutMs: Long): PowerManager.WakeLock? {
+        return runCatching {
+            val pm = getSystemService(PowerManager::class.java) ?: return@runCatching null
+            pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VbPN:$tagSuffix").apply {
+                setReferenceCounted(false)
+                acquire(timeoutMs.coerceIn(2_000L, 20_000L))
+            }
+        }.getOrNull()
+    }
+
+    private fun releaseWakeLockQuietly(wakeLock: PowerManager.WakeLock?) {
+        if (wakeLock == null) return
+        runCatching {
+            if (wakeLock.isHeld) wakeLock.release()
+        }
+    }
+
+    private fun triggerEngineNetworkRefresh(reason: String, hardReset: Boolean) {
         if (currentState != VpnConnectionState.CONNECTED || !userWantsConnected) return
         val now = SystemClock.elapsedRealtime()
-        if (now - lastNetworkRefreshElapsedMs < 2_500L) return
+        val minCooldownMs = if (hardReset) 2_000L else 5_000L
+        if (now - lastNetworkRefreshElapsedMs < minCooldownMs) return
         lastNetworkRefreshElapsedMs = now
         reportLog(LogLevel.INFO, reason)
         serviceScope.launch {
-            runCatching { coreEngine.onNetworkChanged(hasNetwork = true) }
+            val wl = acquireShortWakeLock("net_refresh", 8_000L)
+            try {
+                runCatching { coreEngine.onNetworkChanged(hasNetwork = true, hardReset = hardReset) }
+            } finally {
+                releaseWakeLockQuietly(wl)
+            }
         }
     }
 
@@ -591,7 +670,11 @@ class MasqueVpnService : VpnService() {
                             false
                         }
                         if (!isIdle && activeBackgroundWatchdog && hasPhysicalInternetNow()) {
-                            triggerEngineNetworkRefresh("Выход из Doze-режима — обновление сетевых сокетов туннеля")
+                            // Soft refresh: flush route/DNS cache without tearing down live healthy connections
+                            triggerEngineNetworkRefresh(
+                                reason = "Выход из Doze-режима — мягкое обновление маршрута туннеля",
+                                hardReset = false
+                            )
                         }
                     }
                     Intent.ACTION_SCREEN_OFF -> {
@@ -601,8 +684,11 @@ class MasqueVpnService : VpnService() {
                         val offSince = screenOffElapsedMs
                         screenOffElapsedMs = 0L
                         val sleptMs = if (offSince > 0L) SystemClock.elapsedRealtime() - offSince else 0L
-                        if (sleptMs >= 45_000L && activeBackgroundWatchdog && hasPhysicalInternetNow()) {
-                            triggerEngineNetworkRefresh("Пробуждение после фонового простоя — проверка и обновление канала")
+                        if (sleptMs >= 30_000L && activeBackgroundWatchdog && hasPhysicalInternetNow()) {
+                            triggerEngineNetworkRefresh(
+                                reason = "Пробуждение после фонового простоя — проверка маршрута",
+                                hardReset = false
+                            )
                         }
                     }
                 }
@@ -632,9 +718,48 @@ class MasqueVpnService : VpnService() {
         runCatching { unregisterReceiver(rec) }
     }
 
+    @Suppress("DEPRECATION")
+    private fun findBestPhysicalNetwork(cm: ConnectivityManager): Network? {
+        return runCatching {
+            var bestNet: Network? = null
+            var bestScore = -1
+            for (net in cm.allNetworks.orEmpty()) {
+                val caps = cm.getNetworkCapabilities(net) ?: continue
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) continue
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+                val lp = cm.getLinkProperties(net)
+                val ifName = lp?.interfaceName.orEmpty()
+                if (ifName.startsWith("tun", ignoreCase = true)) continue
+                val score = VpnProcessIpc.rankPhysicalNetwork(
+                    validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                    isEthernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
+                    isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+                    isCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                )
+                if (score > bestScore) {
+                    bestScore = score
+                    bestNet = net
+                }
+            }
+            bestNet
+        }.getOrNull()
+    }
+
+    private fun computeLinkSignature(lp: LinkProperties): String {
+        val ips = lp.linkAddresses.mapNotNull { it.address?.hostAddress }
+        val dns = lp.dnsServers.mapNotNull { it.hostAddress }
+        return VpnProcessIpc.computeStableLinkSignature(lp.interfaceName, ips, dns)
+    }
+
     private fun registerNetworkMonitor() {
         unregisterNetworkMonitor()
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        currentActiveNetwork = findBestPhysicalNetwork(cm)
+        currentActiveNetwork?.let { net ->
+            cm.getLinkProperties(net)?.let { lp ->
+                perNetworkLinkSignature[net] = computeLinkSignature(lp)
+            }
+        }
         networkReadySignal.value = hasPhysicalInternetNow()
 
         val request = NetworkRequest.Builder()
@@ -645,7 +770,8 @@ class MasqueVpnService : VpnService() {
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 val previous = currentActiveNetwork
-                currentActiveNetwork = network
+                val best = findBestPhysicalNetwork(cm) ?: network
+                currentActiveNetwork = best
                 val wasOffline = !networkReadySignal.value
                 networkReadySignal.value = true
                 networkRegainCounter.value = networkRegainCounter.value + 1L
@@ -656,33 +782,58 @@ class MasqueVpnService : VpnService() {
                     runCatching { setUnderlyingNetworks(null) }
                 }
 
-                if (wasOffline || (previous != null && previous != network)) {
+                // Only refresh if we came back from offline OR the primary physical network genuinely switched
+                // (ignore standby secondary networks appearing while Wi-Fi remains primary!).
+                if (wasOffline || (previous != null && previous != best)) {
                     val eventMsg = if (wasOffline) {
                         "Сеть восстановлена — мгновенное обновление маршрута без отключения VPN"
                     } else {
                         "Смена сети (Wi-Fi ↔ LTE) — плавное переключение без разрыва TUN"
                     }
-                    triggerEngineNetworkRefresh(eventMsg)
+                    triggerEngineNetworkRefresh(eventMsg, hardReset = true)
+                }
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                if (!networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return
+                val previous = currentActiveNetwork
+                val best = findBestPhysicalNetwork(cm) ?: return
+                if (previous != null && best != previous) {
+                    currentActiveNetwork = best
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+                        runCatching { setUnderlyingNetworks(null) }
+                    }
+                    triggerEngineNetworkRefresh(
+                        reason = "Переключение приоритетной сети — обновление маршрута туннеля",
+                        hardReset = true
+                    )
                 }
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                val sig = "${linkProperties.interfaceName}|${linkProperties.linkAddresses.joinToString(",")}|${linkProperties.dnsServers.joinToString(",")}"
-                val prevSig = lastLinkSignature
-                lastLinkSignature = sig
-                if (prevSig.isNotBlank() && prevSig != sig && hasPhysicalInternetNow()) {
-                    triggerEngineNetworkRefresh("Обновление IP/DNS интерфейса (${linkProperties.interfaceName ?: "net"}) — сброс устаревших сокетов")
+                val sig = computeLinkSignature(linkProperties)
+                val prevSig = perNetworkLinkSignature.put(network, sig)
+                // Ignore secondary/standby interfaces completely; only react if PRIMARY interface IP/DNS changed
+                val primary = currentActiveNetwork ?: findBestPhysicalNetwork(cm)
+                if (primary != null && network != primary) return
+                if (prevSig != null && prevSig.isNotBlank() && prevSig != sig && hasPhysicalInternetNow()) {
+                    // Soft refresh only: IP/DNS refresh on the same interface should NOT tear down healthy sockets
+                    triggerEngineNetworkRefresh(
+                        reason = "Обновление IP/DNS интерфейса (${linkProperties.interfaceName ?: "net"}) — мягкое обновление маршрута",
+                        hardReset = false
+                    )
                 }
             }
 
             override fun onLost(network: Network) {
-                if (currentActiveNetwork == network) {
-                    currentActiveNetwork = null
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
-                        runCatching { setUnderlyingNetworks(null) }
-                    }
+                perNetworkLinkSignature.remove(network)
+                val previous = currentActiveNetwork
+                val nextBest = findBestPhysicalNetwork(cm)
+                currentActiveNetwork = nextBest
+                if (previous == network && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+                    runCatching { setUnderlyingNetworks(null) }
                 }
-                val stillOnline = hasPhysicalInternetNow()
+                val stillOnline = nextBest != null || hasPhysicalInternetNow()
                 networkReadySignal.value = stillOnline
                 if (!stillOnline && userWantsConnected) {
                     reportLog(
@@ -695,8 +846,11 @@ class MasqueVpnService : VpnService() {
                         subtitle = getString(R.string.notification_vpn_waiting_network),
                         force = true
                     )
-                } else if (stillOnline && userWantsConnected) {
-                    triggerEngineNetworkRefresh("Переключение на резервную сеть — обновление маршрута туннеля")
+                } else if (stillOnline && userWantsConnected && previous == network && nextBest != null) {
+                    triggerEngineNetworkRefresh(
+                        reason = "Переключение на резервную сеть — обновление маршрута туннеля",
+                        hardReset = true
+                    )
                 }
             }
         }
@@ -708,7 +862,7 @@ class MasqueVpnService : VpnService() {
     private fun unregisterNetworkMonitor() {
         val cb = networkCallback ?: return
         networkCallback = null
-        lastLinkSignature = ""
+        perNetworkLinkSignature.clear()
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
         runCatching { cm.unregisterNetworkCallback(cb) }
     }
@@ -919,6 +1073,8 @@ class MasqueVpnService : VpnService() {
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .addAction(0, getString(R.string.notification_action_disconnect), disconnectIntent)
             .build()
@@ -969,7 +1125,16 @@ class MasqueVpnService : VpnService() {
         const val ACTION_DISCONNECT = "com.example.vpn.ACTION_DISCONNECT"
         const val ACTION_RECONNECT = "com.example.vpn.ACTION_RECONNECT"
         const val ACTION_STOP_AND_EXIT = "com.example.vpn.ACTION_STOP_AND_EXIT"
+        const val ACTION_HEALTH_CHECK = "com.example.vpn.ACTION_HEALTH_CHECK"
         const val EXTRA_PROFILE_ID = "extra_profile_id"
+
+        fun requestHealthCheckIfAlive(context: Context) {
+            if (!VpnProcessIpc.isVpnProcessAlive(context)) return
+            val intent = Intent(context, MasqueVpnService::class.java).apply {
+                action = ACTION_HEALTH_CHECK
+            }
+            runCatching { context.startService(intent) }
+        }
 
         fun startConnect(context: Context, profileId: Long) {
             val intent = Intent(context, MasqueVpnService::class.java).apply {
@@ -992,6 +1157,7 @@ class MasqueVpnService : VpnService() {
         }
 
         fun startDisconnect(context: Context) {
+            VpnProcessIpc.writeUserWantsConnected(context, false)
             if (!VpnProcessIpc.isVpnProcessAlive(context) && !VpnRuntimeState.isServiceAlive()) {
                 VpnRuntimeState.forceResetToDisconnected()
                 return

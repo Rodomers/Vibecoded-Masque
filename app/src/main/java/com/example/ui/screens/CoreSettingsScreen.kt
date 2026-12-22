@@ -58,6 +58,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -68,6 +69,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.util.BatteryOptimizationHelper
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -129,6 +134,21 @@ fun CoreSettingsScreen(
     }
     var mtuSlider by remember(uiState.coreSettings.mtu) {
         mutableFloatStateOf(uiState.coreSettings.mtu.toFloat())
+    }
+
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var batteryUnrestricted by remember {
+        mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context))
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                batteryUnrestricted = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(Unit) {
@@ -656,6 +676,64 @@ fun CoreSettingsScreen(
                                 checked = uiState.coreSettings.autoStartOnBoot,
                                 onCheckedChange = onAutoStartOnBootChanged
                             )
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = if (batteryUnrestricted) {
+                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+                                } else {
+                                    MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("battery_optimization_card")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (batteryUnrestricted) Icons.Filled.CheckCircle else Icons.Filled.WarningAmber,
+                                        contentDescription = null,
+                                        tint = if (batteryUnrestricted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = if (batteryUnrestricted) {
+                                                "Фоновая работа: без ограничений"
+                                            } else {
+                                                "Оптимизация батареи ограничивает фон"
+                                            },
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = if (batteryUnrestricted) {
+                                                "Система не усыпляет и не выгружает VPN-процесс в фоне"
+                                            } else {
+                                                "Выберите «Не ограничивать» для VbPN, чтобы Android не замедлял и не отключал VPN в фоне"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (!batteryUnrestricted) {
+                                        FilledTonalButton(
+                                            onClick = { BatteryOptimizationHelper.openBatteryOptimizationSettings(context) },
+                                            modifier = Modifier.testTag("open_battery_settings_button")
+                                        ) {
+                                            Text("Настроить")
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

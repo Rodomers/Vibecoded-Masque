@@ -239,6 +239,9 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
 
     fun reconcileServiceState() {
         VpnRuntimeState.reconcileIfServiceDead()
+        if (VpnRuntimeState.connectionState.value == VpnConnectionState.CONNECTED) {
+            com.example.vpn.MasqueVpnService.requestHealthCheckIfAlive(app)
+        }
         val latestCrash = CrashReportStore.readCrashReport(app)
         if (latestCrash != _lastCrashReport.value) {
             _lastCrashReport.value = latestCrash

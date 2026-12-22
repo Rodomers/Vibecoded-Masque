@@ -72,11 +72,12 @@ interface MasqueCoreEngine {
     suspend fun stopTunnel()
 
     /**
-     * Called when Android physical connectivity changes (Wi-Fi <-> LTE or regain after drop).
-     * Cores that support seamless network roaming (sing-box resetNetwork, AmneziaWG socket re-protect)
-     * recover instantaneously without tearing down the TUN interface.
+     * Called when Android physical connectivity changes (Wi-Fi <-> LTE or regain after drop)
+     * or when waking from Doze/idle.
+     * When [hardReset] is `false`, cores should only refresh interface/DNS caches without
+     * forcibly closing healthy open connections.
      */
-    suspend fun onNetworkChanged(hasNetwork: Boolean) {}
+    suspend fun onNetworkChanged(hasNetwork: Boolean, hardReset: Boolean = true) {}
 
     suspend fun probeLatency(profile: VpnProfileSpec): Long?
 }
@@ -286,8 +287,8 @@ class HybridMasqueCoreEngine(
         }
     }
 
-    override suspend fun onNetworkChanged(hasNetwork: Boolean) {
-        runCatching { activeDelegate?.onNetworkChanged(hasNetwork) }
+    override suspend fun onNetworkChanged(hasNetwork: Boolean, hardReset: Boolean) {
+        runCatching { activeDelegate?.onNetworkChanged(hasNetwork, hardReset) }
     }
 
     override suspend fun probeLatency(profile: VpnProfileSpec): Long? {

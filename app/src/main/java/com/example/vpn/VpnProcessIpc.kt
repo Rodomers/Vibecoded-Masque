@@ -57,6 +57,7 @@ object VpnProcessIpc {
 
     private const val PAYLOAD_FILE_NAME = "vpn_start_payload.json"
     private const val SNAPSHOT_FILE_NAME = "vpn_runtime_snapshot.json"
+    private const val DESIRED_STATE_FILE_NAME = "vpn_desired_state.json"
 
     data class StartPayload(
         val profileId: Long,
@@ -209,6 +210,67 @@ object VpnProcessIpc {
                 updatedAtMs = obj.optLong("updatedAtMs", 0L)
             )
         }.getOrNull()
+    }
+
+    fun writeUserWantsConnected(context: Context, wantsConnected: Boolean) {
+        runCatching {
+            val json = JSONObject().apply {
+                put("wantsConnected", wantsConnected)
+                put("updatedAtMs", System.currentTimeMillis())
+            }
+            writeAtomic(File(context.applicationContext.filesDir, DESIRED_STATE_FILE_NAME), json.toString())
+        }
+    }
+
+    fun readUserWantsConnected(context: Context): Boolean {
+        return runCatching {
+            val file = File(context.applicationContext.filesDir, DESIRED_STATE_FILE_NAME)
+            if (!file.isFile) return@runCatching false
+            JSONObject(file.readText(Charsets.UTF_8)).optBoolean("wantsConnected", false)
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Deterministic priority score for selecting the primary physical network when multiple
+     * non-VPN interfaces (e.g., Wi-Fi + standby cellular) are active simultaneously.
+     */
+    fun rankPhysicalNetwork(
+        validated: Boolean,
+        isEthernet: Boolean,
+        isWifi: Boolean,
+        isCellular: Boolean
+    ): Int {
+        val base = when {
+            isEthernet -> 40
+            isWifi -> 30
+            isCellular -> 20
+            else -> 10
+        }
+        return if (validated) base * 10 else base
+    }
+
+    /**
+     * Builds a stable link signature from interface name, non-link-local IP addresses, and DNS servers.
+     * Excludes link-local IPv6 (`fe80::`) and normalizes order so routine Android IPv6 RA / DHCP
+     * lifetime refreshes never trigger spurious tunnel socket teardowns.
+     */
+    fun computeStableLinkSignature(
+        interfaceName: String?,
+        ipAddresses: Collection<String>,
+        dnsAddresses: Collection<String>
+    ): String {
+        val iface = interfaceName?.trim().orEmpty()
+        val stableIps = ipAddresses
+            .map { it.trim().substringBefore('%') }
+            .filter { it.isNotBlank() && !it.startsWith("fe80:", ignoreCase = true) }
+            .distinct()
+            .sorted()
+        val stableDns = dnsAddresses
+            .map { it.trim().substringBefore('%') }
+            .filter { it.isNotBlank() && !it.startsWith("fe80:", ignoreCase = true) }
+            .distinct()
+            .sorted()
+        return "$iface|${stableIps.joinToString(",")}|${stableDns.joinToString(",")}"
     }
 
     fun broadcastState(
