@@ -98,6 +98,32 @@ object VpnConnectionLauncher {
         }
     }
 
+    /**
+     * Rewrites `vpn_start_payload.json` with the latest DataStore/Room settings without interrupting
+     * an active tunnel, so any background auto-reconnect or service restore picks up new settings.
+     */
+    fun syncStartPayloadOnDisk(context: Context) {
+        val appContext = context.applicationContext
+        val app = appContext as? MasqueVpnApp ?: return
+        launcherScope.launch {
+            val repository = app.repository
+            val profile = repository.getActiveProfileNow() ?: return@launch
+            val settings = repository.getCoreSettingsNow()
+            val splitMode = repository.getSplitTunnelModeNow()
+            val splitPackages = repository.getSelectedSplitPackagesNow()
+            VpnProcessIpc.writeStartPayload(
+                appContext,
+                VpnProcessIpc.StartPayload(
+                    profileId = profile.id,
+                    profile = profile.toCoreProfile(),
+                    settings = settings,
+                    splitMode = splitMode,
+                    splitPackages = splitPackages
+                )
+            )
+        }
+    }
+
     fun stopDisconnect(context: Context) {
         val appContext = context.applicationContext
         activeLaunchJob?.cancel()

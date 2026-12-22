@@ -250,6 +250,23 @@ object VpnProcessIpc {
     }
 
     /**
+     * Stability hysteresis when multiple physical networks coexist (e.g., Wi-Fi + standby Cellular).
+     * Prevents transient `NET_CAPABILITY_VALIDATED` flickers on Wi-Fi during Doze/background probes
+     * from switching primary network to Cellular and tearing down active VPN sockets.
+     */
+    fun shouldSwitchPrimaryNetwork(
+        currentAlive: Boolean,
+        currentTransportTier: Int,
+        candidateTransportTier: Int,
+        candidateValidated: Boolean
+    ): Boolean = com.example.core.SingBoxLibboxCoreEngine.shouldSwitchPrimaryNetwork(
+        currentAlive = currentAlive,
+        currentTransportTier = currentTransportTier,
+        candidateTransportTier = candidateTransportTier,
+        candidateValidated = candidateValidated
+    )
+
+    /**
      * Builds a stable link signature from interface name, non-link-local IP addresses, and DNS servers.
      * Excludes link-local IPv6 (`fe80::`) and normalizes order so routine Android IPv6 RA / DHCP
      * lifetime refreshes never trigger spurious tunnel socket teardowns.

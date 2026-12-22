@@ -117,7 +117,7 @@ enum class SingBoxTunStack(val code: String, val label: String) {
 
     companion object {
         fun fromCode(code: String?): SingBoxTunStack =
-            entries.firstOrNull { it.code.equals(code?.trim(), ignoreCase = true) } ?: GVISOR
+            entries.firstOrNull { it.code.equals(code?.trim(), ignoreCase = true) } ?: MIXED
     }
 }
 
@@ -160,7 +160,7 @@ data class CoreSettings(
     val masqueKeepaliveSec: Int = 20,
 
     // sing-box-specific settings
-    val singBoxTunStack: SingBoxTunStack = SingBoxTunStack.GVISOR,
+    val singBoxTunStack: SingBoxTunStack = SingBoxTunStack.MIXED,
     val singBoxStrictRoute: Boolean = false,
     val singBoxSniffing: Boolean = true,
     val singBoxLogLevel: SingBoxLogLevel = SingBoxLogLevel.WARN,

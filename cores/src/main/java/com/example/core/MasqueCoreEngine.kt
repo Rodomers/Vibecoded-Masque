@@ -271,6 +271,56 @@ class HybridMasqueCoreEngine(
             callbacks.onError(decision.errorMessage ?: buildMissingCoreErrorMessage(config.profile.vpnProtocol))
             return
         }
+
+        // If user selected sing-box for MASQUE, intercept startup-only unsupported-endpoint errors
+        // (e.g. a libbox.aar compiled without masque-client) and seamlessly fall back to Built-in MASQUE.
+        val allowSingBoxMasqueFallback = config.profile.vpnProtocol == VpnProtocol.MASQUE &&
+            selected === singBoxEngine
+        if (allowSingBoxMasqueFallback) {
+            var connectedViaSingBox = false
+            var unsupportedMasqueReason: String? = null
+            val interceptingCallbacks = object : CoreEventCallbacks {
+                override fun onLog(level: LogLevel, message: String) = callbacks.onLog(level, message)
+                override fun onStatsUpdated(stats: TunnelTrafficStats) = callbacks.onStatsUpdated(stats)
+                override fun onConnected(activeTransport: String, assignedIp: String) {
+                    connectedViaSingBox = true
+                    callbacks.onConnected(activeTransport, assignedIp)
+                }
+                override fun onError(message: String) {
+                    val lower = message.lowercase()
+                    val isUnsupportedMasque = !connectedViaSingBox && (
+                        lower.contains("unknown endpoint type") ||
+                            lower.contains("masque-client") && (lower.contains("unknown") || lower.contains("not supported") || lower.contains("not found"))
+                        )
+                    if (isUnsupportedMasque) {
+                        unsupportedMasqueReason = message
+                    } else {
+                        callbacks.onError(message)
+                    }
+                }
+            }
+            activeDelegate = selected
+            try {
+                selected.startTunnel(tunFactory, config, protector, interceptingCallbacks)
+            } finally {
+                activeDelegate = null
+            }
+            val fallbackReason = unsupportedMasqueReason
+            if (fallbackReason != null) {
+                callbacks.onLog(
+                    LogLevel.WARN,
+                    "Текущий libbox.aar не поддерживает masque-client ($fallbackReason) — автопереход на встроенное ядро MASQUE ${http2Engine.engineInfo.version}…"
+                )
+                activeDelegate = http2Engine
+                try {
+                    http2Engine.startTunnel(tunFactory, config, protector, callbacks)
+                } finally {
+                    activeDelegate = null
+                }
+            }
+            return
+        }
+
         activeDelegate = selected
         try {
             selected.startTunnel(tunFactory, config, protector, callbacks)

@@ -13,6 +13,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -45,15 +47,16 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
 
     override val engineInfo: CoreEngineInfo = CoreEngineInfo(
         engineName = "Built-in MASQUE RFC 9484 Engine",
-        version = "2.1.0-h2",
-        protocolSpec = "RFC 9484 CONNECT-IP · HTTP/2 RFC 8441 + HTTP/1.1 Upgrade + Capsule RFC 9297",
+        version = "2.2.0-h2",
+        protocolSpec = "RFC 9484 CONNECT-IP · HTTP/2 Coalesced Writer + HTTP/1.1 Upgrade + Capsule RFC 9297",
         isExternalGomobileAar = false,
         abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a",
         capabilities = listOf(
             "HTTP/2 Extended CONNECT-IP",
+            "HTTP/2 Coalesced Async Writer",
             "HTTP/1.1 Upgrade Fallback",
             "IPv4/IPv6 ADDRESS_ASSIGN",
-            "PING RTT Watchdog",
+            "PING & Write-Stall Watchdog",
             "mTLS",
             "RFC 9484"
         )
@@ -378,8 +381,15 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
         }
 
         val connectedSince = System.currentTimeMillis()
-        val transportLabel = "MASQUE 2.1 · HTTP/2 CONNECT-IP"
+        val transportLabel = "MASQUE 2.2 · HTTP/2 CONNECT-IP"
         callbacks.onConnected(transportLabel, finalIpv4)
+
+        h2.startAsyncWriter { writeErr ->
+            if (running.get()) {
+                callbacks.onLog(LogLevel.WARN, "Поток записи HTTP/2 прерван: ${writeErr.message}")
+                closeActiveSocket()
+            }
+        }
 
         try {
             coroutineScope {
@@ -470,9 +480,26 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
 
                     val keepaliveIntervalMs = (config.settings.masqueKeepaliveSec.coerceIn(10, 120)) * 1_000L
                     val keepaliveJob = launch(Dispatchers.IO) {
+                        var elapsedSincePingMs = 0L
                         while (isActive && running.get()) {
-                            delay(keepaliveIntervalMs)
-                            val pingSentAt = System.currentTimeMillis()
+                            delay(2_000L)
+                            if (!running.get()) break
+                            // Detect dead TCP send buffer stalls immediately without touching writeLock
+                            if (config.settings.backgroundWatchdog &&
+                                (h2.hasWriterError() || h2.currentWriteStallDurationMs() >= 10_000L)
+                            ) {
+                                callbacks.onLog(
+                                    LogLevel.WARN,
+                                    "MASQUE: зависание буфера отправки TCP (${h2.currentWriteStallDurationMs() / 1000L}с) — перезапуск канала…"
+                                )
+                                closeActiveSocket()
+                                break
+                            }
+                            elapsedSincePingMs += 2_000L
+                            if (elapsedSincePingMs < keepaliveIntervalMs) continue
+                            elapsedSincePingMs = 0L
+
+                            val pingSentMono = System.nanoTime() / 1_000_000L
                             try {
                                 h2.sendPing()
                             } catch (_: IOException) {
@@ -480,14 +507,18 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
                                 break
                             }
                             if (config.settings.backgroundWatchdog) {
-                                // Wait up to 10s for a PING ACK (or fresh server frame) to prove the TCP link is alive
+                                // Wait up to 10s (monotonic) for a PING ACK or fresh server frame
                                 var acked = false
-                                repeat(20) {
+                                val deadlineMono = pingSentMono + 10_000L
+                                while (isActive && running.get() && (System.nanoTime() / 1_000_000L) < deadlineMono) {
                                     delay(500L)
                                     if (!running.get()) return@launch
-                                    if (h2.lastPingAckTimestampMs >= pingSentAt || h2.lastActivityTimestampMs >= pingSentAt) {
+                                    if (h2.hasWriterError() || h2.currentWriteStallDurationMs() >= 10_000L) {
+                                        break
+                                    }
+                                    if (h2.lastPingAckElapsedMsValue >= pingSentMono || h2.lastActivityElapsedMs >= pingSentMono) {
                                         acked = true
-                                        return@repeat
+                                        break
                                     }
                                 }
                                 if (!acked && running.get()) {
@@ -539,6 +570,7 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
             if (running.get()) {
                 h2.sendGoAway()
             }
+            h2.stopAsyncWriter()
             activeHttp2 = null
             closeActiveSocket()
             running.set(false)
@@ -610,7 +642,7 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
         }
 
         val connectedSince = System.currentTimeMillis()
-        val transportLabel = "MASQUE 2.1 · HTTP/1.1 Upgrade"
+        val transportLabel = "MASQUE 2.2 · HTTP/1.1 Upgrade"
         callbacks.onConnected(transportLabel, assignedIp)
 
         try {
@@ -618,8 +650,8 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
                 activeTunnelJob = launch {
                     val tunIn = FileInputStream(tunInterface.fileDescriptor)
                     val tunOut = FileOutputStream(tunInterface.fileDescriptor)
-                    val netOut = sslSocket.outputStream
-                    val netIn = sslSocket.inputStream
+                    val netOut = BufferedOutputStream(sslSocket.outputStream, 65_536)
+                    val netIn = BufferedInputStream(sslSocket.inputStream, 65_536)
 
                     val uplinkJob = launch(Dispatchers.IO) {
                         val buffer = ByteArray(config.settings.mtu.coerceAtLeast(1500) + 128)
@@ -754,7 +786,7 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
             return
         }
         withContext(Dispatchers.IO) {
-            val probeStart = System.currentTimeMillis()
+            val probeStartMono = System.nanoTime() / 1_000_000L
             val sent = runCatching {
                 h2.sendPing()
                 true
@@ -763,11 +795,18 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
                 closeActiveSocket()
                 return@withContext
             }
-            // Wait up to 4 seconds for PING ACK on the new network; if dead, recycle socket cleanly
-            repeat(16) {
+            // Wait up to 4 seconds (monotonic) for PING ACK on the new network; if dead, recycle socket cleanly
+            val deadlineMono = probeStartMono + 4_000L
+            while ((System.nanoTime() / 1_000_000L) < deadlineMono) {
                 delay(250L)
                 if (!running.get() || activeHttp2 !== h2) return@withContext
-                if (h2.lastPingAckTimestampMs >= probeStart || h2.lastActivityTimestampMs >= probeStart) return@withContext
+                if (h2.hasWriterError()) {
+                    closeActiveSocket()
+                    return@withContext
+                }
+                if (h2.lastPingAckElapsedMsValue >= probeStartMono || h2.lastActivityElapsedMs >= probeStartMono) {
+                    return@withContext
+                }
             }
             if (running.get() && activeHttp2 === h2) {
                 closeActiveSocket()
@@ -810,6 +849,9 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
                 if (!protector.protectTcp(rawSocket)) {
                     callbacks.onLog(LogLevel.WARN, "VpnService.protect() вернул false для сокета управления")
                 }
+                // Size TCP receive/send buffers BEFORE connect() so TCP window scaling negotiates high BDP windows
+                runCatching { rawSocket.receiveBufferSize = 512 * 1024 }
+                runCatching { rawSocket.sendBufferSize = 512 * 1024 }
                 rawSocket.soTimeout = 15_000
                 rawSocket.tcpNoDelay = true
                 rawSocket.keepAlive = true

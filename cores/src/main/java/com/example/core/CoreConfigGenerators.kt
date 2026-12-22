@@ -896,10 +896,17 @@ object CoreConfigGenerators {
             .map { it.trim() }
             .filter { it.isNotBlank() }
 
+        // IMPORTANT: In AUTO mode (HTTP/3 with fallback to HTTP/2), never force an h3-only ALPN list
+        // into TLS — doing so breaks TLS over TCP when sing-box falls back from QUIC to HTTP/2!
+        // sing-box masque-client negotiates h3/h2 ALPN automatically per transport when omitted.
         val effectiveAlpn = when (effectiveTransport) {
             TransportMode.QUIC_H3 -> listOf("h3")
             TransportMode.TCP_H2 -> listOf("h2")
-            TransportMode.AUTO -> configuredAlpn
+            TransportMode.AUTO -> configuredAlpn.filterNot {
+                it.equals("h3", ignoreCase = true) ||
+                    it.equals("h2", ignoreCase = true) ||
+                    it.equals("http/1.1", ignoreCase = true)
+            }
         }
 
         return JSONObject().apply {
@@ -925,8 +932,6 @@ object CoreConfigGenerators {
             put("path", profile.connectIpPath.ifBlank { "/.well-known/masque/ip/*/*/" })
             put("version", httpVersion)
             put("disable_version_fallback", disableFallback)
-            put("http2_connect_mode", "extended")
-            put("capsule_include_context_id", true)
             put("mtu", resolveEffectiveMtu(profile, settings))
 
             val addresses = JSONArray().apply {
@@ -956,6 +961,28 @@ object CoreConfigGenerators {
                 }
             })
         }
+    }
+
+    /**
+     * Strips optional sing-box 1.15.0 `masque-client` fields (`http2_connect_mode`,
+     * `capsule_include_context_id`, `disable_version_fallback`, `protocol`) if a pre-release
+     * `libbox.aar` rejects them with `unknown field`.
+     */
+    fun buildMinimalSingBoxMasqueJson(fullSingBoxJson: String): String {
+        return runCatching {
+            val root = JSONObject(fullSingBoxJson)
+            val endpoints = root.optJSONArray("endpoints") ?: return@runCatching fullSingBoxJson
+            for (i in 0 until endpoints.length()) {
+                val ep = endpoints.optJSONObject(i) ?: continue
+                if (ep.optString("type") == "masque-client") {
+                    ep.remove("http2_connect_mode")
+                    ep.remove("capsule_include_context_id")
+                    ep.remove("disable_version_fallback")
+                    ep.remove("protocol")
+                }
+            }
+            root.toString(2)
+        }.getOrDefault(fullSingBoxJson)
     }
 
     private fun applyTcpKeepaliveDialFields(outbound: JSONObject) {

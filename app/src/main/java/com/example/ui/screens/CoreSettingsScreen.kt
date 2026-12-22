@@ -792,7 +792,7 @@ fun CoreSettingsScreen(
                                     Text(
                                         text = when (uiState.coreSettings.masqueEngineMode) {
                                             MasqueEngineMode.BUILTIN ->
-                                                "По умолчанию: встроенное ядро MASQUE 2.1 (HTTP/2 Extended CONNECT-IP, автопереход на HTTP/1.1 Upgrade, IPv4/IPv6, mTLS)"
+                                                "По умолчанию: встроенное ядро MASQUE 2.2 (асинхронный HTTP/2 Extended CONNECT-IP, автопереход на HTTP/1.1 Upgrade, IPv4/IPv6, mTLS)"
                                             MasqueEngineMode.SINGBOX ->
                                                 "Маршрутизация через sing-box (masque-client · HTTP/3 QUIC и HTTP/2, требуется sing-box 1.15+)"
                                         },
@@ -921,6 +921,11 @@ fun CoreSettingsScreen(
                                             }
                                         }
                                     }
+                                    Text(
+                                        text = "Рекомендуется Mixed (системный TCP + gVisor UDP — меньше памяти и выше стабильность в фоне)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
 
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -771,10 +771,14 @@ class MasqueVpnService : VpnService() {
             override fun onAvailable(network: Network) {
                 val previous = currentActiveNetwork
                 val best = findBestPhysicalNetwork(cm) ?: network
-                currentActiveNetwork = best
                 val wasOffline = !networkReadySignal.value
                 networkReadySignal.value = true
                 networkRegainCounter.value = networkRegainCounter.value + 1L
+
+                val shouldSwitch = previous == null || (best != previous && shouldSwitchToCandidate(cm, previous, best))
+                if (shouldSwitch) {
+                    currentActiveNetwork = best
+                }
 
                 // Always keep setUnderlyingNetworks(null) so Android follows the active default
                 // physical network instead of pinning the VPN to a stale Wi-Fi/cellular handle.
@@ -784,7 +788,7 @@ class MasqueVpnService : VpnService() {
 
                 // Only refresh if we came back from offline OR the primary physical network genuinely switched
                 // (ignore standby secondary networks appearing while Wi-Fi remains primary!).
-                if (wasOffline || (previous != null && previous != best)) {
+                if (wasOffline || (previous != null && shouldSwitch)) {
                     val eventMsg = if (wasOffline) {
                         "Сеть восстановлена — мгновенное обновление маршрута без отключения VPN"
                     } else {
@@ -798,7 +802,7 @@ class MasqueVpnService : VpnService() {
                 if (!networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return
                 val previous = currentActiveNetwork
                 val best = findBestPhysicalNetwork(cm) ?: return
-                if (previous != null && best != previous) {
+                if (previous != null && best != previous && shouldSwitchToCandidate(cm, previous, best)) {
                     currentActiveNetwork = best
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
                         runCatching { setUnderlyingNetworks(null) }
@@ -857,6 +861,52 @@ class MasqueVpnService : VpnService() {
 
         networkCallback = callback
         runCatching { cm.registerNetworkCallback(request, callback) }
+    }
+
+    private fun shouldSwitchToCandidate(
+        cm: ConnectivityManager,
+        current: Network?,
+        candidate: Network
+    ): Boolean {
+        if (current == null) return true
+        if (current == candidate) return false
+        val currentCaps = runCatching { cm.getNetworkCapabilities(current) }.getOrNull()
+        val candidateCaps = runCatching { cm.getNetworkCapabilities(candidate) }.getOrNull() ?: return false
+        val currentAlive = currentCaps != null &&
+            currentCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+            currentCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        val currentTier = transportTier(currentCaps)
+        val candidateTier = transportTier(candidateCaps)
+        val candidateValidated = candidateCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        return VpnProcessIpc.shouldSwitchPrimaryNetwork(
+            currentAlive = currentAlive,
+            currentTransportTier = currentTier,
+            candidateTransportTier = candidateTier,
+            candidateValidated = candidateValidated
+        )
+    }
+
+    private fun transportTier(caps: NetworkCapabilities?): Int {
+        if (caps == null) return 0
+        return when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 40
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 30
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 20
+            else -> 10
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // Re-enforce Go runtime memory cap under background memory pressure without dropping the tunnel
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            runCatching {
+                val libboxClass = Class.forName("io.nekohasekai.libbox.Libbox", false, classLoader)
+                libboxClass.methods.firstOrNull {
+                    it.name == "setMemoryLimit" && it.parameterTypes.size == 1
+                }?.invoke(null, true)
+            }
+        }
     }
 
     private fun unregisterNetworkMonitor() {

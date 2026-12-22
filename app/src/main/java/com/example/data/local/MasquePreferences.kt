@@ -65,30 +65,30 @@ class MasquePreferences(private val context: Context) {
         SplitTunnelMode.fromCode(prefs[Keys.SPLIT_MODE])
     }
 
-    val coreSettings: Flow<CoreSettings> = context.masqueDataStore.data.map { prefs ->
-        CoreSettings(
-            coreBackendMode = CoreBackendMode.AUTO,
-            mtu = (prefs[Keys.MTU] ?: 1280).coerceIn(1200, 1500),
-            dnsServers = prefs[Keys.DNS_SERVERS]?.ifBlank { "1.1.1.1, 9.9.9.9" } ?: "1.1.1.1, 9.9.9.9",
-            enableIpv6 = prefs[Keys.ENABLE_IPV6] ?: false,
-            autoReconnect = prefs[Keys.AUTO_RECONNECT] ?: true,
-            autoStartOnBoot = prefs[Keys.AUTO_START_ON_BOOT] ?: false,
-            backgroundWatchdog = prefs[Keys.BACKGROUND_WATCHDOG] ?: true,
-            masqueEngineMode = MasqueEngineMode.fromCode(prefs[Keys.MASQUE_ENGINE_MODE]),
-            transportMode = TransportMode.fromCode(prefs[Keys.TRANSPORT_MODE]),
-            congestionControl = CongestionControl.fromCode(prefs[Keys.CONGESTION]),
-            enableEch = prefs[Keys.ENABLE_ECH] ?: true,
-            masqueKeepaliveSec = (prefs[Keys.MASQUE_KEEPALIVE_SEC] ?: 20).coerceIn(10, 120),
-            singBoxTunStack = SingBoxTunStack.fromCode(prefs[Keys.SINGBOX_TUN_STACK]),
-            singBoxStrictRoute = prefs[Keys.SINGBOX_STRICT_ROUTE] ?: false,
-            singBoxSniffing = prefs[Keys.SINGBOX_SNIFFING] ?: true,
-            singBoxLogLevel = SingBoxLogLevel.fromCode(prefs[Keys.SINGBOX_LOG_LEVEL]),
-            singBoxMuxEnabled = prefs[Keys.SINGBOX_MUX_ENABLED] ?: false,
-            awgKeepaliveSec = (prefs[Keys.AWG_KEEPALIVE_SEC] ?: 25).coerceIn(0, 120),
-            awgOverrideProfileMtu = prefs[Keys.AWG_OVERRIDE_PROFILE_MTU] ?: false,
-            awgOverrideProfileDns = prefs[Keys.AWG_OVERRIDE_PROFILE_DNS] ?: false
-        )
-    }
+    private fun parseCoreSettings(prefs: Preferences): CoreSettings = CoreSettings(
+        coreBackendMode = CoreBackendMode.AUTO,
+        mtu = (prefs[Keys.MTU] ?: 1280).coerceIn(1200, 1500),
+        dnsServers = prefs[Keys.DNS_SERVERS]?.ifBlank { "1.1.1.1, 9.9.9.9" } ?: "1.1.1.1, 9.9.9.9",
+        enableIpv6 = prefs[Keys.ENABLE_IPV6] ?: false,
+        autoReconnect = prefs[Keys.AUTO_RECONNECT] ?: true,
+        autoStartOnBoot = prefs[Keys.AUTO_START_ON_BOOT] ?: false,
+        backgroundWatchdog = prefs[Keys.BACKGROUND_WATCHDOG] ?: true,
+        masqueEngineMode = MasqueEngineMode.fromCode(prefs[Keys.MASQUE_ENGINE_MODE]),
+        transportMode = TransportMode.fromCode(prefs[Keys.TRANSPORT_MODE]),
+        congestionControl = CongestionControl.fromCode(prefs[Keys.CONGESTION]),
+        enableEch = prefs[Keys.ENABLE_ECH] ?: true,
+        masqueKeepaliveSec = (prefs[Keys.MASQUE_KEEPALIVE_SEC] ?: 20).coerceIn(10, 120),
+        singBoxTunStack = SingBoxTunStack.fromCode(prefs[Keys.SINGBOX_TUN_STACK]),
+        singBoxStrictRoute = prefs[Keys.SINGBOX_STRICT_ROUTE] ?: false,
+        singBoxSniffing = prefs[Keys.SINGBOX_SNIFFING] ?: true,
+        singBoxLogLevel = SingBoxLogLevel.fromCode(prefs[Keys.SINGBOX_LOG_LEVEL]),
+        singBoxMuxEnabled = prefs[Keys.SINGBOX_MUX_ENABLED] ?: false,
+        awgKeepaliveSec = (prefs[Keys.AWG_KEEPALIVE_SEC] ?: 25).coerceIn(0, 120),
+        awgOverrideProfileMtu = prefs[Keys.AWG_OVERRIDE_PROFILE_MTU] ?: false,
+        awgOverrideProfileDns = prefs[Keys.AWG_OVERRIDE_PROFILE_DNS] ?: false
+    )
+
+    val coreSettings: Flow<CoreSettings> = context.masqueDataStore.data.map(::parseCoreSettings)
 
     suspend fun setActiveProfileId(id: Long?) {
         context.masqueDataStore.edit { prefs ->
@@ -109,9 +109,9 @@ class MasquePreferences(private val context: Context) {
     suspend fun getSplitTunnelModeNow(): SplitTunnelMode = splitTunnelMode.first()
 
     suspend fun updateCoreSettings(transform: (CoreSettings) -> CoreSettings) {
-        val current = coreSettings.first()
-        val updated = transform(current)
         context.masqueDataStore.edit { prefs ->
+            val current = parseCoreSettings(prefs)
+            val updated = transform(current)
             prefs[Keys.CORE_BACKEND_MODE] = updated.coreBackendMode.code
             prefs[Keys.MASQUE_ENGINE_MODE] = updated.masqueEngineMode.code
             prefs[Keys.TRANSPORT_MODE] = updated.transportMode.code

@@ -544,37 +544,68 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateMasqueEngineMode(mode: MasqueEngineMode) {
         viewModelScope.launch {
+            val previousMode = uiState.value.coreSettings.masqueEngineMode
             repository.updateCoreSettings { it.copy(masqueEngineMode = mode) }
-            emitMessage(
-                when (mode) {
-                    MasqueEngineMode.BUILTIN -> "Для MASQUE выбрано отдельное встроенное ядро"
-                    MasqueEngineMode.SINGBOX -> "Для MASQUE выбрано ядро sing-box (masque-client)"
-                }
-            )
+            val active = uiState.value.activeProfile
+            val state = uiState.value.connectionState
+            val isMasqueActive = active?.vpnProtocol == com.example.data.model.VpnProtocol.MASQUE
+            val isTunnelRunning = state == VpnConnectionState.CONNECTED || state == VpnConnectionState.CONNECTING
+            if (isTunnelRunning && isMasqueActive && previousMode != mode) {
+                emitMessage(
+                    when (mode) {
+                        MasqueEngineMode.BUILTIN -> "Переключение MASQUE на отдельное ядро — переподключение…"
+                        MasqueEngineMode.SINGBOX -> "Переключение MASQUE на sing-box (masque-client) — переподключение…"
+                    }
+                )
+                VpnConnectionLauncher.startConnect(app, active.id)
+            } else {
+                VpnConnectionLauncher.syncStartPayloadOnDisk(app)
+                emitMessage(
+                    when (mode) {
+                        MasqueEngineMode.BUILTIN -> "Для MASQUE выбрано отдельное встроенное ядро"
+                        MasqueEngineMode.SINGBOX -> "Для MASQUE выбрано ядро sing-box (masque-client)"
+                    }
+                )
+            }
         }
     }
 
     fun updateTransportMode(mode: TransportMode) {
         viewModelScope.launch {
+            val previous = uiState.value.coreSettings.transportMode
             repository.updateCoreSettings { it.copy(transportMode = mode) }
+            val active = uiState.value.activeProfile
+            val state = uiState.value.connectionState
+            if ((state == VpnConnectionState.CONNECTED || state == VpnConnectionState.CONNECTING) &&
+                active?.vpnProtocol == com.example.data.model.VpnProtocol.MASQUE &&
+                previous != mode
+            ) {
+                emitMessage("Транспорт MASQUE изменён (${mode.shortLabel}) — переподключение…")
+                VpnConnectionLauncher.startConnect(app, active.id)
+            } else {
+                VpnConnectionLauncher.syncStartPayloadOnDisk(app)
+            }
         }
     }
 
     fun updateMtu(mtu: Int) {
         viewModelScope.launch {
             repository.updateCoreSettings { it.copy(mtu = mtu.coerceIn(1200, 1500)) }
+            VpnConnectionLauncher.syncStartPayloadOnDisk(app)
         }
     }
 
     fun updateCongestionControl(cc: CongestionControl) {
         viewModelScope.launch {
             repository.updateCoreSettings { it.copy(congestionControl = cc) }
+            VpnConnectionLauncher.syncStartPayloadOnDisk(app)
         }
     }
 
     fun updateDnsServers(dns: String) {
         viewModelScope.launch {
             repository.updateCoreSettings { it.copy(dnsServers = dns) }
+            VpnConnectionLauncher.syncStartPayloadOnDisk(app)
             emitMessage("DNS-серверы обновлены")
         }
     }
@@ -582,24 +613,28 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
     fun updateEnableEch(enabled: Boolean) {
         viewModelScope.launch {
             repository.updateCoreSettings { it.copy(enableEch = enabled) }
+            VpnConnectionLauncher.syncStartPayloadOnDisk(app)
         }
     }
 
     fun updateEnableIpv6(enabled: Boolean) {
         viewModelScope.launch {
             repository.updateCoreSettings { it.copy(enableIpv6 = enabled) }
+            VpnConnectionLauncher.syncStartPayloadOnDisk(app)
         }
     }
 
     fun updateAutoReconnect(enabled: Boolean) {
         viewModelScope.launch {
             repository.updateCoreSettings { it.copy(autoReconnect = enabled) }
+            VpnConnectionLauncher.syncStartPayloadOnDisk(app)
         }
     }
 
     fun updateAutoStartOnBoot(enabled: Boolean) {
         viewModelScope.launch {
             repository.updateCoreSettings { it.copy(autoStartOnBoot = enabled) }
+            VpnConnectionLauncher.syncStartPayloadOnDisk(app)
             emitMessage(
                 if (enabled) "Автозапуск VPN после перезагрузки включён"
                 else "Автозапуск после перезагрузки отключён"
@@ -610,42 +645,49 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
     fun updateBackgroundWatchdog(enabled: Boolean) {
         viewModelScope.launch {
             repository.updateCoreSettings { it.copy(backgroundWatchdog = enabled) }
+            VpnConnectionLauncher.syncStartPayloadOnDisk(app)
         }
     }
 
     fun updateMasqueKeepaliveSec(seconds: Int) {
         viewModelScope.launch {
             repository.updateCoreSettings { it.copy(masqueKeepaliveSec = seconds.coerceIn(10, 120)) }
+            VpnConnectionLauncher.syncStartPayloadOnDisk(app)
         }
     }
 
     fun updateSingBoxTunStack(stack: SingBoxTunStack) {
         viewModelScope.launch {
             repository.updateCoreSettings { it.copy(singBoxTunStack = stack) }
+            VpnConnectionLauncher.syncStartPayloadOnDisk(app)
         }
     }
 
     fun updateSingBoxStrictRoute(enabled: Boolean) {
         viewModelScope.launch {
             repository.updateCoreSettings { it.copy(singBoxStrictRoute = enabled) }
+            VpnConnectionLauncher.syncStartPayloadOnDisk(app)
         }
     }
 
     fun updateSingBoxSniffing(enabled: Boolean) {
         viewModelScope.launch {
             repository.updateCoreSettings { it.copy(singBoxSniffing = enabled) }
+            VpnConnectionLauncher.syncStartPayloadOnDisk(app)
         }
     }
 
     fun updateSingBoxLogLevel(level: SingBoxLogLevel) {
         viewModelScope.launch {
             repository.updateCoreSettings { it.copy(singBoxLogLevel = level) }
+            VpnConnectionLauncher.syncStartPayloadOnDisk(app)
         }
     }
 
     fun updateSingBoxMuxEnabled(enabled: Boolean) {
         viewModelScope.launch {
             repository.updateCoreSettings { it.copy(singBoxMuxEnabled = enabled) }
+            VpnConnectionLauncher.syncStartPayloadOnDisk(app)
         }
     }
 

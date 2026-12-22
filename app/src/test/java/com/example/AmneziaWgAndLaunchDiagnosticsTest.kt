@@ -879,7 +879,7 @@ class AmneziaWgAndLaunchDiagnosticsTest {
         )
         val tun = json.getJSONArray("inbounds").getJSONObject(0)
         assertFalse(tun.getBoolean("strict_route"))
-        assertEquals("gvisor", tun.getString("stack"))
+        assertEquals("mixed", tun.getString("stack"))
         val dnsServers = json.getJSONObject("dns").getJSONArray("servers")
         assertEquals("1.1.1.1", dnsServers.getJSONObject(0).getString("server"))
         assertEquals("8.8.8.8", dnsServers.getJSONObject(1).getString("server"))

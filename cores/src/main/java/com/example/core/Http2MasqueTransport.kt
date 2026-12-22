@@ -1,19 +1,27 @@
 package com.example.core
 
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
 /**
- * Lightweight, RFC-compliant HTTP/2 Extended CONNECT (RFC 9113 + RFC 8441 + RFC 7541 HPACK)
+ * High-throughput, RFC-compliant HTTP/2 Extended CONNECT (RFC 9113 + RFC 8441 + RFC 7541 HPACK)
  * transport for MASQUE CONNECT-IP (RFC 9484) over TLS (ALPN "h2").
+ *
+ * Uses buffered TLS streams and an optional dedicated coalescing writer thread so downlink
+ * (`WINDOW_UPDATE` / `PING ACK`) and keepalive (`PING`) NEVER block on slow uplink writes.
  */
 class Http2MasqueTransport(
     private val rawInput: InputStream,
@@ -25,10 +33,23 @@ class Http2MasqueTransport(
         message: String
     ) : IOException(message)
 
-    private val input = DataInputStream(rawInput)
+    private val bufferedInput = BufferedInputStream(rawInput, IO_BUFFER_BYTES)
+    private val bufferedOutput = BufferedOutputStream(rawOutput, IO_BUFFER_BYTES)
+    private val input = DataInputStream(bufferedInput)
     private val writeLock = ReentrantLock()
     private val windowLock = ReentrantLock()
     private val windowCondition = windowLock.newCondition()
+
+    // Non-blocking priority writer state (eliminates uplink/downlink writeLock deadlocks)
+    private val asyncWriterActive = AtomicBoolean(false)
+    private val controlQueue = ConcurrentLinkedQueue<Frame>()
+    private val dataQueue = ArrayBlockingQueue<ByteArray>(OUTBOUND_DATA_QUEUE_CAPACITY)
+    private val writerLock = ReentrantLock()
+    private val writerCondition = writerLock.newCondition()
+    @Volatile
+    private var writerError: IOException? = null
+    @Volatile
+    private var writerThread: Thread? = null
 
     private val hpackDecoder = HpackDecoder()
 
@@ -47,9 +68,13 @@ class Http2MasqueTransport(
     private val peerConnectionSendWindow = AtomicLong(INITIAL_FLOW_CONTROL_WINDOW.toLong())
     private val peerStreamSendWindow = AtomicLong(INITIAL_FLOW_CONTROL_WINDOW.toLong())
     private val lastFrameReceivedAtMs = AtomicLong(System.currentTimeMillis())
+    private val lastFrameReceivedElapsedMs = AtomicLong(monotonicNowMs())
     private val lastPingSentAtMs = AtomicLong(0L)
+    private val lastPingSentElapsedMs = AtomicLong(0L)
     private val lastPingAckAtMs = AtomicLong(0L)
+    private val lastPingAckElapsedMs = AtomicLong(0L)
     private val lastPingRttMs = AtomicLong(-1L)
+    private val activeWriteStartedElapsedMs = AtomicLong(0L)
     private val pingSequence = AtomicLong(1L)
 
     @Volatile
@@ -58,14 +83,29 @@ class Http2MasqueTransport(
     val lastActivityTimestampMs: Long
         get() = lastFrameReceivedAtMs.get()
 
+    val lastActivityElapsedMs: Long
+        get() = lastFrameReceivedElapsedMs.get()
+
     val lastPingAckTimestampMs: Long
         get() = lastPingAckAtMs.get()
+
+    val lastPingAckElapsedMsValue: Long
+        get() = lastPingAckElapsedMs.get()
 
     val lastPingRttMsValue: Long
         get() = lastPingRttMs.get()
 
+    fun currentWriteStallDurationMs(): Long {
+        val started = activeWriteStartedElapsedMs.get()
+        if (started <= 0L) return 0L
+        return (monotonicNowMs() - started).coerceAtLeast(0L)
+    }
+
+    fun hasWriterError(): Boolean = writerError != null
+
     private var unackedConnRecvBytes = 0
     private var unackedStreamRecvBytes = 0
+    private val frameHeaderScratch = ByteArray(9)
 
     data class Frame(
         val type: Int,
@@ -80,18 +120,215 @@ class Http2MasqueTransport(
         val initialDataChunks: List<ByteArray>
     )
 
+    /**
+     * Starts the dedicated non-blocking writer thread that drains high-priority HTTP/2 control
+     * frames (`WINDOW_UPDATE`, `PING`, `SETTINGS ACK`) ahead of batched `DATA` frames.
+     */
+    fun startAsyncWriter(onFatalWriteError: ((IOException) -> Unit)? = null) {
+        if (!asyncWriterActive.compareAndSet(false, true)) return
+        writerError = null
+        val t = Thread(
+            {
+                runAsyncWriterLoop(onFatalWriteError)
+            },
+            "masque-h2-writer"
+        ).apply {
+            isDaemon = true
+        }
+        writerThread = t
+        t.start()
+    }
+
+    fun stopAsyncWriter() {
+        if (!asyncWriterActive.getAndSet(false)) return
+        signalWriter()
+        signalWindow()
+        val t = writerThread
+        writerThread = null
+        if (t != null && t !== Thread.currentThread()) {
+            t.interrupt()
+            runCatching { t.join(500L) }
+        }
+        controlQueue.clear()
+        dataQueue.clear()
+        activeWriteStartedElapsedMs.set(0L)
+    }
+
+    private fun signalWriter() {
+        writerLock.withLock {
+            writerCondition.signalAll()
+        }
+    }
+
+    private fun signalWindow() {
+        windowLock.withLock {
+            windowCondition.signalAll()
+        }
+    }
+
+    private fun runAsyncWriterLoop(onFatalWriteError: ((IOException) -> Unit)?) {
+        val coalesceBuf = ByteArray(MAX_COALESCE_FRAME_BYTES)
+        var pendingRemainder: ByteArray? = null
+        var pendingOffset = 0
+
+        try {
+            while (asyncWriterActive.get() && !Thread.currentThread().isInterrupted) {
+                var wroteAnything = false
+
+                // 1. Always drain ALL pending control frames first (WINDOW_UPDATE, PING, SETTINGS ACK)
+                while (true) {
+                    val ctrl = controlQueue.poll() ?: break
+                    writeFrameDirect(ctrl.type, ctrl.flags, ctrl.streamId, ctrl.payload, 0, ctrl.payload.size)
+                    wroteAnything = true
+                }
+
+                // 2. Drain & coalesce queued uplink capsules into a single DATA frame respecting flow control
+                val hasData = pendingRemainder != null || dataQueue.isNotEmpty()
+                if (hasData) {
+                    val maxFrame = peerMaxFrameSize.coerceIn(DEFAULT_MAX_FRAME_SIZE, MAX_COALESCE_FRAME_BYTES)
+                    val availableWindow = minOf(peerConnectionSendWindow.get(), peerStreamSendWindow.get())
+                    if (availableWindow > 0L) {
+                        val budget = minOf(maxFrame.toLong(), availableWindow, coalesceBuf.size.toLong()).toInt()
+                        var filled = 0
+
+                        // First consume any split remainder from a previous capsule
+                        val rem = pendingRemainder
+                        if (rem != null) {
+                            val remLen = rem.size - pendingOffset
+                            val take = minOf(remLen, budget - filled)
+                            System.arraycopy(rem, pendingOffset, coalesceBuf, filled, take)
+                            filled += take
+                            pendingOffset += take
+                            if (pendingOffset >= rem.size) {
+                                pendingRemainder = null
+                                pendingOffset = 0
+                            }
+                        }
+
+                        // Coalesce additional queued capsules into the same DATA frame
+                        while (pendingRemainder == null && filled < budget) {
+                            val next = dataQueue.poll() ?: break
+                            val remainingSpace = budget - filled
+                            if (next.size <= remainingSpace) {
+                                System.arraycopy(next, 0, coalesceBuf, filled, next.size)
+                                filled += next.size
+                            } else {
+                                System.arraycopy(next, 0, coalesceBuf, filled, remainingSpace)
+                                filled += remainingSpace
+                                pendingRemainder = next
+                                pendingOffset = remainingSpace
+                                break
+                            }
+                        }
+
+                        if (filled > 0) {
+                            windowLock.withLock {
+                                peerConnectionSendWindow.addAndGet(-filled.toLong())
+                                peerStreamSendWindow.addAndGet(-filled.toLong())
+                            }
+                            writeFrameDirect(FRAME_DATA, 0x00, TUNNEL_STREAM_ID, coalesceBuf, 0, filled)
+                            wroteAnything = true
+                        }
+                    }
+                }
+
+                // Flush once per drained batch (or whenever queues are momentarily drained / window full)
+                if (wroteAnything) {
+                    val moreControl = controlQueue.isNotEmpty()
+                    val moreSendableData = (pendingRemainder != null || dataQueue.isNotEmpty()) &&
+                        minOf(peerConnectionSendWindow.get(), peerStreamSendWindow.get()) > 0L
+                    if (!moreControl && !moreSendableData) {
+                        flushOutputTracked()
+                    }
+                    continue
+                }
+
+                // Wait until new control/data arrives or flow control window opens
+                writerLock.withLock {
+                    if (!asyncWriterActive.get()) return
+                    if (controlQueue.isNotEmpty()) return@withLock
+                    val canSendMoreData = (pendingRemainder != null || dataQueue.isNotEmpty()) &&
+                        minOf(peerConnectionSendWindow.get(), peerStreamSendWindow.get()) > 0L
+                    if (canSendMoreData) return@withLock
+                    writerCondition.await(50L, TimeUnit.MILLISECONDS)
+                }
+            }
+        } catch (e: IOException) {
+            writerError = e
+            if (asyncWriterActive.get()) {
+                onFatalWriteError?.invoke(e)
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } finally {
+            activeWriteStartedElapsedMs.set(0L)
+        }
+    }
+
+    private fun writeFrameDirect(
+        type: Int,
+        flags: Int,
+        streamId: Int,
+        payload: ByteArray,
+        offset: Int,
+        length: Int
+    ) {
+        activeWriteStartedElapsedMs.compareAndSet(0L, monotonicNowMs())
+        try {
+            frameHeaderScratch[0] = ((length ushr 16) and 0xFF).toByte()
+            frameHeaderScratch[1] = ((length ushr 8) and 0xFF).toByte()
+            frameHeaderScratch[2] = (length and 0xFF).toByte()
+            frameHeaderScratch[3] = (type and 0xFF).toByte()
+            frameHeaderScratch[4] = (flags and 0xFF).toByte()
+            frameHeaderScratch[5] = ((streamId ushr 24) and 0x7F).toByte()
+            frameHeaderScratch[6] = ((streamId ushr 16) and 0xFF).toByte()
+            frameHeaderScratch[7] = ((streamId ushr 8) and 0xFF).toByte()
+            frameHeaderScratch[8] = (streamId and 0xFF).toByte()
+            bufferedOutput.write(frameHeaderScratch, 0, 9)
+            if (length > 0) {
+                bufferedOutput.write(payload, offset, length)
+            }
+        } catch (e: IOException) {
+            activeWriteStartedElapsedMs.set(0L)
+            throw e
+        }
+    }
+
+    private fun flushOutputTracked() {
+        activeWriteStartedElapsedMs.compareAndSet(0L, monotonicNowMs())
+        try {
+            bufferedOutput.flush()
+        } finally {
+            activeWriteStartedElapsedMs.set(0L)
+        }
+    }
+
+    private fun enqueueOrWriteControlFrame(type: Int, flags: Int, streamId: Int, payload: ByteArray) {
+        if (asyncWriterActive.get()) {
+            writerError?.let { throw it }
+            controlQueue.offer(Frame(type, flags, streamId, payload))
+            signalWriter()
+            return
+        }
+        writeLock.withLock {
+            writeFrameDirect(type, flags, streamId, payload, 0, payload.size)
+            flushOutputTracked()
+        }
+    }
+
     fun performHandshake() {
         writeLock.withLock {
-            rawOutput.write(CLIENT_PREFACE)
+            activeWriteStartedElapsedMs.compareAndSet(0L, monotonicNowMs())
+            bufferedOutput.write(CLIENT_PREFACE)
             val settingsPayload = ByteArrayOutputStream(24).apply {
                 writeSetting(this, SETTING_ENABLE_PUSH, 0)
                 writeSetting(this, SETTING_INITIAL_WINDOW_SIZE, LOCAL_WINDOW_SIZE)
                 writeSetting(this, SETTING_MAX_FRAME_SIZE, LOCAL_MAX_FRAME_SIZE)
                 writeSetting(this, SETTING_ENABLE_CONNECT_PROTOCOL, 1)
             }.toByteArray()
-            writeFrameLocked(FRAME_SETTINGS, 0x00, 0, settingsPayload)
-            writeWindowUpdateLocked(0, LOCAL_WINDOW_SIZE - INITIAL_FLOW_CONTROL_WINDOW)
-            rawOutput.flush()
+            writeFrameDirect(FRAME_SETTINGS, 0x00, 0, settingsPayload, 0, settingsPayload.size)
+            writeWindowUpdateDirect(0, LOCAL_WINDOW_SIZE - INITIAL_FLOW_CONTROL_WINDOW)
+            flushOutputTracked()
         }
 
         var gotServerSettings = false
@@ -120,7 +357,7 @@ class Http2MasqueTransport(
         path: String,
         proxyAuthorization: String? = null,
         authorization: String? = null,
-        userAgent: String = "VbPN/2.1"
+        userAgent: String = "VbPN/2.2"
     ): ConnectIpResponse {
         val headerBlock = encodeExtendedConnectHeaders(
             authority = authority,
@@ -131,8 +368,8 @@ class Http2MasqueTransport(
         )
 
         writeLock.withLock {
-            writeFrameLocked(FRAME_HEADERS, FLAG_END_HEADERS, TUNNEL_STREAM_ID, headerBlock)
-            rawOutput.flush()
+            writeFrameDirect(FRAME_HEADERS, FLAG_END_HEADERS, TUNNEL_STREAM_ID, headerBlock, 0, headerBlock.size)
+            flushOutputTracked()
         }
 
         val initialData = mutableListOf<ByteArray>()
@@ -239,11 +476,35 @@ class Http2MasqueTransport(
     }
 
     fun sendTunnelData(data: ByteArray, offset: Int = 0, length: Int = data.size) {
+        if (length <= 0) return
+        if (asyncWriterActive.get()) {
+            writerError?.let { throw it }
+            val packet = if (offset == 0 && length == data.size) data else data.copyOfRange(offset, offset + length)
+            // Bounded non-deadlocking backpressure: if queue is temporarily full (slow uplink),
+            // wait briefly; if still full, drop oldest IP datagram capsule (standard L3 tail-drop)
+            // so uplink never stalls control frames or deadlocks the tunnel.
+            if (!dataQueue.offer(packet)) {
+                val enqueued = try {
+                    dataQueue.offer(packet, 100L, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return
+                }
+                if (!enqueued) {
+                    writerError?.let { throw it }
+                    dataQueue.poll()
+                    dataQueue.offer(packet)
+                }
+            }
+            signalWriter()
+            return
+        }
+
         val initialPos = offset
         var pos = offset
         val end = offset + length
         while (pos < end) {
-            val maxFrame = peerMaxFrameSize.coerceIn(DEFAULT_MAX_FRAME_SIZE, 65536)
+            val maxFrame = peerMaxFrameSize.coerceIn(DEFAULT_MAX_FRAME_SIZE, MAX_COALESCE_FRAME_BYTES)
             var chunkLen = minOf(end - pos, maxFrame)
 
             var canSend = true
@@ -274,10 +535,9 @@ class Http2MasqueTransport(
                 return
             }
 
-            val slice = if (pos == 0 && chunkLen == data.size) data else data.copyOfRange(pos, pos + chunkLen)
             writeLock.withLock {
-                writeFrameLocked(FRAME_DATA, 0x00, TUNNEL_STREAM_ID, slice)
-                rawOutput.flush()
+                writeFrameDirect(FRAME_DATA, 0x00, TUNNEL_STREAM_ID, data, pos, chunkLen)
+                flushOutputTracked()
             }
             pos += chunkLen
         }
@@ -294,18 +554,21 @@ class Http2MasqueTransport(
         }
         lastPingOpaque = payload
         lastPingSentAtMs.set(System.currentTimeMillis())
-        writeLock.withLock {
-            writeFrameLocked(FRAME_PING, 0x00, 0, payload)
-            rawOutput.flush()
-        }
+        lastPingSentElapsedMs.set(monotonicNowMs())
+        enqueueOrWriteControlFrame(FRAME_PING, 0x00, 0, payload)
     }
 
     fun sendGoAway() {
         runCatching {
             val payload = ByteArray(8)
-            writeLock.withLock {
-                writeFrameLocked(FRAME_GOAWAY, 0x00, 0, payload)
-                rawOutput.flush()
+            if (asyncWriterActive.get()) {
+                controlQueue.offer(Frame(FRAME_GOAWAY, 0x00, 0, payload))
+                signalWriter()
+            } else {
+                writeLock.withLock {
+                    writeFrameDirect(FRAME_GOAWAY, 0x00, 0, payload, 0, payload.size)
+                    flushOutputTracked()
+                }
             }
         }
     }
@@ -319,10 +582,16 @@ class Http2MasqueTransport(
 
         val connInc = if (sendConnUpdate) unackedConnRecvBytes.also { unackedConnRecvBytes = 0 } else 0
         val streamInc = if (sendStreamUpdate) unackedStreamRecvBytes.also { unackedStreamRecvBytes = 0 } else 0
-        writeLock.withLock {
-            if (connInc > 0) writeWindowUpdateLocked(0, connInc)
-            if (streamInc > 0) writeWindowUpdateLocked(TUNNEL_STREAM_ID, streamInc)
-            rawOutput.flush()
+        if (asyncWriterActive.get()) {
+            if (connInc > 0) controlQueue.offer(Frame(FRAME_WINDOW_UPDATE, 0x00, 0, buildWindowUpdatePayload(connInc)))
+            if (streamInc > 0) controlQueue.offer(Frame(FRAME_WINDOW_UPDATE, 0x00, TUNNEL_STREAM_ID, buildWindowUpdatePayload(streamInc)))
+            signalWriter()
+        } else {
+            writeLock.withLock {
+                if (connInc > 0) writeWindowUpdateDirect(0, connInc)
+                if (streamInc > 0) writeWindowUpdateDirect(TUNNEL_STREAM_ID, streamInc)
+                flushOutputTracked()
+            }
         }
     }
 
@@ -332,7 +601,7 @@ class Http2MasqueTransport(
         if (firstByteTimeoutMs > 0 && timeoutCtrl != null) {
             timeoutCtrl.invoke(firstByteTimeoutMs)
             val firstByte = try {
-                rawInput.read()
+                bufferedInput.read()
             } finally {
                 runCatching { timeoutCtrl.invoke(15_000) }
             }
@@ -367,6 +636,7 @@ class Http2MasqueTransport(
             input.readFully(payload)
         }
         lastFrameReceivedAtMs.set(System.currentTimeMillis())
+        lastFrameReceivedElapsedMs.set(monotonicNowMs())
         return Frame(type, flags, streamId, payload)
     }
 
@@ -419,6 +689,7 @@ class Http2MasqueTransport(
                             peerStreamSendWindow.addAndGet(delta)
                             windowCondition.signalAll()
                         }
+                        if (asyncWriterActive.get()) signalWriter()
                     }
                 }
                 SETTING_MAX_FRAME_SIZE -> {
@@ -446,59 +717,42 @@ class Http2MasqueTransport(
             }
             windowCondition.signalAll()
         }
+        if (asyncWriterActive.get()) signalWriter()
     }
 
     private fun handlePing(frame: Frame) {
         if ((frame.flags and FLAG_ACK) != 0) {
-            val now = System.currentTimeMillis()
-            lastPingAckAtMs.set(now)
-            val sentAt = lastPingSentAtMs.get()
-            if (sentAt > 0L && frame.payload.size == 8 && frame.payload.contentEquals(lastPingOpaque)) {
-                lastPingRttMs.set((now - sentAt).coerceAtLeast(1L))
+            val nowWall = System.currentTimeMillis()
+            val nowMono = monotonicNowMs()
+            lastPingAckAtMs.set(nowWall)
+            lastPingAckElapsedMs.set(nowMono)
+            val sentMono = lastPingSentElapsedMs.get()
+            if (sentMono > 0L && frame.payload.size == 8 && frame.payload.contentEquals(lastPingOpaque)) {
+                lastPingRttMs.set((nowMono - sentMono).coerceAtLeast(1L))
             }
             return
         }
         val opaque = if (frame.payload.size == 8) frame.payload else frame.payload.copyOf(8)
-        writeLock.withLock {
-            writeFrameLocked(FRAME_PING, FLAG_ACK, 0, opaque)
-            rawOutput.flush()
-        }
+        enqueueOrWriteControlFrame(FRAME_PING, FLAG_ACK, 0, opaque)
     }
 
     private fun sendSettingsAck() {
-        writeLock.withLock {
-            writeFrameLocked(FRAME_SETTINGS, FLAG_ACK, 0, ByteArray(0))
-            rawOutput.flush()
-        }
+        enqueueOrWriteControlFrame(FRAME_SETTINGS, FLAG_ACK, 0, ByteArray(0))
     }
 
-    private fun writeWindowUpdateLocked(streamId: Int, increment: Int) {
+    private fun buildWindowUpdatePayload(increment: Int): ByteArray {
         val inc = increment and 0x7FFFFFFF
-        val payload = byteArrayOf(
+        return byteArrayOf(
             ((inc ushr 24) and 0x7F).toByte(),
             ((inc ushr 16) and 0xFF).toByte(),
             ((inc ushr 8) and 0xFF).toByte(),
             (inc and 0xFF).toByte()
         )
-        writeFrameLocked(FRAME_WINDOW_UPDATE, 0x00, streamId, payload)
     }
 
-    private fun writeFrameLocked(type: Int, flags: Int, streamId: Int, payload: ByteArray) {
-        val len = payload.size
-        val frame = ByteArray(9 + len)
-        frame[0] = ((len ushr 16) and 0xFF).toByte()
-        frame[1] = ((len ushr 8) and 0xFF).toByte()
-        frame[2] = (len and 0xFF).toByte()
-        frame[3] = (type and 0xFF).toByte()
-        frame[4] = (flags and 0xFF).toByte()
-        frame[5] = ((streamId ushr 24) and 0x7F).toByte()
-        frame[6] = ((streamId ushr 16) and 0xFF).toByte()
-        frame[7] = ((streamId ushr 8) and 0xFF).toByte()
-        frame[8] = (streamId and 0xFF).toByte()
-        if (len > 0) {
-            System.arraycopy(payload, 0, frame, 9, len)
-        }
-        rawOutput.write(frame)
+    private fun writeWindowUpdateDirect(streamId: Int, increment: Int) {
+        val payload = buildWindowUpdatePayload(increment)
+        writeFrameDirect(FRAME_WINDOW_UPDATE, 0x00, streamId, payload, 0, payload.size)
     }
 
     private fun writeSetting(out: ByteArrayOutputStream, id: Int, value: Int) {
@@ -553,11 +807,16 @@ class Http2MasqueTransport(
     companion object {
         private val CLIENT_PREFACE = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".toByteArray(Charsets.US_ASCII)
 
+        private fun monotonicNowMs(): Long = System.nanoTime() / 1_000_000L
+
         const val TUNNEL_STREAM_ID = 1
         const val INITIAL_FLOW_CONTROL_WINDOW = 65_535
-        const val LOCAL_WINDOW_SIZE = 8 * 1024 * 1024
-        const val WINDOW_UPDATE_THRESHOLD = 131_072
+        const val LOCAL_WINDOW_SIZE = 16 * 1024 * 1024
+        const val WINDOW_UPDATE_THRESHOLD = 262_144
         const val DEFAULT_MAX_FRAME_SIZE = 16_384
+        const val MAX_COALESCE_FRAME_BYTES = 65_536
+        const val IO_BUFFER_BYTES = 65_536
+        const val OUTBOUND_DATA_QUEUE_CAPACITY = 512
         const val LOCAL_MAX_FRAME_SIZE = 65_536
 
         const val FRAME_DATA = 0x00

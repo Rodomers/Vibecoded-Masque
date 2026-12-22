@@ -455,32 +455,62 @@ object MasqueConfigParser {
                     }
                 }
             }
-            root.has("outbounds") && root.optJSONArray("outbounds") != null -> {
-                val arr = root.getJSONArray("outbounds")
+            (root.has("endpoints") && root.optJSONArray("endpoints") != null) ||
+                (root.has("outbounds") && root.optJSONArray("outbounds") != null) -> {
                 var nodeIndex = 0
-                for (i in 0 until arr.length()) {
-                    val outbound = arr.optJSONObject(i) ?: continue
-                    if (isMasqueOutbound(outbound)) {
-                        nodeIndex++
-                        val nodeFallback = if (nodeIndex == 1) rootRemark else "$rootRemark #$nodeIndex"
-                        jsonObjectToProfile(
-                            obj = outbound,
-                            subscriptionId = subscriptionId,
-                            fallbackName = nodeFallback,
-                            inheritedRemarks = rootRemark,
-                            inheritedDns = rootDns
-                        )?.let(out::add)
-                    } else {
-                        val candidateFallback = if (nodeIndex == 0) rootRemark else "$rootRemark #${nodeIndex + 1}"
-                        MultiProtocolConfigParser.parseJsonOutbound(
-                            outbound = outbound,
-                            subscriptionId = subscriptionId,
-                            fallbackName = candidateFallback,
-                            inheritedRemarks = rootRemark,
-                            inheritedDns = rootDns
-                        )?.let {
+                root.optJSONArray("endpoints")?.let { endpointsArr ->
+                    for (i in 0 until endpointsArr.length()) {
+                        val endpoint = endpointsArr.optJSONObject(i) ?: continue
+                        if (isMasqueOutbound(endpoint)) {
                             nodeIndex++
-                            out.add(it)
+                            val nodeFallback = if (nodeIndex == 1) rootRemark else "$rootRemark #$nodeIndex"
+                            jsonObjectToProfile(
+                                obj = endpoint,
+                                subscriptionId = subscriptionId,
+                                fallbackName = nodeFallback,
+                                inheritedRemarks = rootRemark,
+                                inheritedDns = rootDns
+                            )?.let(out::add)
+                        } else {
+                            val candidateFallback = if (nodeIndex == 0) rootRemark else "$rootRemark #${nodeIndex + 1}"
+                            MultiProtocolConfigParser.parseJsonOutbound(
+                                outbound = endpoint,
+                                subscriptionId = subscriptionId,
+                                fallbackName = candidateFallback,
+                                inheritedRemarks = rootRemark,
+                                inheritedDns = rootDns
+                            )?.let {
+                                nodeIndex++
+                                out.add(it)
+                            }
+                        }
+                    }
+                }
+                root.optJSONArray("outbounds")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val outbound = arr.optJSONObject(i) ?: continue
+                        if (isMasqueOutbound(outbound)) {
+                            nodeIndex++
+                            val nodeFallback = if (nodeIndex == 1) rootRemark else "$rootRemark #$nodeIndex"
+                            jsonObjectToProfile(
+                                obj = outbound,
+                                subscriptionId = subscriptionId,
+                                fallbackName = nodeFallback,
+                                inheritedRemarks = rootRemark,
+                                inheritedDns = rootDns
+                            )?.let(out::add)
+                        } else {
+                            val candidateFallback = if (nodeIndex == 0) rootRemark else "$rootRemark #${nodeIndex + 1}"
+                            MultiProtocolConfigParser.parseJsonOutbound(
+                                outbound = outbound,
+                                subscriptionId = subscriptionId,
+                                fallbackName = candidateFallback,
+                                inheritedRemarks = rootRemark,
+                                inheritedDns = rootDns
+                            )?.let {
+                                nodeIndex++
+                                out.add(it)
+                            }
                         }
                     }
                 }
@@ -519,7 +549,7 @@ object MasqueConfigParser {
             .orEmpty()
         val hasMasqueSettings = outbound.optJSONObject("streamSettings")?.optJSONObject("masqueSettings") != null
 
-        if (protocol == "masque" || protocol == "connect-ip" || protocol == "http3") return true
+        if (protocol == "masque" || protocol == "masque-client" || protocol == "connect-ip" || protocol == "http3") return true
         if (network == "masque" || hasMasqueSettings) return true
         return false
     }
@@ -529,7 +559,7 @@ object MasqueConfigParser {
             .ifBlank { obj.optString("type") }
             .trim()
             .lowercase()
-        if (protocol.isNotBlank() && protocol !in setOf("masque", "connect-ip", "http3")) {
+        if (protocol.isNotBlank() && protocol !in setOf("masque", "masque-client", "connect-ip", "http3")) {
             return false
         }
         return true

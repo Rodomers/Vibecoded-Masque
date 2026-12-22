@@ -709,7 +709,7 @@ fun TunnelScreen(
                                     val engineTag = if (uiState.coreSettings.masqueEngineMode == com.example.data.model.MasqueEngineMode.SINGBOX) {
                                         "sing-box"
                                     } else {
-                                        "MASQUE 2.1"
+                                        "MASQUE 2.2"
                                     }
                                     if (uiState.coreSettings.enableEch) "$engineTag · ECH" else engineTag
                                 }

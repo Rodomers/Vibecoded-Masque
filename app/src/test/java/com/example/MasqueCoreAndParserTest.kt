@@ -1129,9 +1129,9 @@ class MasqueCoreAndParserTest {
     }
 
     @Test
-    fun `upgraded masque 2_1 transport handles END_STREAM with payload, PING ACK RTT, and IPv6 capsules`() {
+    fun `upgraded masque 2_2 transport handles END_STREAM with payload, PING ACK RTT, and IPv6 capsules`() {
         val engine = com.example.core.NativeMasqueCoreEngine()
-        assertEquals("2.1.0-h2", engine.engineInfo.version)
+        assertEquals("2.2.0-h2", engine.engineInfo.version)
 
         // Verify IPv6 datagram length validation (40-byte valid IPv6 vs 24-byte truncated IPv6)
         val validIpv6 = ByteArray(40).apply { this[0] = 0x60.toByte() }
@@ -1244,6 +1244,126 @@ class MasqueCoreAndParserTest {
         assertEquals("30s", transport.getString("idle_timeout"))
         assertEquals("15s", transport.getString("ping_timeout"))
         assertTrue(transport.getBoolean("permit_without_stream"))
+    }
+
+    @Test
+    fun `masque 2_2 async writer coalesces DATA capsules and prioritizes PING control frames`() {
+        val c2sIn = PipedInputStream(65536)
+        val c2sOut = PipedOutputStream(c2sIn)
+        val s2cIn = PipedInputStream(65536)
+        val s2cOut = PipedOutputStream(s2cIn)
+
+        val receivedFrames = java.util.Collections.synchronizedList(mutableListOf<RawH2Frame>())
+        val serverThread = thread(start = true) {
+            val sIn = DataInputStream(c2sIn)
+            var totalDataBytes = 0
+            var sawPing = false
+            val deadline = System.currentTimeMillis() + 3000L
+            while ((!sawPing || totalDataBytes < 12) && System.currentTimeMillis() < deadline) {
+                val frame = readRawH2Frame(sIn)
+                receivedFrames.add(frame)
+                when (frame.type) {
+                    Http2MasqueTransport.FRAME_PING -> {
+                        sawPing = true
+                        writeRawH2Frame(s2cOut, Http2MasqueTransport.FRAME_PING, Http2MasqueTransport.FLAG_ACK, 0, frame.payload)
+                        s2cOut.flush()
+                    }
+                    Http2MasqueTransport.FRAME_DATA -> totalDataBytes += frame.payload.size
+                }
+            }
+            writeRawH2Frame(s2cOut, Http2MasqueTransport.FRAME_DATA, Http2MasqueTransport.FLAG_END_STREAM, 1, byteArrayOf(9, 8))
+            s2cOut.flush()
+        }
+
+        val h2 = Http2MasqueTransport(s2cIn, c2sOut)
+        h2.startAsyncWriter()
+        try {
+            h2.sendTunnelData(byteArrayOf(1, 2, 3, 4))
+            h2.sendTunnelData(byteArrayOf(5, 6, 7, 8))
+            h2.sendTunnelData(byteArrayOf(9, 10, 11, 12))
+            h2.sendPing()
+
+            val chunk = h2.readNextTunnelData()
+            assertArrayEquals(byteArrayOf(9, 8), chunk)
+            assertTrue(h2.lastPingAckElapsedMsValue > 0L)
+            assertFalse(h2.hasWriterError())
+            assertEquals(0L, h2.currentWriteStallDurationMs())
+        } finally {
+            h2.stopAsyncWriter()
+            serverThread.join(3000)
+        }
+        assertTrue(receivedFrames.any { it.type == Http2MasqueTransport.FRAME_PING })
+        val dataBytes = receivedFrames.filter { it.type == Http2MasqueTransport.FRAME_DATA }.sumOf { it.payload.size }
+        assertEquals(12, dataBytes)
+    }
+
+    @Test
+    fun `sing-box masque-client omits h3 ALPN in AUTO mode, builds minimal fallback JSON, and parses endpoints`() {
+        val masqueProfile = com.example.core.VpnProfileSpec(
+            stableKey = "masque-auto-alpn",
+            name = "MASQUE Auto",
+            protocol = com.example.data.model.VpnProtocol.MASQUE.code,
+            serverHost = "masque.example.org",
+            serverPort = 443,
+            sni = "masque.example.org",
+            alpn = "h3",
+            authToken = "tok123",
+            connectIpPath = "/.well-known/masque/ip/{target_host}/{target_port}/"
+        )
+        val fullJson = com.example.core.CoreConfigGenerators.buildSingBoxJson(
+            profile = masqueProfile,
+            settings = com.example.data.model.CoreSettings(
+                masqueEngineMode = com.example.data.model.MasqueEngineMode.SINGBOX,
+                transportMode = com.example.data.model.TransportMode.AUTO
+            ),
+            useModernSchema = true
+        )
+        val fullEp = org.json.JSONObject(fullJson).getJSONArray("endpoints").getJSONObject(0)
+        assertFalse(fullEp.getJSONObject("tls").has("alpn"))
+        assertFalse(fullEp.has("http2_connect_mode"))
+        assertFalse(fullEp.has("capsule_include_context_id"))
+
+        val minimalJson = com.example.core.CoreConfigGenerators.buildMinimalSingBoxMasqueJson(fullJson)
+        val minimalEp = org.json.JSONObject(minimalJson).getJSONArray("endpoints").getJSONObject(0)
+        assertEquals("masque-client", minimalEp.getString("type"))
+        assertFalse(minimalEp.has("disable_version_fallback"))
+        assertFalse(minimalEp.has("protocol"))
+
+        val parsed = MasqueConfigParser.parseProfiles(fullJson, subscriptionId = null)
+        assertEquals(1, parsed.size)
+        assertEquals(com.example.data.model.VpnProtocol.MASQUE.code, parsed.first().protocol)
+        assertEquals("masque.example.org", parsed.first().serverHost)
+    }
+
+    @Test
+    fun `network hysteresis keeps active Wi-Fi during transient VALIDATED flicker`() {
+        // Wi-Fi (tier 30) still alive with INTERNET, Cellular (tier 20) is validated -> MUST NOT switch!
+        assertFalse(
+            com.example.vpn.VpnProcessIpc.shouldSwitchPrimaryNetwork(
+                currentAlive = true,
+                currentTransportTier = 30,
+                candidateTransportTier = 20,
+                candidateValidated = true
+            )
+        )
+        // Cellular (tier 20) alive, Wi-Fi (tier 30) just validated -> SHOULD upgrade to Wi-Fi!
+        assertTrue(
+            com.example.vpn.VpnProcessIpc.shouldSwitchPrimaryNetwork(
+                currentAlive = true,
+                currentTransportTier = 20,
+                candidateTransportTier = 30,
+                candidateValidated = true
+            )
+        )
+        // Current Wi-Fi lost INTERNET -> MUST switch immediately to Cellular!
+        assertTrue(
+            com.example.vpn.VpnProcessIpc.shouldSwitchPrimaryNetwork(
+                currentAlive = false,
+                currentTransportTier = 30,
+                candidateTransportTier = 20,
+                candidateValidated = true
+            )
+        )
     }
 
     private data class RawH2Frame(val type: Int, val flags: Int, val streamId: Int, val payload: ByteArray)
