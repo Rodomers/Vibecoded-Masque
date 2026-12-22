@@ -12,6 +12,8 @@ import com.example.data.model.CongestionControl
 import com.example.data.model.CoreBackendMode
 import com.example.data.model.CoreSettings
 import com.example.data.model.LogLevel
+import com.example.data.model.SingBoxLogLevel
+import com.example.data.model.SingBoxTunStack
 import com.example.data.model.SplitTunnelMode
 import com.example.data.model.TransportMode
 import com.example.data.model.TunnelTrafficStats
@@ -335,7 +337,7 @@ object VpnProcessIpc {
         protocolMetaJson = o.optString("protocolMetaJson")
     )
 
-    private fun settingsToJson(s: CoreSettings): JSONObject = JSONObject().apply {
+    internal fun settingsToJson(s: CoreSettings): JSONObject = JSONObject().apply {
         put("coreBackendMode", s.coreBackendMode.code)
         put("transportMode", s.transportMode.code)
         put("mtu", s.mtu)
@@ -345,18 +347,38 @@ object VpnProcessIpc {
         put("enableIpv6", s.enableIpv6)
         put("autoReconnect", s.autoReconnect)
         put("autoStartOnBoot", s.autoStartOnBoot)
+        put("backgroundWatchdog", s.backgroundWatchdog)
+        put("masqueKeepaliveSec", s.masqueKeepaliveSec)
+        put("singBoxTunStack", s.singBoxTunStack.code)
+        put("singBoxStrictRoute", s.singBoxStrictRoute)
+        put("singBoxSniffing", s.singBoxSniffing)
+        put("singBoxLogLevel", s.singBoxLogLevel.code)
+        put("singBoxMuxEnabled", s.singBoxMuxEnabled)
+        put("awgKeepaliveSec", s.awgKeepaliveSec)
+        put("awgOverrideProfileMtu", s.awgOverrideProfileMtu)
+        put("awgOverrideProfileDns", s.awgOverrideProfileDns)
     }
 
-    private fun jsonToSettings(o: JSONObject): CoreSettings = CoreSettings(
+    internal fun jsonToSettings(o: JSONObject): CoreSettings = CoreSettings(
         coreBackendMode = CoreBackendMode.fromCode(o.optString("coreBackendMode")),
-        transportMode = TransportMode.fromCode(o.optString("transportMode")),
         mtu = o.optInt("mtu", 1280).coerceIn(1200, 1500),
-        congestionControl = CongestionControl.fromCode(o.optString("congestionControl")),
         dnsServers = o.optString("dnsServers", "1.1.1.1, 9.9.9.9"),
-        enableEch = o.optBoolean("enableEch", true),
         enableIpv6 = o.optBoolean("enableIpv6", false),
         autoReconnect = o.optBoolean("autoReconnect", true),
-        autoStartOnBoot = o.optBoolean("autoStartOnBoot", false)
+        autoStartOnBoot = o.optBoolean("autoStartOnBoot", false),
+        backgroundWatchdog = o.optBoolean("backgroundWatchdog", true),
+        transportMode = TransportMode.fromCode(o.optString("transportMode")),
+        congestionControl = CongestionControl.fromCode(o.optString("congestionControl")),
+        enableEch = o.optBoolean("enableEch", true),
+        masqueKeepaliveSec = o.optInt("masqueKeepaliveSec", 20).coerceIn(10, 120),
+        singBoxTunStack = SingBoxTunStack.fromCode(o.optString("singBoxTunStack")),
+        singBoxStrictRoute = o.optBoolean("singBoxStrictRoute", false),
+        singBoxSniffing = o.optBoolean("singBoxSniffing", true),
+        singBoxLogLevel = SingBoxLogLevel.fromCode(o.optString("singBoxLogLevel")),
+        singBoxMuxEnabled = o.optBoolean("singBoxMuxEnabled", false),
+        awgKeepaliveSec = o.optInt("awgKeepaliveSec", 25).coerceIn(0, 120),
+        awgOverrideProfileMtu = o.optBoolean("awgOverrideProfileMtu", false),
+        awgOverrideProfileDns = o.optBoolean("awgOverrideProfileDns", false)
     )
 
     private fun statsToJson(s: TunnelTrafficStats): JSONObject = JSONObject().apply {

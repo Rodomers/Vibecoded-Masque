@@ -9,6 +9,7 @@ import com.example.data.model.LogLevel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
@@ -31,7 +32,8 @@ class VpnBootReceiver : BroadcastReceiver() {
             return
         }
 
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        val bootScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        bootScope.launch {
             try {
                 if (VpnCrashLoopGuard.hasUncleanNativeCrash(appContext)) {
                     VpnCrashLoopGuard.consumeUncleanNativeCrash(appContext)
@@ -71,6 +73,7 @@ class VpnBootReceiver : BroadcastReceiver() {
                 VpnConnectionLauncher.startConnect(appContext, activeProfile.id)
             } finally {
                 pendingResult.finish()
+                bootScope.cancel()
             }
         }
     }

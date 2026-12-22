@@ -1,6 +1,7 @@
 package com.example.util
 
 import android.content.Context
+import com.example.vpn.VpnRuntimeState
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -36,8 +37,9 @@ object CrashReportStore {
                     appendLine("Error: ${throwable.javaClass.name}: ${throwable.message.orEmpty()}")
                     appendLine(stackLines)
                 }
+                val sanitizedReport = VpnRuntimeState.sanitizeLogMessage(report)
                 val target = File(appContext.filesDir, CRASH_FILE_NAME)
-                target.writeText(report, Charsets.UTF_8)
+                target.writeText(sanitizedReport, Charsets.UTF_8)
             }
             previous?.uncaughtException(thread, throwable)
         }

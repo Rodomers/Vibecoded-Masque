@@ -110,16 +110,55 @@ data class SupportedCoreEntry(
     val skippedAarName: String? = null
 )
 
+enum class SingBoxTunStack(val code: String, val label: String) {
+    GVISOR("gvisor", "gVisor"),
+    SYSTEM("system", "System"),
+    MIXED("mixed", "Mixed");
+
+    companion object {
+        fun fromCode(code: String?): SingBoxTunStack =
+            entries.firstOrNull { it.code.equals(code?.trim(), ignoreCase = true) } ?: GVISOR
+    }
+}
+
+enum class SingBoxLogLevel(val code: String, val labelRu: String) {
+    WARN("warn", "Ошибки"),
+    INFO("info", "Инфо"),
+    DEBUG("debug", "Отладка");
+
+    companion object {
+        fun fromCode(code: String?): SingBoxLogLevel =
+            entries.firstOrNull { it.code.equals(code?.trim(), ignoreCase = true) } ?: WARN
+    }
+}
+
 data class CoreSettings(
+    // Shared settings across all cores
     val coreBackendMode: CoreBackendMode = CoreBackendMode.AUTO,
-    val transportMode: TransportMode = TransportMode.AUTO,
     val mtu: Int = 1280,
-    val congestionControl: CongestionControl = CongestionControl.BBR,
     val dnsServers: String = "1.1.1.1, 9.9.9.9",
-    val enableEch: Boolean = true,
     val enableIpv6: Boolean = false,
     val autoReconnect: Boolean = true,
-    val autoStartOnBoot: Boolean = false
+    val autoStartOnBoot: Boolean = false,
+    val backgroundWatchdog: Boolean = true,
+
+    // MASQUE-specific settings
+    val transportMode: TransportMode = TransportMode.AUTO,
+    val congestionControl: CongestionControl = CongestionControl.BBR,
+    val enableEch: Boolean = true,
+    val masqueKeepaliveSec: Int = 20,
+
+    // sing-box-specific settings
+    val singBoxTunStack: SingBoxTunStack = SingBoxTunStack.GVISOR,
+    val singBoxStrictRoute: Boolean = false,
+    val singBoxSniffing: Boolean = true,
+    val singBoxLogLevel: SingBoxLogLevel = SingBoxLogLevel.WARN,
+    val singBoxMuxEnabled: Boolean = false,
+
+    // AmneziaWG-specific settings
+    val awgKeepaliveSec: Int = 25,
+    val awgOverrideProfileMtu: Boolean = false,
+    val awgOverrideProfileDns: Boolean = false
 )
 
 data class TunnelTrafficStats(

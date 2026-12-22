@@ -250,12 +250,29 @@ object VpnRuntimeState {
         _trafficStats.value = stats
     }
 
-    fun appendLog(level: LogLevel, message: String) {
-        // Never allow raw PEM private keys, Basic auth, or bearer tokens into logs
-        val sanitized = message
-            .replace(Regex("(Bearer|Basic)\\s+\\S+", RegexOption.IGNORE_CASE), "$1 ***")
-            .replace(Regex("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----"), "[REDACTED KEY]")
+    private val BEARER_OR_BASIC_REGEX = Regex("(Bearer|Basic)\\s+\\S+", RegexOption.IGNORE_CASE)
+    private val PEM_KEY_REGEX = Regex("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----")
+    private val MLKEM_KEY_REGEX = Regex("mlkem768x25519plus\\.\\S+", RegexOption.IGNORE_CASE)
+    private val QUERY_SECRET_REGEX = Regex(
+        "([?&](?:token|password|key|pbk|sid|encryption|auth)=)[^&\\s]+",
+        RegexOption.IGNORE_CASE
+    )
+    private val SECRET_KV_REGEX = Regex(
+        "(private_?key|pre_?shared_?key|preshared_?key|password|auth_?token|access_?token|token)(\\s*[:=]\\s*)([^\\s,;\"'}&]+)",
+        RegexOption.IGNORE_CASE
+    )
 
+    internal fun sanitizeLogMessage(message: String): String {
+        return message
+            .replace(BEARER_OR_BASIC_REGEX, "$1 ***")
+            .replace(PEM_KEY_REGEX, "[REDACTED KEY]")
+            .replace(MLKEM_KEY_REGEX, "mlkem768x25519plus.[REDACTED]")
+            .replace(QUERY_SECRET_REGEX, "$1[REDACTED]")
+            .replace(SECRET_KV_REGEX, "$1$2[REDACTED]")
+    }
+
+    fun appendLog(level: LogLevel, message: String) {
+        val sanitized = sanitizeLogMessage(message)
         _logs.update { current ->
             (current + TunnelLogEntry(level = level, message = sanitized)).takeLast(MAX_LOG_ENTRIES)
         }

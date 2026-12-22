@@ -7,6 +7,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -35,6 +36,10 @@ class Http2MasqueTransport(
 
     private val peerConnectionSendWindow = AtomicInteger(INITIAL_FLOW_CONTROL_WINDOW)
     private val peerStreamSendWindow = AtomicInteger(INITIAL_FLOW_CONTROL_WINDOW)
+    private val lastFrameReceivedAtMs = AtomicLong(System.currentTimeMillis())
+
+    val lastActivityTimestampMs: Long
+        get() = lastFrameReceivedAtMs.get()
 
     private var unackedConnRecvBytes = 0
     private var unackedStreamRecvBytes = 0
@@ -305,6 +310,7 @@ class Http2MasqueTransport(
         if (length > 0) {
             input.readFully(payload)
         }
+        lastFrameReceivedAtMs.set(System.currentTimeMillis())
         return Frame(type, flags, streamId, payload)
     }
 

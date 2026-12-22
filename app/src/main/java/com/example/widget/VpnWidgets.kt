@@ -3,6 +3,7 @@ package com.example.widget
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -36,14 +37,15 @@ open class BaseVpnWidgetProvider(
         }
     }
 
-    override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-        if (intent.action == ACTION_WIDGET_TOGGLE) {
-            handleWidgetToggle(context)
-        }
-    }
+}
 
-    private fun handleWidgetToggle(context: Context) {
+/**
+ * Unexported internal receiver invoked exclusively via our own widget PendingIntent.
+ */
+class VpnWidgetActionReceiver : BroadcastReceiver() {
+
+    override fun onReceive(context: Context, intent: Intent?) {
+        if (intent?.action != ACTION_WIDGET_TOGGLE) return
         VpnRuntimeState.reconcileIfServiceDead()
         val state = VpnRuntimeState.connectionState.value
         when (state) {
@@ -173,8 +175,8 @@ object VpnWidgetUpdater {
         )
         views.setOnClickPendingIntent(R.id.widget_root, openPi)
 
-        // Clicking the power button toggles VPN directly
-        val toggleIntent = Intent(context, providerClass).apply {
+        // Clicking the power button toggles VPN via unexported internal receiver
+        val toggleIntent = Intent(context, VpnWidgetActionReceiver::class.java).apply {
             action = ACTION_WIDGET_TOGGLE
         }
         val togglePi = PendingIntent.getBroadcast(

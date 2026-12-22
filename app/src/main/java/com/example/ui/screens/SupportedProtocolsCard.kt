@@ -137,17 +137,14 @@ internal fun SupportedProtocolsCard(
                 )
             }
 
-            supportedCores.forEach { core ->
+            val activeCores = supportedCores.filter { it.isBundled }
+            activeCores.forEach { core ->
                 Surface(
                     shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                     border = BorderStroke(
                         1.dp,
-                        if (core.isBundled) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant
-                        }
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
                     ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -156,9 +153,9 @@ internal fun SupportedProtocolsCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = if (core.isBundled) Icons.Filled.CheckCircle else Icons.Filled.Extension,
+                            imageVector = Icons.Filled.CheckCircle,
                             contentDescription = null,
-                            tint = if (core.isBundled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
@@ -219,19 +216,24 @@ internal fun SupportedProtocolsCard(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        IconButton(
-                            onClick = {
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(core.repoUrl)))
+                        if (core.repoUrl.startsWith("https://", ignoreCase = true)) {
+                            IconButton(
+                                onClick = {
+                                    runCatching {
+                                        val uri = Uri.parse(core.repoUrl)
+                                        if (uri.scheme.equals("https", ignoreCase = true)) {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                                        }
+                                    }
                                 }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                    contentDescription = "Открыть репозиторий ${core.name}",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                contentDescription = "Открыть репозиторий ${core.name}",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
                         }
                     }
                 }

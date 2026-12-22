@@ -95,7 +95,6 @@
             android:label="@string/widget_compact_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.example.widget.ACTION_WIDGET_TOGGLE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -109,12 +108,16 @@
             android:label="@string/widget_status_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.example.widget.ACTION_WIDGET_TOGGLE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_vbpn_status_info" />
         </receiver>
+
+        <!-- Private internal receiver for widget toggle PendingIntents (blocks third-party broadcast spoofing) -->
+        <receiver
+            android:name=".widget.VpnWidgetActionReceiver"
+            android:exported="false" />
     </application>
 
 </manifest>

@@ -12,6 +12,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.CongestionControl
 import com.example.data.model.CoreBackendMode
 import com.example.data.model.CoreSettings
+import com.example.data.model.SingBoxLogLevel
+import com.example.data.model.SingBoxTunStack
 import com.example.data.model.SplitTunnelMode
 import com.example.data.model.ThemeMode
 import com.example.data.model.TransportMode
@@ -35,6 +37,16 @@ class MasquePreferences(private val context: Context) {
         val ENABLE_IPV6 = booleanPreferencesKey("enable_ipv6")
         val AUTO_RECONNECT = booleanPreferencesKey("auto_reconnect")
         val AUTO_START_ON_BOOT = booleanPreferencesKey("auto_start_on_boot")
+        val BACKGROUND_WATCHDOG = booleanPreferencesKey("background_watchdog")
+        val MASQUE_KEEPALIVE_SEC = intPreferencesKey("masque_keepalive_sec")
+        val SINGBOX_TUN_STACK = stringPreferencesKey("singbox_tun_stack")
+        val SINGBOX_STRICT_ROUTE = booleanPreferencesKey("singbox_strict_route")
+        val SINGBOX_SNIFFING = booleanPreferencesKey("singbox_sniffing")
+        val SINGBOX_LOG_LEVEL = stringPreferencesKey("singbox_log_level")
+        val SINGBOX_MUX_ENABLED = booleanPreferencesKey("singbox_mux_enabled")
+        val AWG_KEEPALIVE_SEC = intPreferencesKey("awg_keepalive_sec")
+        val AWG_OVERRIDE_PROFILE_MTU = booleanPreferencesKey("awg_override_profile_mtu")
+        val AWG_OVERRIDE_PROFILE_DNS = booleanPreferencesKey("awg_override_profile_dns")
         val SHOULD_RESTORE_VPN = booleanPreferencesKey("should_restore_vpn")
         val THEME_MODE = stringPreferencesKey("theme_mode")
     }
@@ -54,14 +66,24 @@ class MasquePreferences(private val context: Context) {
     val coreSettings: Flow<CoreSettings> = context.masqueDataStore.data.map { prefs ->
         CoreSettings(
             coreBackendMode = CoreBackendMode.AUTO,
-            transportMode = TransportMode.fromCode(prefs[Keys.TRANSPORT_MODE]),
             mtu = (prefs[Keys.MTU] ?: 1280).coerceIn(1200, 1500),
-            congestionControl = CongestionControl.fromCode(prefs[Keys.CONGESTION]),
             dnsServers = prefs[Keys.DNS_SERVERS]?.ifBlank { "1.1.1.1, 9.9.9.9" } ?: "1.1.1.1, 9.9.9.9",
-            enableEch = prefs[Keys.ENABLE_ECH] ?: true,
             enableIpv6 = prefs[Keys.ENABLE_IPV6] ?: false,
             autoReconnect = prefs[Keys.AUTO_RECONNECT] ?: true,
-            autoStartOnBoot = prefs[Keys.AUTO_START_ON_BOOT] ?: false
+            autoStartOnBoot = prefs[Keys.AUTO_START_ON_BOOT] ?: false,
+            backgroundWatchdog = prefs[Keys.BACKGROUND_WATCHDOG] ?: true,
+            transportMode = TransportMode.fromCode(prefs[Keys.TRANSPORT_MODE]),
+            congestionControl = CongestionControl.fromCode(prefs[Keys.CONGESTION]),
+            enableEch = prefs[Keys.ENABLE_ECH] ?: true,
+            masqueKeepaliveSec = (prefs[Keys.MASQUE_KEEPALIVE_SEC] ?: 20).coerceIn(10, 120),
+            singBoxTunStack = SingBoxTunStack.fromCode(prefs[Keys.SINGBOX_TUN_STACK]),
+            singBoxStrictRoute = prefs[Keys.SINGBOX_STRICT_ROUTE] ?: false,
+            singBoxSniffing = prefs[Keys.SINGBOX_SNIFFING] ?: true,
+            singBoxLogLevel = SingBoxLogLevel.fromCode(prefs[Keys.SINGBOX_LOG_LEVEL]),
+            singBoxMuxEnabled = prefs[Keys.SINGBOX_MUX_ENABLED] ?: false,
+            awgKeepaliveSec = (prefs[Keys.AWG_KEEPALIVE_SEC] ?: 25).coerceIn(0, 120),
+            awgOverrideProfileMtu = prefs[Keys.AWG_OVERRIDE_PROFILE_MTU] ?: false,
+            awgOverrideProfileDns = prefs[Keys.AWG_OVERRIDE_PROFILE_DNS] ?: false
         )
     }
 
@@ -96,6 +118,16 @@ class MasquePreferences(private val context: Context) {
             prefs[Keys.ENABLE_IPV6] = updated.enableIpv6
             prefs[Keys.AUTO_RECONNECT] = updated.autoReconnect
             prefs[Keys.AUTO_START_ON_BOOT] = updated.autoStartOnBoot
+            prefs[Keys.BACKGROUND_WATCHDOG] = updated.backgroundWatchdog
+            prefs[Keys.MASQUE_KEEPALIVE_SEC] = updated.masqueKeepaliveSec.coerceIn(10, 120)
+            prefs[Keys.SINGBOX_TUN_STACK] = updated.singBoxTunStack.code
+            prefs[Keys.SINGBOX_STRICT_ROUTE] = updated.singBoxStrictRoute
+            prefs[Keys.SINGBOX_SNIFFING] = updated.singBoxSniffing
+            prefs[Keys.SINGBOX_LOG_LEVEL] = updated.singBoxLogLevel.code
+            prefs[Keys.SINGBOX_MUX_ENABLED] = updated.singBoxMuxEnabled
+            prefs[Keys.AWG_KEEPALIVE_SEC] = updated.awgKeepaliveSec.coerceIn(0, 120)
+            prefs[Keys.AWG_OVERRIDE_PROFILE_MTU] = updated.awgOverrideProfileMtu
+            prefs[Keys.AWG_OVERRIDE_PROFILE_DNS] = updated.awgOverrideProfileDns
         }
     }
 

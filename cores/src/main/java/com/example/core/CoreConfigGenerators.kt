@@ -68,7 +68,8 @@ object CoreConfigGenerators {
         val meta = enrichMetaFromRawOutbound(rawMeta)
 
         val dnsServers = parseDnsList(profile.dnsServers.ifBlank { settings.dnsServers }, allowIpv6 = settings.enableIpv6)
-        val outbound = buildSingBoxOutbound(profile, meta)
+        val outbound = buildSingBoxOutbound(profile, meta, settings)
+        val effectiveMtu = resolveEffectiveMtu(profile, settings)
 
         val tunIpv4 = effectiveSingBoxTunIpv4(profile)
         val tunAddresses = JSONArray().apply {
@@ -92,7 +93,7 @@ object CoreConfigGenerators {
         val root = JSONObject().apply {
             put("log", JSONObject().apply {
                 put("disabled", false)
-                put("level", if (!logFilePath.isNullOrBlank()) "debug" else "info")
+                put("level", settings.singBoxLogLevel.code)
                 put("timestamp", true)
                 if (!logFilePath.isNullOrBlank()) {
                     put("output", logFilePath)
@@ -163,13 +164,12 @@ object CoreConfigGenerators {
                         }
                         if (tunFd != null) put("tun_fd", tunFd)
                     }
-                    put("mtu", profile.mtu.coerceIn(1200, 1500))
+                    put("mtu", effectiveMtu)
                     put("auto_route", true)
-                    // Android VpnService enforces routing via Builder.addRoute(); strict_route can block DNS/forwarding
-                    put("strict_route", !useModernSchema)
-                    put("stack", "gvisor")
+                    put("strict_route", if (useModernSchema) settings.singBoxStrictRoute else true)
+                    put("stack", settings.singBoxTunStack.code)
                     if (!useModernSchema) {
-                        put("sniff", true)
+                        put("sniff", settings.singBoxSniffing)
                     }
                 })
             })
@@ -183,7 +183,9 @@ object CoreConfigGenerators {
             put("route", JSONObject().apply {
                 put("rules", JSONArray().apply {
                     if (useModernSchema) {
-                        put(JSONObject().put("action", "sniff"))
+                        if (settings.singBoxSniffing) {
+                            put(JSONObject().put("action", "sniff"))
+                        }
                         put(JSONObject().put("protocol", "dns").put("action", "hijack-dns"))
                     } else {
                         put(JSONObject().put("protocol", "dns").put("outbound", "dns-out"))
@@ -359,11 +361,24 @@ object CoreConfigGenerators {
             if (profile.protocolMetaJson.isNotBlank()) JSONObject(profile.protocolMetaJson) else JSONObject()
         }.getOrDefault(JSONObject())
 
+        val effectiveMtu = resolveEffectiveMtu(profile, settings)
+        val effectiveDns = if (settings.awgOverrideProfileDns) {
+            parseDnsList(settings.dnsServers, allowIpv6 = settings.enableIpv6).joinToString(", ")
+        } else {
+            profile.dnsServers.ifBlank { settings.dnsServers }.ifBlank { "1.1.1.1, 8.8.8.8" }
+        }
+        val effectiveKeepalive = settings.awgKeepaliveSec.coerceIn(0, 120)
+
         val existingIni = meta.optString("rawIni").trim()
         if (existingIni.contains("[Interface]", ignoreCase = true) &&
             existingIni.contains("[Peer]", ignoreCase = true)
         ) {
-            return existingIni
+            return applyAmneziaSettingsToIni(
+                rawIni = existingIni,
+                overrideMtu = if (settings.awgOverrideProfileMtu) effectiveMtu else null,
+                overrideDns = if (settings.awgOverrideProfileDns) effectiveDns else null,
+                keepaliveSec = effectiveKeepalive
+            )
         }
 
         val privateKey = meta.optString("privateKey")
@@ -378,16 +393,15 @@ object CoreConfigGenerators {
             add(profile.clientIpv4.ifBlank { "10.66.66.2/32" })
             if (settings.enableIpv6 && profile.clientIpv6.isNotBlank()) add(profile.clientIpv6)
         }.joinToString(", ")
-        val dns = profile.dnsServers.ifBlank { settings.dnsServers }.ifBlank { "1.1.1.1, 8.8.8.8" }
         val allowedIps = meta.optString("allowedIps").ifBlank { "0.0.0.0/0, ::/0" }
-        val keepalive = meta.optInt("persistentKeepalive", 25)
+        val keepalive = if (effectiveKeepalive > 0) effectiveKeepalive else meta.optInt("persistentKeepalive", 0)
 
         return buildString {
             appendLine("[Interface]")
             appendLine("PrivateKey = $privateKey")
             appendLine("Address = $addresses")
-            appendLine("DNS = $dns")
-            appendLine("MTU = ${profile.mtu.coerceIn(1200, 1500)}")
+            appendLine("DNS = $effectiveDns")
+            appendLine("MTU = $effectiveMtu")
             listOf(
                 "jc" to "Jc",
                 "jmin" to "Jmin",
@@ -421,6 +435,82 @@ object CoreConfigGenerators {
             appendLine("AllowedIPs = $allowedIps")
             if (keepalive > 0) appendLine("PersistentKeepalive = $keepalive")
         }.trim()
+    }
+
+    private fun resolveEffectiveMtu(profile: VpnProfileSpec, settings: CoreSettings): Int {
+        val globalMtu = settings.mtu.coerceIn(1200, 1500)
+        val profileMtu = profile.mtu.coerceIn(1200, 1500)
+        return when (profile.vpnProtocol) {
+            VpnProtocol.AMNEZIA_WG, VpnProtocol.WIREGUARD ->
+                if (settings.awgOverrideProfileMtu) globalMtu else profileMtu
+            else ->
+                if (profile.mtu == 1280 || profile.mtu !in 1200..1500) globalMtu else profileMtu
+        }
+    }
+
+    private fun applyAmneziaSettingsToIni(
+        rawIni: String,
+        overrideMtu: Int?,
+        overrideDns: String?,
+        keepaliveSec: Int
+    ): String {
+        val output = mutableListOf<String>()
+        var section = ""
+        var replacedMtu = false
+        var replacedDns = false
+        var peerHasKeepalive = false
+
+        fun flushInterfaceOverrides() {
+            if (overrideMtu != null && !replacedMtu) {
+                output.add("MTU = $overrideMtu")
+                replacedMtu = true
+            }
+            if (overrideDns != null && !replacedDns) {
+                output.add("DNS = $overrideDns")
+                replacedDns = true
+            }
+        }
+
+        fun flushPeerKeepalive() {
+            if (keepaliveSec > 0 && !peerHasKeepalive) {
+                output.add("PersistentKeepalive = $keepaliveSec")
+                peerHasKeepalive = true
+            }
+        }
+
+        rawIni.lineSequence().forEach { line ->
+            val trimmed = line.trim()
+            if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+                if (section == "interface") flushInterfaceOverrides()
+                if (section == "peer") flushPeerKeepalive()
+                section = trimmed.substring(1, trimmed.length - 1).trim().lowercase()
+                if (section == "peer") peerHasKeepalive = false
+                output.add(line)
+                return@forEach
+            }
+            val eq = trimmed.indexOf('=')
+            val key = if (eq > 0) trimmed.substring(0, eq).trim().lowercase() else ""
+            when {
+                section == "interface" && key == "mtu" && overrideMtu != null -> {
+                    output.add("MTU = $overrideMtu")
+                    replacedMtu = true
+                }
+                section == "interface" && key == "dns" && overrideDns != null -> {
+                    output.add("DNS = $overrideDns")
+                    replacedDns = true
+                }
+                section == "peer" && key == "persistentkeepalive" -> {
+                    if (keepaliveSec > 0) {
+                        output.add("PersistentKeepalive = $keepaliveSec")
+                    }
+                    peerHasKeepalive = true
+                }
+                else -> output.add(line)
+            }
+        }
+        if (section == "interface") flushInterfaceOverrides()
+        if (section == "peer") flushPeerKeepalive()
+        return output.joinToString("\n").trim()
     }
 
     private fun buildXrayOutbound(profile: VpnProfileSpec, meta: JSONObject): JSONObject {
@@ -580,7 +670,11 @@ object CoreConfigGenerators {
         }
     }
 
-    private fun buildSingBoxOutbound(profile: VpnProfileSpec, meta: JSONObject): JSONObject {
+    private fun buildSingBoxOutbound(
+        profile: VpnProfileSpec,
+        meta: JSONObject,
+        settings: CoreSettings
+    ): JSONObject {
         if (meta.optString("sourceFormat") == "singbox-outbound") {
             meta.optJSONObject("rawOutbound")?.let { raw ->
                 return JSONObject(raw.toString()).put("tag", "proxy")
@@ -678,8 +772,11 @@ object CoreConfigGenerators {
                     put("tls", tlsObj)
                 }
                 if (transportObj != null) put("transport", transportObj)
+                if (settings.singBoxMuxEnabled && !has("flow")) {
+                    put("multiplex", buildSingBoxMultiplex())
+                }
             }
-            VpnProtocol.AMNEZIA_WG, VpnProtocol.WIREGUARD -> buildSingBoxWireGuardOutbound(profile, meta)
+            VpnProtocol.AMNEZIA_WG, VpnProtocol.WIREGUARD -> buildSingBoxWireGuardOutbound(profile, meta, settings)
             VpnProtocol.VMESS -> JSONObject().apply {
                 put("type", "vmess")
                 put("tag", "proxy")
@@ -692,6 +789,9 @@ object CoreConfigGenerators {
                     put("tls", baseTls)
                 }
                 if (transportObj != null) put("transport", transportObj)
+                if (settings.singBoxMuxEnabled) {
+                    put("multiplex", buildSingBoxMultiplex())
+                }
             }
             VpnProtocol.TROJAN -> JSONObject().apply {
                 put("type", "trojan")
@@ -716,6 +816,9 @@ object CoreConfigGenerators {
                     put("tls", tlsObj)
                 }
                 if (transportObj != null) put("transport", transportObj)
+                if (settings.singBoxMuxEnabled) {
+                    put("multiplex", buildSingBoxMultiplex())
+                }
             }
             VpnProtocol.SHADOWSOCKS -> JSONObject().apply {
                 put("type", "shadowsocks")
@@ -724,6 +827,9 @@ object CoreConfigGenerators {
                 put("server_port", profile.serverPort)
                 put("method", meta.optString("method").ifBlank { profile.authUsername.ifBlank { "chacha20-ietf-poly1305" } })
                 put("password", meta.optString("password").ifBlank { profile.authToken })
+                if (settings.singBoxMuxEnabled) {
+                    put("multiplex", buildSingBoxMultiplex())
+                }
             }
             VpnProtocol.SOCKS -> JSONObject().apply {
                 put("type", "socks")
@@ -742,11 +848,23 @@ object CoreConfigGenerators {
         }
     }
 
+    private fun buildSingBoxMultiplex(): JSONObject = JSONObject().apply {
+        put("enabled", true)
+        put("protocol", "h2mux")
+        put("max_connections", 4)
+        put("min_streams", 4)
+        put("padding", false)
+    }
+
     /**
      * Generates a `sing-box-lx` WireGuard/AmneziaWG outbound (`type: "wireguard"`)
      * supporting AWG 1.0 / 2.0 / 3.x parameters (`jc`, `jmin`, `jmax`, `s1..s4`, `h1..h4`, `i1..i5`, `j1..j3`, `itime`).
      */
-    private fun buildSingBoxWireGuardOutbound(profile: VpnProfileSpec, meta: JSONObject): JSONObject {
+    private fun buildSingBoxWireGuardOutbound(
+        profile: VpnProfileSpec,
+        meta: JSONObject,
+        settings: CoreSettings
+    ): JSONObject {
         val iniFields = parseIniFields(meta.optString("rawIni"))
         val privateKey = listOf(
             meta.optString("privateKey"),
@@ -796,7 +914,7 @@ object CoreConfigGenerators {
             put("private_key", privateKey)
             put("peer_public_key", publicKey)
             if (psk.isNotBlank()) put("pre_shared_key", psk)
-            put("mtu", profile.mtu.coerceIn(1200, 1500))
+            put("mtu", resolveEffectiveMtu(profile, settings))
 
             // Reserved bytes (e.g. Cloudflare WARP)
             val reservedRaw = meta.optString("reserved").ifBlank { iniFields["reserved"].orEmpty() }

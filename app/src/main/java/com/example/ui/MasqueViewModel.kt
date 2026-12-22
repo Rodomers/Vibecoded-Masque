@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.MasqueVpnApp
@@ -18,6 +19,8 @@ import com.example.data.model.CoreSettings
 import com.example.data.model.CoreVersionStatus
 import com.example.data.model.InstalledAppInfo
 import com.example.data.model.LogLevel
+import com.example.data.model.SingBoxLogLevel
+import com.example.data.model.SingBoxTunStack
 import com.example.data.model.SplitTunnelMode
 import com.example.data.model.SupportedCoreEntry
 import com.example.data.model.ThemeMode
@@ -102,6 +105,9 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _isLoadingApps = MutableStateFlow(false)
     val isLoadingApps: StateFlow<Boolean> = _isLoadingApps.asStateFlow()
+
+    @Volatile
+    private var lastSubscriptionsTabCheckElapsedMs: Long = 0L
 
     private val _coreVersionsState = MutableStateFlow<CoreVersionsState>(CoreVersionsState.Idle)
     val coreVersionsState: StateFlow<CoreVersionsState> = _coreVersionsState.asStateFlow()
@@ -196,7 +202,6 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
     )
 
     init {
-        loadInstalledApps()
         refreshLocalCoreVersions()
         checkCoreVersions()
         if (AppUpdateConfig.isConfigured) {
@@ -291,6 +296,7 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
             syncingIds.value = syncingIds.value + subscriptionId
             val result = repository.syncSubscription(subscriptionId)
             syncingIds.value = syncingIds.value - subscriptionId
+            lastSubscriptionsTabCheckElapsedMs = SystemClock.elapsedRealtime()
             result.fold(
                 onSuccess = { count -> emitMessage("Подписка обновлена · получено узлов: $count") },
                 onFailure = { err -> emitMessage(err.message ?: "Ошибка обновления подписки") }
@@ -299,22 +305,48 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun syncAllSubscriptions() {
+        syncAllSubscriptionsInternal(silent = false)
+    }
+
+    /**
+     * Background subscription refresh triggered when entering the Subscriptions/Keys tab.
+     * Skips if already checked within the last 60 seconds or if a sync is already running.
+     */
+    fun onSubscriptionsTabEntered() {
+        val now = SystemClock.elapsedRealtime()
+        if (lastSubscriptionsTabCheckElapsedMs != 0L &&
+            now - lastSubscriptionsTabCheckElapsedMs < SUBSCRIPTION_TAB_REFRESH_COOLDOWN_MS
+        ) {
+            return
+        }
+        if (syncingIds.value.isNotEmpty()) return
+        val allSubs = uiState.value.subscriptions
+        if (allSubs.isEmpty()) return
+        lastSubscriptionsTabCheckElapsedMs = now
+        syncAllSubscriptionsInternal(silent = true)
+    }
+
+    private fun syncAllSubscriptionsInternal(silent: Boolean) {
         viewModelScope.launch {
             val allSubs = uiState.value.subscriptions
             if (allSubs.isEmpty()) {
-                emitMessage("Нет подписок для обновления")
+                if (!silent) emitMessage("Нет подписок для обновления")
                 return@launch
             }
+            if (syncingIds.value.isNotEmpty() && silent) return@launch
             val ids = allSubs.map { it.id }.toSet()
+            lastSubscriptionsTabCheckElapsedMs = SystemClock.elapsedRealtime()
             syncingIds.value = syncingIds.value + ids
             val (ok, fail) = repository.syncAllSubscriptions()
             syncingIds.value = syncingIds.value - ids
-            val summary = if (fail == 0) {
-                "Обновлено подписок: $ok"
-            } else {
-                "Обновлено: $ok · ошибок: $fail"
+            if (!silent) {
+                val summary = if (fail == 0) {
+                    "Обновлено подписок: $ok"
+                } else {
+                    "Обновлено: $ok · ошибок: $fail"
+                }
+                emitMessage(summary)
             }
-            emitMessage(summary)
         }
     }
 
@@ -462,7 +494,14 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun ensureInstalledAppsLoaded() {
+        if (_installedApps.value.isEmpty() && !_isLoadingApps.value) {
+            loadInstalledApps()
+        }
+    }
+
     fun loadInstalledApps() {
+        if (_isLoadingApps.value) return
         viewModelScope.launch {
             _isLoadingApps.value = true
             val loaded = withContext(Dispatchers.IO) {
@@ -549,6 +588,66 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
                 if (enabled) "Автозапуск VPN после перезагрузки включён"
                 else "Автозапуск после перезагрузки отключён"
             )
+        }
+    }
+
+    fun updateBackgroundWatchdog(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateCoreSettings { it.copy(backgroundWatchdog = enabled) }
+        }
+    }
+
+    fun updateMasqueKeepaliveSec(seconds: Int) {
+        viewModelScope.launch {
+            repository.updateCoreSettings { it.copy(masqueKeepaliveSec = seconds.coerceIn(10, 120)) }
+        }
+    }
+
+    fun updateSingBoxTunStack(stack: SingBoxTunStack) {
+        viewModelScope.launch {
+            repository.updateCoreSettings { it.copy(singBoxTunStack = stack) }
+        }
+    }
+
+    fun updateSingBoxStrictRoute(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateCoreSettings { it.copy(singBoxStrictRoute = enabled) }
+        }
+    }
+
+    fun updateSingBoxSniffing(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateCoreSettings { it.copy(singBoxSniffing = enabled) }
+        }
+    }
+
+    fun updateSingBoxLogLevel(level: SingBoxLogLevel) {
+        viewModelScope.launch {
+            repository.updateCoreSettings { it.copy(singBoxLogLevel = level) }
+        }
+    }
+
+    fun updateSingBoxMuxEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateCoreSettings { it.copy(singBoxMuxEnabled = enabled) }
+        }
+    }
+
+    fun updateAwgKeepaliveSec(seconds: Int) {
+        viewModelScope.launch {
+            repository.updateCoreSettings { it.copy(awgKeepaliveSec = seconds.coerceIn(0, 120)) }
+        }
+    }
+
+    fun updateAwgOverrideProfileMtu(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateCoreSettings { it.copy(awgOverrideProfileMtu = enabled) }
+        }
+    }
+
+    fun updateAwgOverrideProfileDns(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateCoreSettings { it.copy(awgOverrideProfileDns = enabled) }
         }
     }
 
@@ -687,6 +786,10 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
         val lastCrashReport: String?,
         val detectedCoreVersions: Map<String, String>
     )
+
+    companion object {
+        const val SUBSCRIPTION_TAB_REFRESH_COOLDOWN_MS: Long = 60_000L
+    }
 }
 
 fun formatInterval(minutes: Int): String = when {

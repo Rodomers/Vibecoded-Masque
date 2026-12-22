@@ -311,6 +311,7 @@ private fun SubscriptionCard(
         IntervalSource.MANUAL_FALLBACK -> stringResource(R.string.interval_source_manual)
     }
     val dateFmt = remember { SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()) }
+    val expireDateFmt = remember { SimpleDateFormat("dd.MM.yyyy", Locale.getDefault()) }
 
     Card(
         modifier = modifier
@@ -463,7 +464,7 @@ private fun SubscriptionCard(
                     )
                     subscription.expireEpochSeconds?.takeIf { it > 0L }?.let { exp ->
                         Text(
-                            text = "До ${SimpleDateFormat("dd.MM.yyyy", Locale.getDefault()).format(Date(exp * 1000L))}",
+                            text = "До ${expireDateFmt.format(Date(exp * 1000L))}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

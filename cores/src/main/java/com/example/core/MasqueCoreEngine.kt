@@ -386,12 +386,15 @@ class HybridMasqueCoreEngine(
     ): SelectionResult {
         val vlessEncryption = extractVlessEncryption(profile)
         val hasVlessEncryption = isMlkemVless(profile)
+        val redactedEncryptionLabel = vlessEncryption
+            .substringBefore('.')
+            .ifBlank { "mlkem768x25519plus" }
 
         return when (settings.coreBackendMode) {
             CoreBackendMode.XRAY -> {
                 if (xrayEngine != null) {
                     if (hasVlessEncryption) {
-                        callbacks.onLog(LogLevel.INFO, "VLESS ($vlessEncryption) → вручную выбрано Xray-core (libv2ray.aar)")
+                        callbacks.onLog(LogLevel.INFO, "VLESS ($redactedEncryptionLabel) → вручную выбрано Xray-core (libv2ray.aar)")
                     } else {
                         callbacks.onLog(LogLevel.INFO, "Вручную выбрано ядро Xray-core (libv2ray.aar) для ${profile.vpnProtocol.displayName}")
                     }
@@ -413,7 +416,7 @@ class HybridMasqueCoreEngine(
                     )
                 }
                 if (hasVlessEncryption) {
-                    callbacks.onLog(LogLevel.INFO, "Вручную выбрано sing-box-lx ($effectiveSingBoxAarName) для VLESS ($vlessEncryption)")
+                    callbacks.onLog(LogLevel.INFO, "Вручную выбрано sing-box-lx ($effectiveSingBoxAarName) для VLESS ($redactedEncryptionLabel)")
                 } else {
                     callbacks.onLog(LogLevel.INFO, "Вручную выбрано ядро sing-box-lx ($effectiveSingBoxAarName) для ${profile.vpnProtocol.displayName}")
                 }
@@ -423,7 +426,7 @@ class HybridMasqueCoreEngine(
                 when {
                     singBoxEngine != null -> {
                         if (hasVlessEncryption) {
-                            callbacks.onLog(LogLevel.INFO, "Автовыбор: VLESS ($vlessEncryption) → sing-box-lx ($effectiveSingBoxAarName)")
+                            callbacks.onLog(LogLevel.INFO, "Автовыбор: VLESS ($redactedEncryptionLabel) → sing-box-lx ($effectiveSingBoxAarName)")
                         } else {
                             callbacks.onLog(LogLevel.INFO, "Маршрутизация ${profile.vpnProtocol.displayName} через единое ядро sing-box-lx ($effectiveSingBoxAarName)")
                         }

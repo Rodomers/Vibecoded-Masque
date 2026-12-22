@@ -194,7 +194,10 @@ fun AppUpdateSectionCard(
                                                 onClick = {
                                                     val targetUrl = rel.apkDownloadUrl ?: rel.htmlUrl
                                                     runCatching {
-                                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
+                                                        val uri = Uri.parse(targetUrl)
+                                                        if (uri.scheme.equals("https", ignoreCase = true)) {
+                                                            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                                                        }
                                                     }
                                                 },
                                                 modifier = Modifier
@@ -214,7 +217,10 @@ fun AppUpdateSectionCard(
                                                 OutlinedButton(
                                                     onClick = {
                                                         runCatching {
-                                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(rel.htmlUrl)))
+                                                            val uri = Uri.parse(rel.htmlUrl)
+                                                            if (uri.scheme.equals("https", ignoreCase = true)) {
+                                                                context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                                                            }
                                                         }
                                                     },
                                                     modifier = Modifier.height(48.dp)

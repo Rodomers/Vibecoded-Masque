@@ -75,6 +75,8 @@ import com.example.R
 import com.example.data.model.CongestionControl
 import com.example.data.model.CoreFreshness
 import com.example.data.model.CoreVersionStatus
+import com.example.data.model.SingBoxLogLevel
+import com.example.data.model.SingBoxTunStack
 import com.example.data.model.ThemeMode
 import com.example.data.model.TransportMode
 import com.example.ui.CoreVersionsState
@@ -104,10 +106,22 @@ fun CoreSettingsScreen(
     onIpv6Changed: (Boolean) -> Unit,
     onAutoReconnectChanged: (Boolean) -> Unit,
     onAutoStartOnBootChanged: (Boolean) -> Unit,
+    onBackgroundWatchdogChanged: (Boolean) -> Unit,
+    onMasqueKeepaliveChanged: (Int) -> Unit,
+    onSingBoxTunStackChanged: (SingBoxTunStack) -> Unit,
+    onSingBoxStrictRouteChanged: (Boolean) -> Unit,
+    onSingBoxSniffingChanged: (Boolean) -> Unit,
+    onSingBoxLogLevelChanged: (SingBoxLogLevel) -> Unit,
+    onSingBoxMuxChanged: (Boolean) -> Unit,
+    onAwgKeepaliveChanged: (Int) -> Unit,
+    onAwgOverrideMtuChanged: (Boolean) -> Unit,
+    onAwgOverrideDnsChanged: (Boolean) -> Unit,
     onExportJsonConfig: () -> Unit,
     onImportJsonConfig: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val hasSingBox = uiState.supportedCores.any { it.id == "singbox_libbox" && it.isBundled }
+    val hasAwg = uiState.supportedCores.any { (it.id == "amneziawg_go" || it.id == "singbox_libbox") && it.isBundled }
     var dnsText by remember(uiState.coreSettings.dnsServers) {
         mutableStateOf(uiState.coreSettings.dnsServers)
     }
@@ -304,8 +318,8 @@ fun CoreSettingsScreen(
                         ?: xrayEntry?.aarFileName?.takeIf { hasXray && it.isNotBlank() }
                         ?: "другим gomobile-ядром"
                     val bundledCoreSummary = when {
-                        hasSingBox -> "Встроенное ядро: sing-box-lx (${singBoxEntry?.aarFileName?.ifBlank { "libbox.aar" }})"
-                        hasXray -> "Встроенное ядро: Xray-core (${xrayEntry?.aarFileName?.ifBlank { "libv2ray.aar" }})"
+                        hasSingBox -> "Встроенное ядро: sing-box-lx (${singBoxEntry.aarFileName?.ifBlank { "libbox.aar" } ?: "libbox.aar"})"
+                        hasXray -> "Встроенное ядро: Xray-core (${xrayEntry.aarFileName?.ifBlank { "libv2ray.aar" } ?: "libv2ray.aar"})"
                         else -> "Встроенное ядро не найдено в APK"
                     }
                     Card(
@@ -497,11 +511,14 @@ fun CoreSettingsScreen(
                 }
             }
 
-            // Dedicated Read-Only Core Versions Subsection (non-MASQUE cores; status only, no update prompts)
+            // Dedicated Read-Only Core Versions Subsection (only active/bundled cores, including MASQUE)
             item {
                 StaggeredReveal(index = 2) {
                     CoreVersionsStatusCard(
                         coreVersionsState = coreVersionsState,
+                        bundledCoreNames = uiState.supportedCores
+                            .filter { it.isBundled }
+                            .map { it.name.substringBefore(" (") },
                         onRefresh = onRefreshCoreVersions
                     )
                 }
@@ -526,139 +543,369 @@ fun CoreSettingsScreen(
                 }
             }
 
-            // Transport & Protocol Settings Card
+            // 1. Shared Network & Tunnel Settings Card (common across all cores)
             item {
                 StaggeredReveal(index = 5) {
                     Card(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("shared_core_settings_card"),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         shape = MaterialTheme.shapes.large
                     ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.settings_transport_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-
-                        val transports = listOf(
-                            TransportMode.AUTO to "Авто",
-                            TransportMode.QUIC_H3 to "HTTP/3",
-                            TransportMode.TCP_H2 to "HTTP/2"
-                        )
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            transports.forEachIndexed { idx, (mode, label) ->
-                                SegmentedButton(
-                                    selected = uiState.coreSettings.transportMode == mode,
-                                    onClick = { onTransportChanged(mode) },
-                                    shape = SegmentedButtonDefaults.itemShape(idx, transports.size)
-                                ) {
-                                    Text(label)
-                                }
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Общие настройки сети и туннеля",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Применяются ко всем активным ядрам (MASQUE, sing-box, AmneziaWG)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
-                        }
 
-                        // MTU Slider
-                        Column {
+                            // MTU Slider
+                            Column {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.settings_mtu_title),
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    Text(
+                                        text = "${mtuSlider.roundToInt()} байт",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Slider(
+                                    value = mtuSlider,
+                                    onValueChange = { mtuSlider = it },
+                                    onValueChangeFinished = { onMtuChanged(mtuSlider.roundToInt()) },
+                                    valueRange = 1200f..1500f,
+                                    steps = 29
+                                )
+                            }
+
+                            // DNS Input
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(
-                                    text = stringResource(R.string.settings_mtu_title),
-                                    style = MaterialTheme.typography.titleSmall
+                                OutlinedTextField(
+                                    value = dnsText,
+                                    onValueChange = { dnsText = it },
+                                    label = { Text(stringResource(R.string.settings_dns_title)) },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
                                 )
-                                Text(
-                                    text = "${mtuSlider.roundToInt()} байт",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
+                                FilledTonalButton(
+                                    onClick = { onDnsSaved(dnsText) },
+                                    modifier = Modifier.height(52.dp)
+                                ) {
+                                    Text("OK")
+                                }
                             }
-                            Slider(
-                                value = mtuSlider,
-                                onValueChange = { mtuSlider = it },
-                                onValueChangeFinished = { onMtuChanged(mtuSlider.roundToInt()) },
-                                valueRange = 1200f..1500f,
-                                steps = 29
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                            SettingToggleRow(
+                                title = stringResource(R.string.settings_ipv6_title),
+                                description = stringResource(R.string.settings_ipv6_desc),
+                                checked = uiState.coreSettings.enableIpv6,
+                                onCheckedChange = onIpv6Changed
+                            )
+                            SettingToggleRow(
+                                title = stringResource(R.string.settings_reconnect_title),
+                                description = stringResource(R.string.settings_reconnect_desc),
+                                checked = uiState.coreSettings.autoReconnect,
+                                onCheckedChange = onAutoReconnectChanged
+                            )
+                            SettingToggleRow(
+                                title = "Контроль туннеля в фоне",
+                                description = "Автоматически обновлять сокеты и переподключать VPN при выходе из Doze или «зависании» канала",
+                                checked = uiState.coreSettings.backgroundWatchdog,
+                                onCheckedChange = onBackgroundWatchdogChanged
+                            )
+                            SettingToggleRow(
+                                title = stringResource(R.string.settings_autostart_title),
+                                description = stringResource(R.string.settings_autostart_desc),
+                                checked = uiState.coreSettings.autoStartOnBoot,
+                                onCheckedChange = onAutoStartOnBootChanged
                             )
                         }
+                    }
+                }
+            }
 
-                        // Congestion Control
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+            // 2. MASQUE Engine Settings Card
+            item {
+                StaggeredReveal(index = 6) {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("masque_core_settings_card"),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = MaterialTheme.shapes.large
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            Text(
-                                text = stringResource(R.string.settings_congestion_title),
-                                style = MaterialTheme.typography.titleSmall
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Настройки ядра MASQUE",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "RFC 9484 CONNECT-IP · HTTP/2 и HTTP/3",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            val transports = listOf(
+                                TransportMode.AUTO to "Авто",
+                                TransportMode.QUIC_H3 to "HTTP/3",
+                                TransportMode.TCP_H2 to "HTTP/2"
                             )
-                            SingleChoiceSegmentedButtonRow {
-                                CongestionControl.entries.forEachIndexed { idx, cc ->
+                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                transports.forEachIndexed { idx, (mode, label) ->
                                     SegmentedButton(
-                                        selected = uiState.coreSettings.congestionControl == cc,
-                                        onClick = { onCongestionChanged(cc) },
-                                        shape = SegmentedButtonDefaults.itemShape(idx, CongestionControl.entries.size)
+                                        selected = uiState.coreSettings.transportMode == mode,
+                                        onClick = { onTransportChanged(mode) },
+                                        shape = SegmentedButtonDefaults.itemShape(idx, transports.size)
                                     ) {
-                                        Text(cc.label)
+                                        Text(label)
                                     }
                                 }
                             }
-                        }
 
-                        // DNS Input
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = dnsText,
-                                onValueChange = { dnsText = it },
-                                label = { Text(stringResource(R.string.settings_dns_title)) },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            FilledTonalButton(
-                                onClick = { onDnsSaved(dnsText) },
-                                modifier = Modifier.height(52.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("OK")
+                                Text(
+                                    text = stringResource(R.string.settings_congestion_title),
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                SingleChoiceSegmentedButtonRow {
+                                    CongestionControl.entries.forEachIndexed { idx, cc ->
+                                        SegmentedButton(
+                                            selected = uiState.coreSettings.congestionControl == cc,
+                                            onClick = { onCongestionChanged(cc) },
+                                            shape = SegmentedButtonDefaults.itemShape(idx, CongestionControl.entries.size)
+                                        ) {
+                                            Text(cc.label)
+                                        }
+                                    }
+                                }
                             }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Интервал Keepalive (HTTP/2 PING)",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                val keepaliveOptions = listOf(10, 20, 30, 60)
+                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                    keepaliveOptions.forEachIndexed { idx, sec ->
+                                        SegmentedButton(
+                                            selected = uiState.coreSettings.masqueKeepaliveSec == sec,
+                                            onClick = { onMasqueKeepaliveChanged(sec) },
+                                            shape = SegmentedButtonDefaults.itemShape(idx, keepaliveOptions.size)
+                                        ) {
+                                            Text("${sec}с")
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                            SettingToggleRow(
+                                title = stringResource(R.string.settings_ech_title),
+                                description = stringResource(R.string.settings_ech_desc),
+                                checked = uiState.coreSettings.enableEch,
+                                onCheckedChange = onEchChanged
+                            )
                         }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                        SettingToggleRow(
-                            title = stringResource(R.string.settings_ech_title),
-                            description = stringResource(R.string.settings_ech_desc),
-                            checked = uiState.coreSettings.enableEch,
-                            onCheckedChange = onEchChanged
-                        )
-                        SettingToggleRow(
-                            title = stringResource(R.string.settings_ipv6_title),
-                            description = stringResource(R.string.settings_ipv6_desc),
-                            checked = uiState.coreSettings.enableIpv6,
-                            onCheckedChange = onIpv6Changed
-                        )
-                        SettingToggleRow(
-                            title = stringResource(R.string.settings_reconnect_title),
-                            description = stringResource(R.string.settings_reconnect_desc),
-                            checked = uiState.coreSettings.autoReconnect,
-                            onCheckedChange = onAutoReconnectChanged
-                        )
-                        SettingToggleRow(
-                            title = stringResource(R.string.settings_autostart_title),
-                            description = stringResource(R.string.settings_autostart_desc),
-                            checked = uiState.coreSettings.autoStartOnBoot,
-                            onCheckedChange = onAutoStartOnBootChanged
-                        )
                     }
                 }
+            }
+
+            // 3. sing-box Engine Settings Card (shown only when sing-box is bundled)
+            if (hasSingBox) {
+                item {
+                    StaggeredReveal(index = 7) {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("singbox_core_settings_card"),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            shape = MaterialTheme.shapes.large
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "Настройки ядра sing-box",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "VLESS, Reality, XHTTP, Hysteria2, TUIC v5, VMess, Trojan, SS",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "Стек TUN-интерфейса",
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                        SingBoxTunStack.entries.forEachIndexed { idx, stack ->
+                                            SegmentedButton(
+                                                selected = uiState.coreSettings.singBoxTunStack == stack,
+                                                onClick = { onSingBoxTunStackChanged(stack) },
+                                                shape = SegmentedButtonDefaults.itemShape(idx, SingBoxTunStack.entries.size),
+                                                modifier = Modifier.testTag("singbox_stack_${stack.code}")
+                                            ) {
+                                                Text(stack.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "Уровень логирования ядра",
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                        SingBoxLogLevel.entries.forEachIndexed { idx, level ->
+                                            SegmentedButton(
+                                                selected = uiState.coreSettings.singBoxLogLevel == level,
+                                                onClick = { onSingBoxLogLevelChanged(level) },
+                                                shape = SegmentedButtonDefaults.itemShape(idx, SingBoxLogLevel.entries.size),
+                                                modifier = Modifier.testTag("singbox_log_${level.code}")
+                                            ) {
+                                                Text(level.labelRu, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                                SettingToggleRow(
+                                    title = "Анализ протоколов (Sniffing)",
+                                    description = "Определять домен из TLS/HTTP трафика для корректной маршрутизации и DNS",
+                                    checked = uiState.coreSettings.singBoxSniffing,
+                                    onCheckedChange = onSingBoxSniffingChanged
+                                )
+                                SettingToggleRow(
+                                    title = "Строгая маршрутизация (strict_route)",
+                                    description = "Изолировать трафик внутри TUN; отключите, если возникают проблемы с локальным DNS",
+                                    checked = uiState.coreSettings.singBoxStrictRoute,
+                                    onCheckedChange = onSingBoxStrictRouteChanged
+                                )
+                                SettingToggleRow(
+                                    title = "Мультиплексирование (h2mux)",
+                                    description = "Объединять TCP-потоки (VLESS без Vision, VMess, Trojan, SS) для снижения задержек",
+                                    checked = uiState.coreSettings.singBoxMuxEnabled,
+                                    onCheckedChange = onSingBoxMuxChanged
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. AmneziaWG Engine Settings Card (shown when AmneziaWG or sing-box is bundled)
+            if (hasAwg) {
+                item {
+                    StaggeredReveal(index = 8) {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("amneziawg_core_settings_card"),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            shape = MaterialTheme.shapes.large
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "Настройки ядра AmneziaWG",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "AmneziaWG 1.0 / 2.0 / 3.x и классический WireGuard",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "PersistentKeepalive (удержание NAT в фоне)",
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    val awgKeepaliveOptions = listOf(0 to "Выкл", 15 to "15с", 25 to "25с", 45 to "45с")
+                                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                        awgKeepaliveOptions.forEachIndexed { idx, (sec, label) ->
+                                            SegmentedButton(
+                                                selected = uiState.coreSettings.awgKeepaliveSec == sec,
+                                                onClick = { onAwgKeepaliveChanged(sec) },
+                                                shape = SegmentedButtonDefaults.itemShape(idx, awgKeepaliveOptions.size),
+                                                modifier = Modifier.testTag("awg_keepalive_$sec")
+                                            ) {
+                                                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                                SettingToggleRow(
+                                    title = "Переопределять MTU из профиля",
+                                    description = "Принудительно применять общий MTU (${uiState.coreSettings.mtu}) вместо значения из .conf",
+                                    checked = uiState.coreSettings.awgOverrideProfileMtu,
+                                    onCheckedChange = onAwgOverrideMtuChanged
+                                )
+                                SettingToggleRow(
+                                    title = "Переопределять DNS из профиля",
+                                    description = "Использовать общие DNS-серверы вместо DNS из файла конфигурации AmneziaWG",
+                                    checked = uiState.coreSettings.awgOverrideProfileDns,
+                                    onCheckedChange = onAwgOverrideDnsChanged
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -706,9 +953,20 @@ fun CoreSettingsScreen(
 @Composable
 private fun CoreVersionsStatusCard(
     coreVersionsState: CoreVersionsState,
+    bundledCoreNames: List<String>,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val activeNames = when (coreVersionsState) {
+        is CoreVersionsState.Loaded -> coreVersionsState.statuses.map { it.name.substringBefore(" (") }
+        else -> bundledCoreNames
+    }.distinct()
+    val subtitle = if (activeNames.isNotEmpty()) {
+        "${activeNames.joinToString(", ")} (только статус актуальности)"
+    } else {
+        "Активные ядра (только статус актуальности)"
+    }
+
     Card(
         modifier = modifier
             .fillMaxWidth()
@@ -732,7 +990,7 @@ private fun CoreVersionsStatusCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "sing-box-lx, AmneziaWG и Xray-core (только статус актуальности)",
+                        text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

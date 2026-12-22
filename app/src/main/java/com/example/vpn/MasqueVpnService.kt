@@ -4,17 +4,22 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.os.Process
+import android.os.SystemClock
 import android.system.OsConstants
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
@@ -91,9 +96,28 @@ class MasqueVpnService : VpnService() {
     @Volatile
     private var isInForeground: Boolean = false
 
+    @Volatile
+    private var activeBackgroundWatchdog: Boolean = true
+
+    @Volatile
+    private var lastNotificationUpdateElapsedMs: Long = 0L
+
+    @Volatile
+    private var lastNotificationText: String = ""
+
+    @Volatile
+    private var screenOffElapsedMs: Long = 0L
+
+    @Volatile
+    private var lastLinkSignature: String = ""
+
+    @Volatile
+    private var lastNetworkRefreshElapsedMs: Long = 0L
+
     private val networkReadySignal = MutableStateFlow(true)
     private val networkRegainCounter = MutableStateFlow(0L)
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var powerReceiver: BroadcastReceiver? = null
 
     private val app: MasqueVpnApp
         get() = application as MasqueVpnApp
@@ -162,6 +186,7 @@ class MasqueVpnService : VpnService() {
     override fun onDestroy() {
         userWantsConnected = false
         unregisterNetworkMonitor()
+        unregisterPowerMonitor()
         closeTunInterface()
         vpnJob?.cancel()
         vpnJob = null
@@ -169,9 +194,14 @@ class MasqueVpnService : VpnService() {
             reportState(VpnConnectionState.DISCONNECTED, currentProfileName, null, serviceAlive = false)
         }
         val engineToStop = coreEngine
-        CoroutineScope(Dispatchers.IO).launch {
-            runCatching {
-                withTimeoutOrNull(1_000L) { engineToStop.stopTunnel() }
+        val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        cleanupScope.launch {
+            try {
+                runCatching {
+                    withTimeoutOrNull(1_000L) { engineToStop.stopTunnel() }
+                }
+            } finally {
+                cleanupScope.cancel()
             }
         }
         serviceScope.cancel()
@@ -224,6 +254,7 @@ class MasqueVpnService : VpnService() {
             }
 
             registerNetworkMonitor()
+            registerPowerMonitor()
 
             val profilesDir = File(filesDir, "profiles").apply { mkdirs() }.absolutePath
             var attempt = 0
@@ -237,6 +268,7 @@ class MasqueVpnService : VpnService() {
                 val curSplitMode = latestPayload.splitMode
                 val curSplitPackages = latestPayload.splitPackages
                 currentProfileName = curProfile.name
+                activeBackgroundWatchdog = curSettings.backgroundWatchdog
 
                 reportState(VpnConnectionState.CONNECTING, curProfile.name, null, serviceAlive = true)
                 val subtitle = if (attempt == 1) {
@@ -333,10 +365,14 @@ class MasqueVpnService : VpnService() {
 
                     override fun onStatsUpdated(stats: TunnelTrafficStats) {
                         reportStats(stats)
-                        updateNotification(
-                            title = getString(R.string.notification_vpn_connected, curProfile.name),
-                            subtitle = "${stats.activeTransport} · ↓${formatRate(stats.rxBytesPerSec)} ↑${formatRate(stats.txBytesPerSec)}"
-                        )
+                        // Skip noisy 1s notification updates while screen is off (saves battery & binder IPC)
+                        if (isScreenInteractive()) {
+                            updateNotification(
+                                title = getString(R.string.notification_vpn_connected, curProfile.name),
+                                subtitle = "${stats.activeTransport} · ↓${formatRate(stats.rxBytesPerSec)} ↑${formatRate(stats.txBytesPerSec)}",
+                                force = false
+                            )
+                        }
                     }
 
                     override fun onConnected(activeTransport: String, assignedIp: String) {
@@ -350,7 +386,8 @@ class MasqueVpnService : VpnService() {
                         )
                         updateNotification(
                             title = getString(R.string.notification_vpn_connected, curProfile.name),
-                            subtitle = "$activeTransport · $assignedIp"
+                            subtitle = "$activeTransport · $assignedIp",
+                            force = true
                         )
                     }
 
@@ -411,6 +448,7 @@ class MasqueVpnService : VpnService() {
             }
 
             unregisterNetworkMonitor()
+            unregisterPowerMonitor()
             closeTunInterface()
             if (!userWantsConnected && currentState != VpnConnectionState.ERROR) {
                 reportState(VpnConnectionState.DISCONNECTED, currentProfileName, null, serviceAlive = false)
@@ -423,6 +461,7 @@ class MasqueVpnService : VpnService() {
     private fun stopVpnTunnel(exitProcessAfterStop: Boolean) {
         userWantsConnected = false
         unregisterNetworkMonitor()
+        unregisterPowerMonitor()
 
         if (!exitProcessAfterStop &&
             currentState == VpnConnectionState.DISCONNECTED &&
@@ -446,7 +485,8 @@ class MasqueVpnService : VpnService() {
         vpnJob = null
 
         val engineToStop = coreEngine
-        CoroutineScope(Dispatchers.IO).launch {
+        val stopScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        stopScope.launch {
             try {
                 withTimeoutOrNull(1_000L) {
                     engineToStop.stopTunnel()
@@ -465,14 +505,20 @@ class MasqueVpnService : VpnService() {
                 if (exitProcessAfterStop) {
                     scheduleProcessExit()
                 }
+                stopScope.cancel()
             }
         }
     }
 
     private fun scheduleProcessExit() {
-        CoroutineScope(Dispatchers.IO).launch {
-            delay(150L)
-            Process.killProcess(Process.myPid())
+        val exitScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        exitScope.launch {
+            try {
+                delay(150L)
+                Process.killProcess(Process.myPid())
+            } finally {
+                exitScope.cancel()
+            }
         }
     }
 
@@ -509,7 +555,81 @@ class MasqueVpnService : VpnService() {
 
     private fun reportStats(stats: TunnelTrafficStats) {
         lastStats = stats
-        VpnProcessIpc.broadcastStats(this, stats)
+        // Avoid waking the UI process every second via broadcast IPC while the screen is off
+        if (isScreenInteractive()) {
+            VpnProcessIpc.broadcastStats(this, stats)
+        }
+    }
+
+    private fun isScreenInteractive(): Boolean {
+        val pm = getSystemService(PowerManager::class.java) ?: return true
+        return runCatching { pm.isInteractive }.getOrDefault(true)
+    }
+
+    private fun triggerEngineNetworkRefresh(reason: String) {
+        if (currentState != VpnConnectionState.CONNECTED || !userWantsConnected) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastNetworkRefreshElapsedMs < 2_500L) return
+        lastNetworkRefreshElapsedMs = now
+        reportLog(LogLevel.INFO, reason)
+        serviceScope.launch {
+            runCatching { coreEngine.onNetworkChanged(hasNetwork = true) }
+        }
+    }
+
+    private fun registerPowerMonitor() {
+        unregisterPowerMonitor()
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                val action = intent?.action ?: return
+                when (action) {
+                    PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> {
+                        val pm = getSystemService(PowerManager::class.java)
+                        val isIdle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            pm?.isDeviceIdleMode == true
+                        } else {
+                            false
+                        }
+                        if (!isIdle && activeBackgroundWatchdog && hasPhysicalInternetNow()) {
+                            triggerEngineNetworkRefresh("Выход из Doze-режима — обновление сетевых сокетов туннеля")
+                        }
+                    }
+                    Intent.ACTION_SCREEN_OFF -> {
+                        screenOffElapsedMs = SystemClock.elapsedRealtime()
+                    }
+                    Intent.ACTION_SCREEN_ON -> {
+                        val offSince = screenOffElapsedMs
+                        screenOffElapsedMs = 0L
+                        val sleptMs = if (offSince > 0L) SystemClock.elapsedRealtime() - offSince else 0L
+                        if (sleptMs >= 45_000L && activeBackgroundWatchdog && hasPhysicalInternetNow()) {
+                            triggerEngineNetworkRefresh("Пробуждение после фонового простоя — проверка и обновление канала")
+                        }
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+            }
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                registerReceiver(receiver, filter)
+            }
+            powerReceiver = receiver
+        }
+    }
+
+    private fun unregisterPowerMonitor() {
+        val rec = powerReceiver ?: return
+        powerReceiver = null
+        runCatching { unregisterReceiver(rec) }
     }
 
     private fun registerNetworkMonitor() {
@@ -530,8 +650,10 @@ class MasqueVpnService : VpnService() {
                 networkReadySignal.value = true
                 networkRegainCounter.value = networkRegainCounter.value + 1L
 
+                // Always keep setUnderlyingNetworks(null) so Android follows the active default
+                // physical network instead of pinning the VPN to a stale Wi-Fi/cellular handle.
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
-                    runCatching { setUnderlyingNetworks(arrayOf(network)) }
+                    runCatching { setUnderlyingNetworks(null) }
                 }
 
                 if (wasOffline || (previous != null && previous != network)) {
@@ -540,12 +662,16 @@ class MasqueVpnService : VpnService() {
                     } else {
                         "Смена сети (Wi-Fi ↔ LTE) — плавное переключение без разрыва TUN"
                     }
-                    reportLog(LogLevel.INFO, eventMsg)
-                    if (currentState == VpnConnectionState.CONNECTED) {
-                        serviceScope.launch {
-                            coreEngine.onNetworkChanged(hasNetwork = true)
-                        }
-                    }
+                    triggerEngineNetworkRefresh(eventMsg)
+                }
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                val sig = "${linkProperties.interfaceName}|${linkProperties.linkAddresses.joinToString(",")}|${linkProperties.dnsServers.joinToString(",")}"
+                val prevSig = lastLinkSignature
+                lastLinkSignature = sig
+                if (prevSig.isNotBlank() && prevSig != sig && hasPhysicalInternetNow()) {
+                    triggerEngineNetworkRefresh("Обновление IP/DNS интерфейса (${linkProperties.interfaceName ?: "net"}) — сброс устаревших сокетов")
                 }
             }
 
@@ -566,8 +692,11 @@ class MasqueVpnService : VpnService() {
                     val activeName = currentProfileName ?: "VbPN"
                     updateNotification(
                         title = getString(R.string.notification_vpn_connected, activeName),
-                        subtitle = getString(R.string.notification_vpn_waiting_network)
+                        subtitle = getString(R.string.notification_vpn_waiting_network),
+                        force = true
                     )
+                } else if (stillOnline && userWantsConnected) {
+                    triggerEngineNetworkRefresh("Переключение на резервную сеть — обновление маршрута туннеля")
                 }
             }
         }
@@ -579,6 +708,7 @@ class MasqueVpnService : VpnService() {
     private fun unregisterNetworkMonitor() {
         val cb = networkCallback ?: return
         networkCallback = null
+        lastLinkSignature = ""
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
         runCatching { cm.unregisterNetworkCallback(cb) }
     }
@@ -804,8 +934,16 @@ class MasqueVpnService : VpnService() {
         isInForeground = true
     }
 
-    private fun updateNotification(title: String, subtitle: String) {
+    private fun updateNotification(title: String, subtitle: String, force: Boolean = true) {
         if (!isInForeground) return
+        val combined = "$title|$subtitle"
+        val now = SystemClock.elapsedRealtime()
+        if (!force) {
+            if (combined == lastNotificationText) return
+            if (now - lastNotificationUpdateElapsedMs < 2_500L) return
+        }
+        lastNotificationText = combined
+        lastNotificationUpdateElapsedMs = now
         val nm = getSystemService(NotificationManager::class.java)
         nm.notify(NOTIFICATION_ID, buildNotification(title, subtitle))
     }

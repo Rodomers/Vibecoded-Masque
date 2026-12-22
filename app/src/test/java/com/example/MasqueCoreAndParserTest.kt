@@ -7,6 +7,7 @@ import com.example.data.model.IntervalSource
 import com.example.data.subscription.MasqueConfigParser
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -800,6 +801,182 @@ class MasqueCoreAndParserTest {
         assertEquals(testUuid, grpcOut.getString("uuid"))
         assertEquals(testEnc, grpcOut.getString("encryption"))
         assertEquals("gcore-service", grpcOut.getJSONObject("transport").getString("service_name"))
+    }
+
+    @Test
+    fun `vpn process ipc round trips shared and per core settings`() {
+        val original = com.example.data.model.CoreSettings(
+            mtu = 1360,
+            dnsServers = "9.9.9.9",
+            enableIpv6 = true,
+            autoReconnect = true,
+            backgroundWatchdog = false,
+            autoStartOnBoot = true,
+            transportMode = com.example.data.model.TransportMode.TCP_H2,
+            congestionControl = com.example.data.model.CongestionControl.CUBIC,
+            enableEch = false,
+            masqueKeepaliveSec = 10,
+            singBoxTunStack = com.example.data.model.SingBoxTunStack.MIXED,
+            singBoxStrictRoute = false,
+            singBoxSniffing = false,
+            singBoxLogLevel = com.example.data.model.SingBoxLogLevel.DEBUG,
+            singBoxMuxEnabled = true,
+            awgKeepaliveSec = 45,
+            awgOverrideProfileMtu = true,
+            awgOverrideProfileDns = true
+        )
+
+        val json = com.example.vpn.VpnProcessIpc.settingsToJson(original)
+        val restored = com.example.vpn.VpnProcessIpc.jsonToSettings(json)
+
+        assertEquals(original, restored)
+    }
+
+    @Test
+    fun `sing box generator applies per core stack log level strict route sniffing and mux`() {
+        val profile = com.example.core.VpnProfileSpec(
+            stableKey = "test-vless-ws",
+            name = "vless-ws",
+            protocol = "vless",
+            serverHost = "edge.example.com",
+            serverPort = 443,
+            sni = "edge.example.com",
+            authToken = "11111111-2222-3333-4444-555555555555",
+            protocolMetaJson = """{"network":"ws","security":"tls","path":"/ws","host":"edge.example.com"}"""
+        )
+        val settings = com.example.data.model.CoreSettings(
+            mtu = 1380,
+            singBoxTunStack = com.example.data.model.SingBoxTunStack.MIXED,
+            singBoxStrictRoute = false,
+            singBoxSniffing = false,
+            singBoxLogLevel = com.example.data.model.SingBoxLogLevel.WARN,
+            singBoxMuxEnabled = true
+        )
+
+        val root = org.json.JSONObject(
+            com.example.core.CoreConfigGenerators.buildSingBoxJson(
+                profile = profile,
+                settings = settings,
+                useModernSchema = true
+            )
+        )
+        assertEquals("warn", root.getJSONObject("log").getString("level"))
+
+        val tun = root.getJSONArray("inbounds").getJSONObject(0)
+        assertEquals("mixed", tun.getString("stack"))
+        assertEquals(1380, tun.getInt("mtu"))
+        assertEquals(false, tun.getBoolean("strict_route"))
+
+        val rules = root.getJSONObject("route").getJSONArray("rules")
+        val hasSniffRule = (0 until rules.length()).any { rules.getJSONObject(it).optString("action") == "sniff" }
+        assertFalse(hasSniffRule)
+
+        val outbound = root.getJSONArray("outbounds").getJSONObject(0)
+        val mux = outbound.getJSONObject("multiplex")
+        assertTrue(mux.getBoolean("enabled"))
+        assertEquals("h2mux", mux.getString("protocol"))
+    }
+
+    @Test
+    fun `amnezia wireguard generator applies keepalive mtu and dns overrides to raw ini`() {
+        val rawIni = """
+            [Interface]
+            PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+            Address = 10.8.1.2/32
+            DNS = 8.8.8.8
+            MTU = 1420
+            Jc = 4
+            Jmin = 40
+            Jmax = 70
+
+            [Peer]
+            PublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+            Endpoint = 198.51.100.10:51820
+            AllowedIPs = 0.0.0.0/0
+            PersistentKeepalive = 25
+        """.trimIndent()
+        val meta = org.json.JSONObject().put("rawIni", rawIni).toString()
+        val profile = com.example.core.VpnProfileSpec(
+            stableKey = "test-awg-raw",
+            name = "awg-raw",
+            protocol = "amneziawg",
+            serverHost = "198.51.100.10",
+            serverPort = 51820,
+            protocolMetaJson = meta
+        )
+        val settings = com.example.data.model.CoreSettings(
+            mtu = 1280,
+            dnsServers = "1.1.1.1",
+            awgKeepaliveSec = 15,
+            awgOverrideProfileMtu = true,
+            awgOverrideProfileDns = true
+        )
+
+        val rendered = com.example.core.CoreConfigGenerators.buildWireGuardIni(profile, settings)
+        assertTrue(rendered.contains("MTU = 1280"))
+        assertTrue(rendered.contains("DNS = 1.1.1.1"))
+        assertTrue(rendered.contains("PersistentKeepalive = 15"))
+        assertFalse(rendered.contains("MTU = 1420"))
+        assertFalse(rendered.contains("DNS = 8.8.8.8"))
+    }
+
+    @Test
+    fun `security poc sanitizeHttpHeaderToken strips crlf and control characters`() {
+        val injected = "/.well-known/masque/ip/*/*/\r\nX-Injected: evil\nProxy-Authorization: Basic secret\u0000"
+        val sanitized = com.example.core.NativeMasqueCoreEngine.sanitizeHttpHeaderToken(injected)
+        assertFalse(sanitized.contains('\r'))
+        assertFalse(sanitized.contains('\n'))
+        assertFalse(sanitized.contains('\u0000'))
+        assertEquals("/.well-known/masque/ip/*/*/X-Injected: evilProxy-Authorization: Basic secret", sanitized)
+    }
+
+    @Test
+    fun `security poc sanitizeLogMessage redacts mlkem private keys bearer tokens and query secrets`() {
+        val raw = "Auth Bearer eyJhbGciOiJIUzI1NiJ9 VLESS (mlkem768x25519plus.native.0rtt.SECRETKEYPAYLOAD) " +
+            "private_key=abc123XYZ url=https://sub.example/path?token=supersecret&pbk=mypbk&ok=1"
+        val sanitized = com.example.vpn.VpnRuntimeState.sanitizeLogMessage(raw)
+
+        assertFalse(sanitized.contains("eyJhbGciOiJIUzI1NiJ9"))
+        assertFalse(sanitized.contains("SECRETKEYPAYLOAD"))
+        assertFalse(sanitized.contains("abc123XYZ"))
+        assertFalse(sanitized.contains("supersecret"))
+        assertFalse(sanitized.contains("mypbk"))
+        assertTrue(sanitized.contains("Bearer ***"))
+        assertTrue(sanitized.contains("mlkem768x25519plus.[REDACTED]"))
+        assertTrue(sanitized.contains("private_key=[REDACTED]"))
+        assertTrue(sanitized.contains("token=[REDACTED]"))
+        assertTrue(sanitized.contains("pbk=[REDACTED]"))
+        assertTrue(sanitized.contains("ok=1"))
+    }
+
+    @Test
+    fun `core update checker omits unbundled reserve cores`() = kotlinx.coroutines.runBlocking {
+        val checker = com.example.data.repository.CoreUpdateChecker(appContext = null)
+        val unbundledOnly = listOf(
+            com.example.data.model.SupportedCoreEntry(
+                id = "xray_libv2ray",
+                name = "Xray-core (резерв)",
+                repoUrl = "https://github.com/2dust/AndroidLibXrayLite",
+                aarFileName = null,
+                isBundled = false,
+                protocols = listOf(com.example.data.model.VpnProtocol.VLESS),
+                versionLabel = "не подключено"
+            ),
+            com.example.data.model.SupportedCoreEntry(
+                id = "singbox_libbox",
+                name = "sing-box-lx",
+                repoUrl = "https://github.com/Leadaxe/sing-box-lx",
+                aarFileName = null,
+                isBundled = false,
+                protocols = listOf(com.example.data.model.VpnProtocol.VLESS),
+                versionLabel = "не подключено"
+            )
+        )
+
+        val result = checker.checkAllCoreVersions(unbundledOnly)
+        assertEquals(1, result.size)
+        assertEquals("masque_builtin_h2", result.first().coreId)
+        assertTrue(result.none { it.coreId == "xray_libv2ray" || it.coreId == "singbox_libbox" })
     }
 
     private data class RawH2Frame(val type: Int, val flags: Int, val streamId: Int, val payload: ByteArray)

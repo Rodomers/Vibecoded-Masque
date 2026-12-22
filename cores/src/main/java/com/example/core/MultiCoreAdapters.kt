@@ -613,6 +613,10 @@ class SingBoxLibboxCoreEngine private constructor(
             var lastTx = 0L
             var tickCount = 0
             var zeroTrafficWarned = false
+            var stallTxDeltaAccum = 0L
+            var stallSeconds = 0
+            var stallSoftResetDone = false
+            var lastResetEpochSec = 0
             callbacks.onConnected("sing-box · ${profile.vpnProtocol.shortBadge}", tunIpv4Default)
 
             while (running.get() && coroutineContext.isActive) {
@@ -635,6 +639,35 @@ class SingBoxLibboxCoreEngine private constructor(
                             "dns=${dnsQueryCount.get()} · logs(cb=${directLogCount.get()}, file=${fileLogCount.get()})"
                     )
                 }
+
+                // Background stall watchdog: if uplink TX keeps flowing while downlink RX is completely dead,
+                // first reset sing-box sockets/DNS cache; if still dead, exit cleanly so MasqueVpnService reconnects.
+                if (config.settings.backgroundWatchdog && totalRx > 0L) {
+                    if (rxRate > 0L) {
+                        stallSeconds = 0
+                        stallTxDeltaAccum = 0L
+                        stallSoftResetDone = false
+                    } else if (txRate > 0L) {
+                        stallSeconds++
+                        stallTxDeltaAccum += txRate
+                        if (!stallSoftResetDone && stallSeconds >= 20 && stallTxDeltaAccum >= 8_192L && tickCount - lastResetEpochSec >= 45) {
+                            stallSoftResetDone = true
+                            lastResetEpochSec = tickCount
+                            callbacks.onLog(
+                                LogLevel.WARN,
+                                "[sing-box] Обнаружено зависание канала (TX растёт без RX ${stallSeconds}с) — сброс сетевых сокетов…"
+                            )
+                            resetSingBoxNetwork()
+                        } else if (stallSoftResetDone && stallSeconds >= 45 && stallTxDeltaAccum >= 16_384L) {
+                            callbacks.onLog(
+                                LogLevel.WARN,
+                                "[sing-box] Канал не восстановился после сброса сокетов — перезапуск туннеля…"
+                            )
+                            break
+                        }
+                    }
+                }
+
                 callbacks.onStatsUpdated(
                     TunnelTrafficStats(
                         rxBytes = totalRx,
@@ -669,9 +702,17 @@ class SingBoxLibboxCoreEngine private constructor(
             notifyDefaultInterface(cm, listener, phys)
         }
         if (!hasNetwork) return
+        resetSingBoxNetwork()
+    }
+
+    private fun resetSingBoxNetwork() {
         val server = activeCommandServer ?: return
         runCatching {
             server.javaClass.methods.firstOrNull { it.name == "resetNetwork" && it.parameterTypes.isEmpty() }
+                ?.invoke(server)
+        }
+        runCatching {
+            server.javaClass.methods.firstOrNull { it.name == "closeConnections" && it.parameterTypes.isEmpty() }
                 ?.invoke(server)
         }
     }
@@ -711,6 +752,9 @@ class SingBoxLibboxCoreEngine private constructor(
         synchronized(tunOpenLock) {
             activeDetachedTunFd = -1
         }
+        runCatching {
+            File(appContext.cacheDir, "singbox/singbox.log").delete()
+        }
     }
 
     override suspend fun probeLatency(profile: VpnProfileSpec): Long? = tcpProbe(profile)
@@ -729,9 +773,13 @@ class SingBoxLibboxCoreEngine private constructor(
         stopPhysicalNetworkMonitor(cm, clearListener = false)
         val callback = object : android.net.ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: android.net.Network) {
+                val prev = activePhysicalNetwork
                 val best = findBestPhysicalNetwork(cm) ?: network
                 activePhysicalNetwork = best
                 activeInterfaceListener?.let { notifyDefaultInterface(cm, it, best, callbacks) }
+                if (prev != null && prev != best) {
+                    resetSingBoxNetwork()
+                }
             }
 
             override fun onLinkPropertiesChanged(
@@ -741,6 +789,7 @@ class SingBoxLibboxCoreEngine private constructor(
                 val best = findBestPhysicalNetwork(cm) ?: network
                 activePhysicalNetwork = best
                 activeInterfaceListener?.let { notifyDefaultInterface(cm, it, best, callbacks) }
+                resetSingBoxNetwork()
             }
 
             override fun onCapabilitiesChanged(
@@ -748,15 +797,22 @@ class SingBoxLibboxCoreEngine private constructor(
                 networkCapabilities: android.net.NetworkCapabilities
             ) {
                 if (!networkCapabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return
+                val prev = activePhysicalNetwork
                 val best = findBestPhysicalNetwork(cm) ?: network
                 activePhysicalNetwork = best
                 activeInterfaceListener?.let { notifyDefaultInterface(cm, it, best, callbacks) }
+                if (prev != null && prev != best) {
+                    resetSingBoxNetwork()
+                }
             }
 
             override fun onLost(network: android.net.Network) {
                 val next = findBestPhysicalNetwork(cm)
                 activePhysicalNetwork = next
                 activeInterfaceListener?.let { notifyDefaultInterface(cm, it, next, callbacks) }
+                if (next != null) {
+                    resetSingBoxNetwork()
+                }
             }
         }
         val req = android.net.NetworkRequest.Builder()
@@ -1840,6 +1896,8 @@ class AmneziaWgCoreEngine private constructor(
             var handshakeLogged = false
             var noHandshakeWarned = false
             var elapsedSec = 0
+            var awgStallSec = 0
+            var awgReprotectedForStall = false
 
             while (running.get() && coroutineContext.isActive) {
                 delay(1_000L)
@@ -1881,12 +1939,41 @@ class AmneziaWgCoreEngine private constructor(
                         "За 12с не получено рукопожатие от сервера (TX=${curTx} Б, RX=0 Б). Проверьте UDP-доступность и совпадение параметров AWG.$droppedHint"
                     )
                 }
+
+                // Background stall recovery for AmneziaWG: if handshake expired (> 180s) while TX climbs and RX is 0
+                val rxDelta = (curRx - lastRx).coerceAtLeast(0L)
+                val txDelta = (curTx - lastTx).coerceAtLeast(0L)
+                if (config.settings.backgroundWatchdog && handshakeLogged) {
+                    val nowEpochSec = System.currentTimeMillis() / 1000L
+                    val handshakeAgeSec = if (lastHandshakeSec > 0L) (nowEpochSec - lastHandshakeSec) else 0L
+                    if (rxDelta > 0L) {
+                        awgStallSec = 0
+                        awgReprotectedForStall = false
+                    } else if (txDelta > 0L && handshakeAgeSec > 180L) {
+                        awgStallSec++
+                        if (!awgReprotectedForStall && awgStallSec >= 20) {
+                            awgReprotectedForStall = true
+                            callbacks.onLog(
+                                LogLevel.WARN,
+                                "AmneziaWG: рукопожатие устарело (${handshakeAgeSec}с) без RX — обновление защиты UDP-сокетов…"
+                            )
+                            protectActiveSockets(initializedClass, handle, protector)
+                        } else if (awgReprotectedForStall && awgStallSec >= 45) {
+                            callbacks.onLog(
+                                LogLevel.WARN,
+                                "AmneziaWG: туннель не отвечает после простоя — перезапуск соединения…"
+                            )
+                            break
+                        }
+                    }
+                }
+
                 callbacks.onStatsUpdated(
                     TunnelTrafficStats(
                         rxBytes = curRx,
                         txBytes = curTx,
-                        rxBytesPerSec = (curRx - lastRx).coerceAtLeast(0L),
-                        txBytesPerSec = (curTx - lastTx).coerceAtLeast(0L),
+                        rxBytesPerSec = rxDelta,
+                        txBytesPerSec = txDelta,
                         connectedSinceMs = connectedAt,
                         activeTransport = profile.vpnProtocol.shortBadge,
                         assignedIp = profile.clientIpv4

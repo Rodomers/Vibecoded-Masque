@@ -95,6 +95,7 @@ import com.example.data.model.LogLevel
 import com.example.data.model.SplitTunnelMode
 import com.example.data.model.TransportMode
 import com.example.data.model.VpnConnectionState
+import com.example.data.model.VpnProtocol
 import com.example.ui.MasqueUiState
 import com.example.ui.components.AnimatedIconSwap
 import com.example.ui.components.AnimatedStatusText
@@ -528,7 +529,12 @@ fun TunnelScreen(
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = if (activeProfile != null) {
-                                        "${activeProfile.serverHost}:${activeProfile.serverPort} · ${TransportMode.fromCode(activeProfile.transport).shortLabel}"
+                                        val protoDetail = if (activeProfile.vpnProtocol == VpnProtocol.MASQUE) {
+                                            TransportMode.fromCode(activeProfile.transport).shortLabel
+                                        } else {
+                                            activeProfile.vpnProtocol.shortBadge
+                                        }
+                                        "${activeProfile.serverHost}:${activeProfile.serverPort} · $protoDetail"
                                     } else {
                                         stringResource(R.string.add_subscription_hint)
                                     },
@@ -625,12 +631,21 @@ fun TunnelScreen(
                                 secondaryValue = "MTU ${uiState.coreSettings.mtu}",
                                 modifier = Modifier.weight(1f)
                             )
+                            val secondaryBadge = when (uiState.activeProfile?.vpnProtocol) {
+                                null, VpnProtocol.MASQUE -> if (uiState.coreSettings.enableEch) "ECH · Вкл" else "ECH · Выкл"
+                                VpnProtocol.AMNEZIA_WG, VpnProtocol.WIREGUARD -> if (uiState.coreSettings.awgKeepaliveSec > 0) {
+                                    "AWG · KA ${uiState.coreSettings.awgKeepaliveSec}s"
+                                } else {
+                                    "AWG · KA выкл"
+                                }
+                                else -> "TUN · ${uiState.coreSettings.singBoxTunStack.code}"
+                            }
                             TelemetryCard(
                                 icon = Icons.Filled.Apps,
                                 iconTint = MaterialTheme.colorScheme.primary,
                                 label = stringResource(R.string.nav_split_tunnel),
                                 primaryValue = splitSummary,
-                                secondaryValue = if (uiState.coreSettings.enableEch) "ECH · Вкл" else "ECH · Выкл",
+                                secondaryValue = secondaryBadge,
                                 onClick = onOpenSplitTunnel,
                                 modifier = Modifier
                                     .weight(1f)

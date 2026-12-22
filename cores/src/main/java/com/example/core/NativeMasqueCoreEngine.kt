@@ -394,13 +394,36 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
                         }
                     }
 
+                    val keepaliveIntervalMs = (config.settings.masqueKeepaliveSec.coerceIn(10, 120)) * 1_000L
                     val keepaliveJob = launch(Dispatchers.IO) {
                         while (isActive && running.get()) {
-                            delay(25_000L)
+                            delay(keepaliveIntervalMs)
+                            val pingSentAt = System.currentTimeMillis()
                             try {
                                 h2.sendPing()
                             } catch (_: IOException) {
+                                closeActiveSocket()
                                 break
+                            }
+                            if (config.settings.backgroundWatchdog) {
+                                // Wait up to 10s for any frame (including PING ACK) to prove the TCP link is alive
+                                var acked = false
+                                repeat(20) {
+                                    delay(500L)
+                                    if (!running.get()) return@launch
+                                    if (h2.lastActivityTimestampMs >= pingSentAt) {
+                                        acked = true
+                                        return@repeat
+                                    }
+                                }
+                                if (!acked && running.get()) {
+                                    callbacks.onLog(
+                                        LogLevel.WARN,
+                                        "MASQUE: нет ответа на HTTP/2 PING (обрыв в фоне) — перезапуск канала…"
+                                    )
+                                    closeActiveSocket()
+                                    break
+                                }
                             }
                         }
                     }
@@ -457,18 +480,21 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
         callbacks: CoreEventCallbacks
     ) {
         val profile = config.profile
+        val safePath = sanitizeHttpHeaderToken(connectPath).ifBlank { "/.well-known/masque/ip/*/*/" }
+        val safeAuthority = sanitizeHttpHeaderToken(authority)
+        val safeAuthHeader = authHeaderValue?.let(::sanitizeHttpHeaderToken)?.takeIf { it.isNotBlank() }
         try {
             sslSocket.soTimeout = 15_000
             val req = StringBuilder()
-                .append("GET $connectPath HTTP/1.1\r\n")
-                .append("Host: $authority\r\n")
+                .append("GET $safePath HTTP/1.1\r\n")
+                .append("Host: $safeAuthority\r\n")
                 .append("Upgrade: connect-ip\r\n")
                 .append("Connection: Upgrade\r\n")
                 .append("Capsule-Protocol: ?1\r\n")
                 .append("User-Agent: VbPN/1.0\r\n")
-            if (!authHeaderValue.isNullOrBlank()) {
-                req.append("Proxy-Authorization: $authHeaderValue\r\n")
-                req.append("Authorization: $authHeaderValue\r\n")
+            if (!safeAuthHeader.isNullOrBlank()) {
+                req.append("Proxy-Authorization: $safeAuthHeader\r\n")
+                req.append("Authorization: $safeAuthHeader\r\n")
             }
             req.append("\r\n")
             sslSocket.outputStream.write(req.toString().toByteArray(Charsets.UTF_8))
@@ -603,6 +629,37 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
         }
     }
 
+    override suspend fun onNetworkChanged(hasNetwork: Boolean) {
+        if (!running.get()) return
+        if (!hasNetwork) return
+        val h2 = activeHttp2
+        if (h2 == null) {
+            // HTTP/1.1 Upgrade has no PING frame; force clean socket recycle on network switch
+            closeActiveSocket()
+            return
+        }
+        withContext(Dispatchers.IO) {
+            val probeStart = System.currentTimeMillis()
+            val sent = runCatching {
+                h2.sendPing()
+                true
+            }.getOrDefault(false)
+            if (!sent) {
+                closeActiveSocket()
+                return@withContext
+            }
+            // Wait up to 4 seconds for PING ACK on the new network; if dead, recycle socket cleanly
+            repeat(16) {
+                delay(250L)
+                if (!running.get() || activeHttp2 !== h2) return@withContext
+                if (h2.lastActivityTimestampMs >= probeStart) return@withContext
+            }
+            if (running.get() && activeHttp2 === h2) {
+                closeActiveSocket()
+            }
+        }
+    }
+
     override suspend fun stopTunnel() {
         running.set(false)
         activeHttp2 = null
@@ -644,7 +701,12 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
 
                 val wrapped = sslContext.socketFactory.createSocket(rawSocket, sniHost, port, true) as SSLSocket
                 val params = wrapped.sslParameters
-                params.serverNames = listOf(SNIHostName(sniHost))
+                if (!sniHost.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")) && !sniHost.contains(":")) {
+                    params.serverNames = listOf(SNIHostName(sniHost))
+                }
+                if (!profile.insecureSkipVerify) {
+                    params.endpointIdentificationAlgorithm = "HTTPS"
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val configuredTcpAlpn = profile.alpn
                         .split(",")
@@ -760,5 +822,12 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
     private fun closeActiveSocket() {
         runCatching { activeSslSocket?.close() }
         activeSslSocket = null
+    }
+
+    companion object {
+        /** Strips CR/LF and ASCII control chars to prevent HTTP/1.1 header injection / request smuggling. */
+        fun sanitizeHttpHeaderToken(raw: String): String {
+            return raw.replace(Regex("[\\r\\n\\u0000-\\u001F\\u007F]"), "").trim()
+        }
     }
 }

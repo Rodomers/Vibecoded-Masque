@@ -51,6 +51,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -60,6 +61,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.ThemeMode
 import com.example.data.model.VpnConnectionState
@@ -76,8 +80,12 @@ import com.example.ui.theme.MasqueVpnTheme
 import com.example.updater.AppUpdateState
 import com.example.util.AppLanguage
 import com.example.util.AppLocaleManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 
 private enum class MainTab(
     val route: String,
@@ -201,6 +209,28 @@ private fun MasqueVpnRoot(
 
     var currentTab by rememberSaveable { mutableStateOf(MainTab.TUNNEL) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val ioScope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Background actions triggered when switching tabs
+    LaunchedEffect(currentTab) {
+        when (currentTab) {
+            MainTab.SUBSCRIPTIONS -> viewModel.onSubscriptionsTabEntered()
+            MainTab.SPLIT_TUNNEL -> viewModel.ensureInstalledAppsLoaded()
+            else -> Unit
+        }
+    }
+
+    // Also refresh subscriptions when returning from background directly to Subscriptions tab
+    DisposableEffect(lifecycleOwner, currentTab) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && currentTab == MainTab.SUBSCRIPTIONS) {
+                viewModel.onSubscriptionsTabEntered()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // Return to primary Tunnel tab on back press from secondary tabs
     BackHandler(enabled = currentTab != MainTab.TUNNEL) {
@@ -237,16 +267,20 @@ private fun MasqueVpnRoot(
         }
     }
 
-    // SAF JSON config import launcher (zero storage permissions!)
+    // SAF JSON config import launcher (zero storage permissions, bounded async IO)
     val importConfigLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-            }.getOrNull()?.let { content ->
-                viewModel.importManualConfig(content)
-            } ?: viewModel.notifyMessage("Не удалось прочитать файл конфигурации")
+            ioScope.launch {
+                val readResult = withContext(Dispatchers.IO) {
+                    readBoundedTextFromUri(context, uri, MAX_SAF_IMPORT_BYTES)
+                }
+                readResult.fold(
+                    onSuccess = { content -> viewModel.importManualConfig(content) },
+                    onFailure = { err -> viewModel.notifyMessage(err.message ?: "Не удалось прочитать файл конфигурации") }
+                )
+            }
         }
     }
 
@@ -257,28 +291,37 @@ private fun MasqueVpnRoot(
         if (uri != null) {
             val json = viewModel.exportActiveProfileJson()
             if (json != null) {
-                val ok = runCatching {
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(json.toByteArray(Charsets.UTF_8))
+                ioScope.launch {
+                    val ok = withContext(Dispatchers.IO) {
+                        runCatching {
+                            context.contentResolver.openOutputStream(uri)?.use { out ->
+                                out.write(json.toByteArray(Charsets.UTF_8))
+                            }
+                            true
+                        }.getOrDefault(false)
                     }
-                    true
-                }.getOrDefault(false)
-                viewModel.notifyMessage(if (ok) "Конфигурация MASQUE сохранена" else "Ошибка сохранения файла")
+                    viewModel.notifyMessage(if (ok) "Конфигурация сохранена" else "Ошибка сохранения файла")
+                }
             }
         }
     }
 
-    // SAF Split-Tunnel app list import & export launchers (zero storage permissions!)
+    // SAF Split-Tunnel app list import & export launchers (zero storage permissions, bounded async IO)
     var pendingSplitImportReplace by remember { mutableStateOf(false) }
     val importSplitAppsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-            }.getOrNull()?.let { content ->
-                viewModel.importSplitAppList(content, replaceExisting = pendingSplitImportReplace)
-            } ?: viewModel.notifyMessage("Не удалось прочитать файл списка приложений")
+            val replaceFlag = pendingSplitImportReplace
+            ioScope.launch {
+                val readResult = withContext(Dispatchers.IO) {
+                    readBoundedTextFromUri(context, uri, MAX_SAF_IMPORT_BYTES)
+                }
+                readResult.fold(
+                    onSuccess = { content -> viewModel.importSplitAppList(content, replaceExisting = replaceFlag) },
+                    onFailure = { err -> viewModel.notifyMessage(err.message ?: "Не удалось прочитать файл списка приложений") }
+                )
+            }
         }
     }
 
@@ -287,13 +330,17 @@ private fun MasqueVpnRoot(
     ) { uri ->
         if (uri != null) {
             val content = viewModel.exportSplitAppList(asJson = false)
-            val ok = runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(content.toByteArray(Charsets.UTF_8))
+            ioScope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(content.toByteArray(Charsets.UTF_8))
+                        }
+                        true
+                    }.getOrDefault(false)
                 }
-                true
-            }.getOrDefault(false)
-            viewModel.notifyMessage(if (ok) "Список приложений сохранён (TXT)" else "Ошибка сохранения файла")
+                viewModel.notifyMessage(if (ok) "Список приложений сохранён (TXT)" else "Ошибка сохранения файла")
+            }
         }
     }
 
@@ -302,13 +349,17 @@ private fun MasqueVpnRoot(
     ) { uri ->
         if (uri != null) {
             val content = viewModel.exportSplitAppList(asJson = true)
-            val ok = runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(content.toByteArray(Charsets.UTF_8))
+            ioScope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(content.toByteArray(Charsets.UTF_8))
+                        }
+                        true
+                    }.getOrDefault(false)
                 }
-                true
-            }.getOrDefault(false)
-            viewModel.notifyMessage(if (ok) "Список приложений сохранён (JSON)" else "Ошибка сохранения файла")
+                viewModel.notifyMessage(if (ok) "Список приложений сохранён (JSON)" else "Ошибка сохранения файла")
+            }
         }
     }
 
@@ -508,6 +559,16 @@ private fun MasqueVpnRoot(
                                 onIpv6Changed = viewModel::updateEnableIpv6,
                                 onAutoReconnectChanged = viewModel::updateAutoReconnect,
                                 onAutoStartOnBootChanged = viewModel::updateAutoStartOnBoot,
+                                onBackgroundWatchdogChanged = viewModel::updateBackgroundWatchdog,
+                                onMasqueKeepaliveChanged = viewModel::updateMasqueKeepaliveSec,
+                                onSingBoxTunStackChanged = viewModel::updateSingBoxTunStack,
+                                onSingBoxStrictRouteChanged = viewModel::updateSingBoxStrictRoute,
+                                onSingBoxSniffingChanged = viewModel::updateSingBoxSniffing,
+                                onSingBoxLogLevelChanged = viewModel::updateSingBoxLogLevel,
+                                onSingBoxMuxChanged = viewModel::updateSingBoxMuxEnabled,
+                                onAwgKeepaliveChanged = viewModel::updateAwgKeepaliveSec,
+                                onAwgOverrideMtuChanged = viewModel::updateAwgOverrideProfileMtu,
+                                onAwgOverrideDnsChanged = viewModel::updateAwgOverrideProfileDns,
                                 onExportJsonConfig = {
                                     val fileName = "vbpn_${uiState.activeProfile?.name?.replace(Regex("[^a-zA-Z0-9_-]"), "_") ?: "profile"}.json"
                                     exportConfigLauncher.launch(fileName)
@@ -521,5 +582,31 @@ private fun MasqueVpnRoot(
                 }
             }
         }
+    }
+}
+
+private const val MAX_SAF_IMPORT_BYTES = 2 * 1024 * 1024
+
+private fun readBoundedTextFromUri(
+    context: Context,
+    uri: android.net.Uri,
+    maxBytes: Int
+): Result<String> = runCatching {
+    val input = context.contentResolver.openInputStream(uri)
+        ?: throw java.io.IOException("Не удалось открыть выбранный файл")
+    input.use { stream ->
+        val buffer = ByteArray(8192)
+        val out = ByteArrayOutputStream()
+        var total = 0
+        while (true) {
+            val read = stream.read(buffer)
+            if (read < 0) break
+            total += read
+            if (total > maxBytes) {
+                throw IllegalArgumentException("Файл слишком большой (максимум ${maxBytes / (1024 * 1024)} МБ)")
+            }
+            out.write(buffer, 0, read)
+        }
+        out.toString(Charsets.UTF_8.name())
     }
 }
