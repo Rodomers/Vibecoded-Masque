@@ -55,12 +55,21 @@ class CoreUpdateChecker(
                 } else {
                     "подключено ($aarName · определится при запуске)"
                 }
-                val latest = fetchGithubLatestTag(SINGBOX_LX_LATEST_RELEASE_API)
-                    ?: fetchGithubLatestTag(SINGBOX_LX_RELEASES_LIST_API)
+                val isLxFlavor = CoreBinaryVersionDetector.isSingBoxLxVersion(detectedVersion, aarName)
+                val includePrereleases = detectedVersion != null && SemVerComparator.isPrerelease(detectedVersion)
+                val (latest, coreName, sourceLabel) = if (isLxFlavor) {
+                    val tag = fetchGithubBestTag(SINGBOX_LX_RELEASES_LIST_API, includePrereleases)
+                        ?: fetchGithubLatestTag(SINGBOX_LX_LATEST_RELEASE_API)
+                    Triple(tag, "sing-box-lx", "Leadaxe/sing-box-lx")
+                } else {
+                    val tag = fetchGithubBestTag(SINGBOX_OFFICIAL_RELEASES_LIST_API, includePrereleases)
+                        ?: fetchGithubLatestTag(SINGBOX_OFFICIAL_LATEST_RELEASE_API)
+                    Triple(tag, "sing-box", "SagerNet/sing-box")
+                }
                 buildStatus(
                     coreId = "singbox_libbox",
-                    name = "sing-box-lx (единое ядро)",
-                    sourceLabel = "Leadaxe/sing-box-lx",
+                    name = coreName,
+                    sourceLabel = sourceLabel,
                     installedVersion = installed,
                     latestVersion = latest,
                     isBundled = true,
@@ -238,6 +247,24 @@ class CoreUpdateChecker(
         }.getOrNull()
     }
 
+    private suspend fun fetchGithubBestTag(
+        url: String,
+        includePrereleases: Boolean
+    ): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "VbPN-Android/1.0")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                parseBestTagFromReleasesJson(resp.body?.string().orEmpty(), includePrereleases)
+            }
+        }.getOrNull()
+    }
+
     companion object {
         private val sharedClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
@@ -246,10 +273,14 @@ class CoreUpdateChecker(
                 .build()
         }
 
+        const val SINGBOX_OFFICIAL_LATEST_RELEASE_API =
+            "https://api.github.com/repos/SagerNet/sing-box/releases/latest"
+        const val SINGBOX_OFFICIAL_RELEASES_LIST_API =
+            "https://api.github.com/repos/SagerNet/sing-box/releases?per_page=15"
         const val SINGBOX_LX_LATEST_RELEASE_API =
             "https://api.github.com/repos/Leadaxe/sing-box-lx/releases/latest"
         const val SINGBOX_LX_RELEASES_LIST_API =
-            "https://api.github.com/repos/Leadaxe/sing-box-lx/releases?per_page=1"
+            "https://api.github.com/repos/Leadaxe/sing-box-lx/releases?per_page=15"
         const val AMNEZIAWG_GO_LATEST_API =
             "https://api.github.com/repos/amnezia-vpn/amneziawg-go/releases/latest"
         const val AMNEZIAWG_GO_LIST_API =
@@ -263,20 +294,56 @@ class CoreUpdateChecker(
 
         /**
          * Extracts `tag_name` from either a GitHub `/releases/latest` JSON object
-         * or a `/releases?per_page=1` JSON array (covers pre-release-only repos).
+         * or a `/releases?per_page=N` JSON array.
          */
-        fun parseLatestTagFromReleasesJson(body: String): String? {
+        fun parseLatestTagFromReleasesJson(body: String): String? =
+            parseBestTagFromReleasesJson(body, includePrereleases = true)
+
+        /**
+         * Selects the highest SemVer `tag_name` from a GitHub releases response,
+         * skipping drafts and (unless [includePrereleases] is true) pre-releases so
+         * backport hotfixes published later never shadow a newer version.
+         */
+        fun parseBestTagFromReleasesJson(
+            body: String,
+            includePrereleases: Boolean
+        ): String? {
             val trimmed = body.trim()
             if (trimmed.isEmpty()) return null
             return runCatching {
                 when {
-                    trimmed.startsWith("{") -> JSONObject(trimmed).optString("tag_name")
+                    trimmed.startsWith("{") -> {
+                        val obj = JSONObject(trimmed)
+                        if (obj.optBoolean("draft", false)) null
+                        else obj.optString("tag_name").trim().takeIf { it.isNotBlank() }
+                    }
                     trimmed.startsWith("[") -> {
                         val arr = JSONArray(trimmed)
-                        if (arr.length() > 0) arr.optJSONObject(0)?.optString("tag_name").orEmpty() else ""
+                        val candidates = mutableListOf<Pair<String, Boolean>>()
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            if (obj.optBoolean("draft", false)) continue
+                            val tag = obj.optString("tag_name").trim()
+                            if (tag.isBlank()) continue
+                            val isPre = obj.optBoolean("prerelease", false) || SemVerComparator.isPrerelease(tag)
+                            candidates += tag to isPre
+                        }
+                        val filtered = if (includePrereleases) {
+                            candidates
+                        } else {
+                            candidates.filter { !it.second }.ifEmpty { candidates }
+                        }
+                        var best: String? = null
+                        for ((tag, _) in filtered) {
+                            val currentBest = best
+                            if (currentBest == null || SemVerComparator.isNewer(tag, currentBest)) {
+                                best = tag
+                            }
+                        }
+                        best
                     }
-                    else -> ""
-                }.trim().takeIf { it.isNotBlank() }
+                    else -> null
+                }
             }.getOrNull()
         }
     }

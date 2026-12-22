@@ -979,6 +979,65 @@ class MasqueCoreAndParserTest {
         assertTrue(result.none { it.coreId == "xray_libv2ray" || it.coreId == "singbox_libbox" })
     }
 
+    @Test
+    fun `sing box binary scanner prefers ldflags constant Version and highest lx over early stale lx26`() {
+        val withStaleRodataAndLdflags = (
+            "ELF\u0000rodata-old-ref-1.14.10-lx.26\u0000" +
+                "build\t-ldflags=\"-s -w -X github.com/sagernet/sing-box/constant.Version=1.14.10-lx.59\"\n"
+            ).toByteArray(Charsets.ISO_8859_1)
+        assertEquals(
+            "1.14.10-lx.59",
+            com.example.core.CoreBinaryVersionDetector.scanStreamForSingBoxVersion(withStaleRodataAndLdflags.inputStream())
+        )
+
+        val multipleLxWithoutLdflags = (
+            "ELF\u00001.14.10-lx.26\u0000middle\u00001.14.10-lx.59\u00001.14.10-lx.31\u0000"
+            ).toByteArray(Charsets.ISO_8859_1)
+        assertEquals(
+            "1.14.10-lx.59",
+            com.example.core.CoreBinaryVersionDetector.scanStreamForSingBoxVersion(multipleLxWithoutLdflags.inputStream())
+        )
+
+        val officialSingBox = (
+            "ELF\u0000build\t-ldflags=\"-X github.com/sagernet/sing-box/constant.Version=1.12.12\"\n"
+            ).toByteArray(Charsets.ISO_8859_1)
+        val officialDetected = com.example.core.CoreBinaryVersionDetector.scanStreamForSingBoxVersion(officialSingBox.inputStream())
+        assertEquals("1.12.12", officialDetected)
+        assertFalse(com.example.core.CoreBinaryVersionDetector.isSingBoxLxVersion(officialDetected, "libbox.aar"))
+        assertTrue(com.example.core.CoreBinaryVersionDetector.isSingBoxLxVersion("1.14.10-lx.59", "libbox.aar"))
+        assertFalse(com.example.core.CoreBinaryVersionDetector.isSingBoxLxVersion("1.15.0-beta.4", "libbox.aar"))
+    }
+
+    @Test
+    fun `core update checker selects highest semver tag and handles prerelease channel properly`() {
+        val releasesJson = """
+            [
+              {"tag_name": "v1.14.10-lx.26", "prerelease": false, "draft": false},
+              {"tag_name": "v1.15.0-lx.1-rc.5", "prerelease": true, "draft": false},
+              {"tag_name": "v1.14.10-lx.59", "prerelease": false, "draft": false},
+              {"tag_name": "v1.16.0-lx.1", "prerelease": false, "draft": true}
+            ]
+        """.trimIndent()
+
+        assertEquals(
+            "v1.14.10-lx.59",
+            com.example.data.repository.CoreUpdateChecker.parseBestTagFromReleasesJson(
+                releasesJson,
+                includePrereleases = false
+            )
+        )
+        assertEquals(
+            "v1.15.0-lx.1-rc.5",
+            com.example.data.repository.CoreUpdateChecker.parseBestTagFromReleasesJson(
+                releasesJson,
+                includePrereleases = true
+            )
+        )
+        assertTrue(com.example.updater.SemVerComparator.isNewer("v1.14.10-lx.59", "1.14.10-lx.26"))
+        assertFalse(com.example.updater.SemVerComparator.isNewer("v1.14.10-lx.59", "1.14.10-lx.59"))
+        assertTrue(com.example.updater.SemVerComparator.isNewer("v1.14.10-lx59", "1.14.10-lx26"))
+    }
+
     private data class RawH2Frame(val type: Int, val flags: Int, val streamId: Int, val payload: ByteArray)
 
     private fun readRawH2Frame(input: DataInputStream): RawH2Frame {

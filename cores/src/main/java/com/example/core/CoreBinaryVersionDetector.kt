@@ -34,21 +34,28 @@ object CoreBinaryVersionDetector {
     const val CORE_XRAY = "xray_libv2ray"
 
     private val SINGBOX_LX_REGEX = Regex(
-        """(v?1\.\d+\.\d+-lx\.\d+(?:-(?:rc|beta|alpha)[.\d]*)?)""",
+        """(v?1\.\d+\.\d+-lx\.?\d+(?:-(?:rc|beta|alpha)[.\d]*)?)""",
         RegexOption.IGNORE_CASE
     )
-    private val SINGBOX_MOD_REGEX = Regex(
-        """(?:mod|dep)\tgithub\.com/(?:Leadaxe/sing-box-lx|sagernet/sing-box)\t(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)""",
+    private val SINGBOX_MAIN_MOD_REGEX = Regex(
+        """mod\tgithub\.com/(?:Leadaxe/sing-box-lx|sagernet/sing-box)\t(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val SINGBOX_DEP_MOD_REGEX = Regex(
+        """dep\tgithub\.com/(?:Leadaxe/sing-box-lx|sagernet/sing-box)\t(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)""",
         RegexOption.IGNORE_CASE
     )
     private val SINGBOX_LDFLAGS_REGEX = Regex(
-        """-X[= ]+['"]?github\.com/(?:Leadaxe/sing-box-lx|sagernet/sing-box)/constant\.Version=([^"'\s\t\u0000]+)""",
+        """-X[= ]+['"]?[A-Za-z0-9_./-]*/constant\.Version=([^"'\s\t\u0000\\]+)""",
         RegexOption.IGNORE_CASE
     )
     private val SINGBOX_BANNER_REGEX = Regex(
         """sing-box[/ ](v?1\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)""",
         RegexOption.IGNORE_CASE
     )
+    private val VERSION_NUM_REGEX = Regex("""(\d+)(?:\.(\d+))?(?:\.(\d+))?""")
+    private val LX_NUM_REGEX = Regex("""-lx\.?(\d+)""", RegexOption.IGNORE_CASE)
+    private val PRE_NUM_REGEX = Regex("""-(alpha|beta|rc|pre|dev)[.-]?(\d*)""", RegexOption.IGNORE_CASE)
 
     private val AMNEZIA_MOD_REGEX = Regex(
         """(?:mod|dep)\tgithub\.com/amnezia-vpn/amneziawg-go\t(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)""",
@@ -125,12 +132,27 @@ object CoreBinaryVersionDetector {
     }
 
     /**
+     * Returns true when the bundled sing-box binary is the Leadaxe `sing-box-lx` fork
+     * rather than official upstream `SagerNet/sing-box`.
+     */
+    fun isSingBoxLxVersion(version: String?, aarName: String? = null): Boolean {
+        val cleanVer = version?.trim().orEmpty()
+        if (isConcreteVersion(cleanVer) && !cleanVer.startsWith("git-", ignoreCase = true)) {
+            return cleanVer.contains("-lx", ignoreCase = true)
+        }
+        val cleanAar = aarName?.trim().orEmpty()
+        return cleanAar.contains("sing-box-lx", ignoreCase = true) ||
+            cleanAar.contains("singbox-lx", ignoreCase = true) ||
+            cleanAar.contains("-lx", ignoreCase = true)
+    }
+
+    /**
      * Resolves the best available version for [coreId] using:
-     * 1. Runtime-verified cache from `:vpn`
-     * 2. Gradle-detected [buildConfigVersion]
-     * 3. Cached binary scan
+     * 1. Runtime-verified cache from `:vpn` (`Libbox.version()`, `awgVersion()`, `Libv2ray.checkVersionX()`)
+     * 2. Cached binary scan for the exact installed APK / `.so` fingerprint
+     * 3. Live streaming pure-byte `.so` / APK scan (NEVER calls `System.loadLibrary()`)
      * 4. Pure-Java BuildConfig reflection (for AmneziaWG Android AAR)
-     * 5. Streaming pure-byte `.so` / APK scan (NEVER calls `System.loadLibrary()`)
+     * 5. Gradle-detected [buildConfigVersion] fallback
      */
     fun detectVersion(
         context: Context,
@@ -140,9 +162,6 @@ object CoreBinaryVersionDetector {
         val cache = readCacheJson(context)
         val runtimeVer = cache?.optJSONObject("runtime")?.optString(coreId)?.trim().orEmpty()
         if (isConcreteVersion(runtimeVer)) return runtimeVer
-
-        val buildVer = normalizeVersion(buildConfigVersion)
-        if (isConcreteVersion(buildVer)) return buildVer
 
         val cachedScan = cache?.optJSONObject("scanned")?.optString(coreId)?.trim().orEmpty()
         if (isConcreteVersion(cachedScan)) return cachedScan
@@ -163,10 +182,14 @@ object CoreBinaryVersionDetector {
             else -> null
         }
 
-        if (!detected.isNullOrBlank()) {
+        if (!detected.isNullOrBlank() && isConcreteVersion(detected)) {
             updateCache(context, coreId, detected, isRuntimeVerified = false)
+            return detected
         }
-        return detected
+
+        val buildVer = normalizeVersion(buildConfigVersion)
+        if (isConcreteVersion(buildVer)) return buildVer
+        return null
     }
 
     /**
@@ -195,22 +218,25 @@ object CoreBinaryVersionDetector {
     }
 
     /**
-     * Pure-byte scanner for `sing-box` / `sing-box-lx` Go binaries (`libgojni.so`).
+     * Pure-byte scanner for `sing-box` / `sing-box-lx` Go binaries (`libgojni.so` / `libbox.so`).
+     *
+     * Priority:
+     * 1. Go `-ldflags -X .../constant.Version=<ver>` (exact string returned by `Libbox.version()`).
+     * 2. Go BuildInfo main module version (`mod\tgithub.com/...`).
+     * 3. Highest SemVer `-lx.<N>` match across the entire binary (never stops at an early stale `.rodata` match).
+     * 4. Go BuildInfo `dep\t...` version.
+     * 5. Embedded `sing-box/<ver>` banner or `vcs.revision`.
      */
     fun scanStreamForSingBoxVersion(input: InputStream): String? {
-        var lxVersion: String? = null
         var ldVersion: String? = null
-        var modVersion: String? = null
+        var mainModVersion: String? = null
+        var depModVersion: String? = null
+        var bestLxVersion: String? = null
         var bannerVersion: String? = null
         var vcsRev: String? = null
         var vcsDate: String? = null
 
         scanAsciiChunks(input) { text ->
-            if (lxVersion == null) {
-                SINGBOX_LX_REGEX.find(text)?.groupValues?.getOrNull(1)?.let { found ->
-                    lxVersion = normalizeVersion(found)
-                }
-            }
             if (ldVersion == null) {
                 SINGBOX_LDFLAGS_REGEX.find(text)?.groupValues?.getOrNull(1)?.let { found ->
                     val normalized = normalizeVersion(found)
@@ -219,10 +245,26 @@ object CoreBinaryVersionDetector {
                     }
                 }
             }
-            if (modVersion == null) {
-                SINGBOX_MOD_REGEX.find(text)?.groupValues?.getOrNull(1)?.let { found ->
+            if (mainModVersion == null) {
+                SINGBOX_MAIN_MOD_REGEX.find(text)?.groupValues?.getOrNull(1)?.let { found ->
                     if (!found.contains("0.0.0-")) {
-                        modVersion = normalizeVersion(found)
+                        mainModVersion = normalizeVersion(found)
+                    }
+                }
+            }
+            if (depModVersion == null) {
+                SINGBOX_DEP_MOD_REGEX.find(text)?.groupValues?.getOrNull(1)?.let { found ->
+                    if (!found.contains("0.0.0-")) {
+                        depModVersion = normalizeVersion(found)
+                    }
+                }
+            }
+            SINGBOX_LX_REGEX.findAll(text).forEach { match ->
+                val candidate = normalizeVersion(match.groupValues.getOrNull(1).orEmpty())
+                if (isConcreteVersion(candidate)) {
+                    val currentBest = bestLxVersion
+                    if (currentBest == null || isHigherVersionString(candidate, currentBest)) {
+                        bestLxVersion = candidate
                     }
                 }
             }
@@ -241,15 +283,56 @@ object CoreBinaryVersionDetector {
                     vcsDate = date
                 }
             }
-            // Stop early as soon as we find an exact Leadaxe -lx or -ldflags version
-            lxVersion != null || ldVersion != null
+            // Only stop early on exact Go -ldflags constant.Version (same value as Libbox.version()).
+            ldVersion != null
         }
 
-        return lxVersion
-            ?: ldVersion
-            ?: modVersion
+        return ldVersion
+            ?: mainModVersion
+            ?: bestLxVersion
+            ?: depModVersion
             ?: bannerVersion
             ?: vcsRev?.let { rev -> if (vcsDate != null) "git-$rev ($vcsDate)" else "git-$rev" }
+    }
+
+    private fun isHigherVersionString(candidate: String, current: String): Boolean {
+        val cNums = parseNumericTuple(candidate) ?: return false
+        val bNums = parseNumericTuple(current) ?: return true
+        for (i in 0 until 3) {
+            if (cNums[i] != bNums[i]) return cNums[i] > bNums[i]
+        }
+        val cLx = LX_NUM_REGEX.find(candidate)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        val bLx = LX_NUM_REGEX.find(current)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        if (cLx != bLx) return cLx > bLx
+        val cPre = parsePreRank(candidate)
+        val bPre = parsePreRank(current)
+        if (cPre == null && bPre != null) return true
+        if (cPre != null && bPre == null) return false
+        if (cPre == null || bPre == null) return false
+        return if (cPre.first != bPre.first) cPre.first > bPre.first else cPre.second > bPre.second
+    }
+
+    private fun parseNumericTuple(raw: String): IntArray? {
+        val m = VERSION_NUM_REGEX.find(raw) ?: return null
+        return intArrayOf(
+            m.groupValues.getOrNull(1)?.toIntOrNull() ?: 0,
+            m.groupValues.getOrNull(2)?.toIntOrNull() ?: 0,
+            m.groupValues.getOrNull(3)?.toIntOrNull() ?: 0
+        )
+    }
+
+    private fun parsePreRank(raw: String): Pair<Int, Int>? {
+        val m = PRE_NUM_REGEX.find(raw) ?: return null
+        val stage = when (m.groupValues[1].lowercase()) {
+            "dev" -> 0
+            "alpha" -> 1
+            "beta" -> 2
+            "pre" -> 3
+            "rc" -> 4
+            else -> 1
+        }
+        val num = m.groupValues.getOrNull(2)?.toIntOrNull() ?: 0
+        return stage to num
     }
 
     /**
@@ -452,7 +535,7 @@ object CoreBinaryVersionDetector {
         return trimmed
     }
 
-    private fun currentApkFingerprint(context: Context): Long {
+    private fun currentApkFingerprint(context: Context): String {
         return runCatching {
             val pm = context.packageManager
             val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -461,8 +544,22 @@ object CoreBinaryVersionDetector {
                 @Suppress("DEPRECATION")
                 pm.getPackageInfo(context.packageName, 0)
             }
-            info.lastUpdateTime
-        }.getOrDefault(0L)
+            val apkLen = context.applicationInfo?.sourceDir
+                ?.takeIf { it.isNotBlank() }
+                ?.let { File(it).takeIf(File::isFile)?.length() }
+                ?: 0L
+            val nativeSig = context.applicationInfo?.nativeLibraryDir
+                ?.takeIf { it.isNotBlank() }
+                ?.let { dir ->
+                    listOf("libgojni.so", "libbox.so", "libwg-go.so")
+                        .mapNotNull { name ->
+                            File(dir, name).takeIf(File::isFile)?.let { "$name:${it.length()}:${it.lastModified()}" }
+                        }
+                        .joinToString(",")
+                }
+                .orEmpty()
+            "v2:${info.lastUpdateTime}:$apkLen:$nativeSig"
+        }.getOrDefault("v2:0:0:")
     }
 
     private fun readCacheJson(context: Context): JSONObject? {
@@ -471,9 +568,9 @@ object CoreBinaryVersionDetector {
             if (!file.isFile) return@runCatching null
             val obj = JSONObject(file.readText(StandardCharsets.UTF_8))
             val expectedFp = currentApkFingerprint(context)
-            val cachedFp = obj.optLong("apkLastUpdateTime", -1L)
-            if (expectedFp > 0L && cachedFp != expectedFp) {
-                // APK was updated — invalidate stale cached core versions
+            val cachedFp = obj.optString("apkFingerprint", "")
+            if (cachedFp != expectedFp) {
+                // APK or native core library changed — invalidate stale cached core versions
                 return@runCatching null
             }
             obj
@@ -490,7 +587,7 @@ object CoreBinaryVersionDetector {
         runCatching {
             val fp = currentApkFingerprint(context)
             val root = readCacheJson(context) ?: JSONObject()
-            root.put("apkLastUpdateTime", fp)
+            root.put("apkFingerprint", fp)
             val bucketKey = if (isRuntimeVerified) "runtime" else "scanned"
             val bucket = root.optJSONObject(bucketKey) ?: JSONObject()
             bucket.put(coreId, version)

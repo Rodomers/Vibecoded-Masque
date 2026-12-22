@@ -139,11 +139,17 @@ fun CoreSettingsScreen(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
     ) {
+        val floatingNavBottom = com.example.ui.components.LocalFloatingNavBottomPadding.current
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 680.dp),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+            contentPadding = PaddingValues(
+                start = 20.dp,
+                top = 16.dp,
+                end = 20.dp,
+                bottom = 16.dp + floatingNavBottom
+            ),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
@@ -317,8 +323,13 @@ fun CoreSettingsScreen(
                     val activeAarLabel = singBoxEntry?.aarFileName?.takeIf { hasSingBox && it.isNotBlank() }
                         ?: xrayEntry?.aarFileName?.takeIf { hasXray && it.isNotBlank() }
                         ?: "другим gomobile-ядром"
+                    val singBoxLabel = if (com.example.core.CoreBinaryVersionDetector.isSingBoxLxVersion(
+                            singBoxEntry?.versionLabel,
+                            singBoxEntry?.aarFileName
+                        )
+                    ) "sing-box-lx" else "sing-box"
                     val bundledCoreSummary = when {
-                        hasSingBox -> "Встроенное ядро: sing-box-lx (${singBoxEntry.aarFileName?.ifBlank { "libbox.aar" } ?: "libbox.aar"})"
+                        hasSingBox -> "Встроенное ядро: $singBoxLabel (${singBoxEntry.aarFileName?.ifBlank { "libbox.aar" } ?: "libbox.aar"})"
                         hasXray -> "Встроенное ядро: Xray-core (${xrayEntry.aarFileName?.ifBlank { "libv2ray.aar" } ?: "libv2ray.aar"})"
                         else -> "Встроенное ядро не найдено в APK"
                     }

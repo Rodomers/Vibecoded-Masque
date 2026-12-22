@@ -196,30 +196,53 @@ dependencies {
   }
 
   fun scanSingBoxVersionInAarBinary(file: File): String {
-    val lxRegex = Regex("""(v?1\.\d+\.\d+-lx\.\d+(?:-(?:rc|beta|alpha)[.\d]*)?)""", RegexOption.IGNORE_CASE)
-    val modRegex = Regex("""(?:mod|dep)\tgithub\.com/(?:Leadaxe/sing-box-lx|sagernet/sing-box)\t(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)""", RegexOption.IGNORE_CASE)
-    val ldflagsRegex = Regex("""-X[= ]+['"]?github\.com/(?:Leadaxe/sing-box-lx|sagernet/sing-box)/constant\.Version=([^"'\s\t\u0000]+)""", RegexOption.IGNORE_CASE)
+    val lxRegex = Regex("""(v?1\.\d+\.\d+-lx\.?\d+(?:-(?:rc|beta|alpha)[.\d]*)?)""", RegexOption.IGNORE_CASE)
+    val mainModRegex = Regex("""mod\tgithub\.com/(?:Leadaxe/sing-box-lx|sagernet/sing-box)\t(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)""", RegexOption.IGNORE_CASE)
+    val depModRegex = Regex("""dep\tgithub\.com/(?:Leadaxe/sing-box-lx|sagernet/sing-box)\t(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)""", RegexOption.IGNORE_CASE)
+    val ldflagsRegex = Regex("""-X[= ]+['"]?[A-Za-z0-9_./-]*/constant\.Version=([^"'\s\t\u0000\\]+)""", RegexOption.IGNORE_CASE)
     val bannerRegex = Regex("""sing-box[/ ](v?1\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)""", RegexOption.IGNORE_CASE)
     val vcsRevRegex = Regex("""build\tvcs\.revision=([0-9a-f]{7,40})""")
     val vcsTimeRegex = Regex("""build\tvcs\.time=(\d{4}-\d{2}-\d{2})""")
-    var lxFound = ""
+    val verNumRegex = Regex("""(\d+)(?:\.(\d+))?(?:\.(\d+))?""")
+    val lxNumRegex = Regex("""-lx\.?(\d+)""", RegexOption.IGNORE_CASE)
+    fun isHigherLx(cand: String, cur: String): Boolean {
+      val cm = verNumRegex.find(cand) ?: return false
+      val bm = verNumRegex.find(cur) ?: return true
+      for (i in 1..3) {
+        val c = cm.groupValues.getOrNull(i)?.toIntOrNull() ?: 0
+        val b = bm.groupValues.getOrNull(i)?.toIntOrNull() ?: 0
+        if (c != b) return c > b
+      }
+      val cLx = lxNumRegex.find(cand)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+      val bLx = lxNumRegex.find(cur)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+      return cLx > bLx
+    }
     var ldFound = ""
-    var modFound = ""
+    var mainModFound = ""
+    var depModFound = ""
+    var bestLxFound = ""
     var bannerFound = ""
     var vcsRev = ""
     var vcsDate = ""
     scanGoSoEntry(file, listOf("libgojni.so", "libbox.so")) { text ->
-      if (lxFound.isEmpty()) lxRegex.find(text)?.groupValues?.getOrNull(1)?.let { lxFound = it }
       if (ldFound.isEmpty()) ldflagsRegex.find(text)?.groupValues?.getOrNull(1)?.takeIf { it.any(Char::isDigit) }?.let { ldFound = it }
-      if (modFound.isEmpty()) modRegex.find(text)?.groupValues?.getOrNull(1)?.takeIf { !it.contains("0.0.0-") }?.let { modFound = it }
+      if (mainModFound.isEmpty()) mainModRegex.find(text)?.groupValues?.getOrNull(1)?.takeIf { !it.contains("0.0.0-") }?.let { mainModFound = it }
+      if (depModFound.isEmpty()) depModRegex.find(text)?.groupValues?.getOrNull(1)?.takeIf { !it.contains("0.0.0-") }?.let { depModFound = it }
+      lxRegex.findAll(text).forEach { m ->
+        val cand = m.groupValues.getOrNull(1).orEmpty()
+        if (cand.isNotEmpty() && (bestLxFound.isEmpty() || isHigherLx(cand, bestLxFound))) {
+          bestLxFound = cand
+        }
+      }
       if (bannerFound.isEmpty()) bannerRegex.find(text)?.groupValues?.getOrNull(1)?.let { bannerFound = it }
       if (vcsRev.isEmpty()) vcsRevRegex.find(text)?.groupValues?.getOrNull(1)?.let { vcsRev = it.take(7) }
       if (vcsDate.isEmpty()) vcsTimeRegex.find(text)?.groupValues?.getOrNull(1)?.let { vcsDate = it }
-      lxFound.isNotEmpty() || ldFound.isNotEmpty()
+      ldFound.isNotEmpty()
     }
-    return lxFound
-      .ifEmpty { ldFound }
-      .ifEmpty { modFound }
+    return ldFound
+      .ifEmpty { mainModFound }
+      .ifEmpty { bestLxFound }
+      .ifEmpty { depModFound }
       .ifEmpty { bannerFound }
       .ifEmpty { if (vcsRev.isNotEmpty()) (if (vcsDate.isNotEmpty()) "git-$vcsRev ($vcsDate)" else "git-$vcsRev") else "" }
   }

@@ -349,11 +349,12 @@ fun SplitTunnelScreen(
                     CircularProgressIndicator()
                 }
             } else {
+                val floatingNavBottom = com.example.ui.components.LocalFloatingNavBottomPadding.current
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
-                    contentPadding = PaddingValues(bottom = 16.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp + floatingNavBottom),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(mergedApps, key = { it.packageName }) { app ->

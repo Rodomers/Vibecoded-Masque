@@ -8,7 +8,7 @@ package com.example.updater
 object SemVerComparator {
 
     private val VERSION_PART_REGEX = Regex("(\\d+)(?:\\.(\\d+))?(?:\\.(\\d+))?(?:\\.(\\d+))?")
-    private val LX_PATCH_REGEX = Regex("-lx\\.(\\d+)", RegexOption.IGNORE_CASE)
+    private val LX_PATCH_REGEX = Regex("-lx\\.?(\\d+)", RegexOption.IGNORE_CASE)
     private val PRERELEASE_REGEX = Regex("-(alpha|beta|rc|pre|dev)[.-]?(\\d*)", RegexOption.IGNORE_CASE)
 
     fun parseNumericParts(raw: String): List<Int>? {
@@ -18,6 +18,8 @@ object SemVerComparator {
         val match = VERSION_PART_REGEX.find(trimmed) ?: return null
         return (1..4).mapNotNull { idx -> match.groupValues.getOrNull(idx)?.toIntOrNull() }
     }
+
+    fun isPrerelease(raw: String): Boolean = parsePrereleaseRank(raw) != null
 
     /**
      * Returns true if [remoteTag] represents a strictly newer version than [currentVersion].

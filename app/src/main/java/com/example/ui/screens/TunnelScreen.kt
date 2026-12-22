@@ -176,11 +176,17 @@ fun TunnelScreen(
             ),
         contentAlignment = Alignment.TopCenter
     ) {
+        val floatingNavBottom = com.example.ui.components.LocalFloatingNavBottomPadding.current
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 680.dp),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+            contentPadding = PaddingValues(
+                start = 20.dp,
+                top = 16.dp,
+                end = 20.dp,
+                bottom = 16.dp + floatingNavBottom
+            ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // Top Brand, Theme Toggle & Engine Pill

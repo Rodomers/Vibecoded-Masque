@@ -696,7 +696,16 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
         return cores.map { entry ->
             val ver = detected[entry.id]
             if (entry.isBundled && !ver.isNullOrBlank() && CoreBinaryVersionDetector.isConcreteVersion(ver)) {
-                entry.copy(versionLabel = ver)
+                if (entry.id == CoreBinaryVersionDetector.CORE_SINGBOX) {
+                    val isLx = CoreBinaryVersionDetector.isSingBoxLxVersion(ver, entry.aarFileName)
+                    entry.copy(
+                        name = if (isLx) "sing-box-lx (единое ядро)" else "sing-box (единое ядро)",
+                        repoUrl = if (isLx) "https://github.com/Leadaxe/sing-box-lx" else "https://github.com/SagerNet/sing-box",
+                        versionLabel = ver
+                    )
+                } else {
+                    entry.copy(versionLabel = ver)
+                }
             } else {
                 entry
             }
@@ -709,9 +718,17 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
     ): CoreEngineInfo {
         val parts = buildList {
             cores.firstOrNull { it.id == CoreBinaryVersionDetector.CORE_SINGBOX && it.isBundled }
-                ?.versionLabel
-                ?.takeIf { CoreBinaryVersionDetector.isConcreteVersion(it) }
-                ?.let { add("sing-box-lx $it") }
+                ?.let { entry ->
+                    val ver = entry.versionLabel.takeIf { CoreBinaryVersionDetector.isConcreteVersion(it) }
+                    if (ver != null) {
+                        val label = if (CoreBinaryVersionDetector.isSingBoxLxVersion(ver, entry.aarFileName)) {
+                            "sing-box-lx"
+                        } else {
+                            "sing-box"
+                        }
+                        add("$label $ver")
+                    }
+                }
             cores.firstOrNull { it.id == CoreBinaryVersionDetector.CORE_XRAY && it.isBundled }
                 ?.versionLabel
                 ?.takeIf { CoreBinaryVersionDetector.isConcreteVersion(it) }
