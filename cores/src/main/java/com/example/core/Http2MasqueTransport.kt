@@ -6,7 +6,7 @@ import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -20,9 +20,15 @@ class Http2MasqueTransport(
     private val rawOutput: OutputStream,
     private val socketTimeoutController: ((Int) -> Unit)? = null
 ) {
+    class Http2ResetException(
+        val errorCode: Int,
+        message: String
+    ) : IOException(message)
+
     private val input = DataInputStream(rawInput)
     private val writeLock = ReentrantLock()
-    private val windowLock = Object()
+    private val windowLock = ReentrantLock()
+    private val windowCondition = windowLock.newCondition()
 
     private val hpackDecoder = HpackDecoder()
 
@@ -34,12 +40,29 @@ class Http2MasqueTransport(
     var peerMaxFrameSize: Int = DEFAULT_MAX_FRAME_SIZE
         private set
 
-    private val peerConnectionSendWindow = AtomicInteger(INITIAL_FLOW_CONTROL_WINDOW)
-    private val peerStreamSendWindow = AtomicInteger(INITIAL_FLOW_CONTROL_WINDOW)
+    @Volatile
+    private var remoteStreamEnded: Boolean = false
+
+    private var peerInitialWindowSize: Long = INITIAL_FLOW_CONTROL_WINDOW.toLong()
+    private val peerConnectionSendWindow = AtomicLong(INITIAL_FLOW_CONTROL_WINDOW.toLong())
+    private val peerStreamSendWindow = AtomicLong(INITIAL_FLOW_CONTROL_WINDOW.toLong())
     private val lastFrameReceivedAtMs = AtomicLong(System.currentTimeMillis())
+    private val lastPingSentAtMs = AtomicLong(0L)
+    private val lastPingAckAtMs = AtomicLong(0L)
+    private val lastPingRttMs = AtomicLong(-1L)
+    private val pingSequence = AtomicLong(1L)
+
+    @Volatile
+    private var lastPingOpaque: ByteArray = ByteArray(8)
 
     val lastActivityTimestampMs: Long
         get() = lastFrameReceivedAtMs.get()
+
+    val lastPingAckTimestampMs: Long
+        get() = lastPingAckAtMs.get()
+
+    val lastPingRttMsValue: Long
+        get() = lastPingRttMs.get()
 
     private var unackedConnRecvBytes = 0
     private var unackedStreamRecvBytes = 0
@@ -86,7 +109,7 @@ class Http2MasqueTransport(
                 }
                 FRAME_WINDOW_UPDATE -> handleWindowUpdate(frame)
                 FRAME_PING -> handlePing(frame)
-                FRAME_GOAWAY -> throw IOException(describeGoAway(frame.payload))
+                FRAME_GOAWAY -> throw buildGoAwayException(frame.payload)
                 else -> Unit
             }
         }
@@ -97,7 +120,7 @@ class Http2MasqueTransport(
         path: String,
         proxyAuthorization: String? = null,
         authorization: String? = null,
-        userAgent: String = "VbPN/1.0"
+        userAgent: String = "VbPN/2.1"
     ): ConnectIpResponse {
         val headerBlock = encodeExtendedConnectHeaders(
             authority = authority,
@@ -121,6 +144,9 @@ class Http2MasqueTransport(
                         val fullBlock = collectHeaderBlock(frame)
                         val headers = hpackDecoder.decode(fullBlock)
                         val status = headers[":status"]?.toIntOrNull() ?: 0
+                        if ((frame.flags and FLAG_END_STREAM) != 0) {
+                            remoteStreamEnded = true
+                        }
                         return ConnectIpResponse(
                             statusCode = status,
                             headers = headers,
@@ -135,6 +161,9 @@ class Http2MasqueTransport(
                             initialData.add(stripped)
                             ackReceivedBytes(stripped.size)
                         }
+                        if ((frame.flags and FLAG_END_STREAM) != 0) {
+                            remoteStreamEnded = true
+                        }
                     }
                 }
                 FRAME_SETTINGS -> {
@@ -148,16 +177,20 @@ class Http2MasqueTransport(
                 FRAME_RST_STREAM -> {
                     if (frame.streamId == TUNNEL_STREAM_ID) {
                         val code = readInt32(frame.payload, 0)
-                        throw IOException("HTTP/2 RST_STREAM на потоке CONNECT-IP: ${errorCodeName(code)} ($code)")
+                        throw Http2ResetException(
+                            errorCode = code,
+                            message = "HTTP/2 RST_STREAM на потоке CONNECT-IP: ${errorCodeName(code)} ($code)"
+                        )
                     }
                 }
-                FRAME_GOAWAY -> throw IOException(describeGoAway(frame.payload))
+                FRAME_GOAWAY -> throw buildGoAwayException(frame.payload)
                 else -> Unit
             }
         }
     }
 
     fun readNextTunnelData(firstByteTimeoutMs: Int = 0): ByteArray? {
+        if (remoteStreamEnded) return null
         while (true) {
             val frame = readFrame(firstByteTimeoutMs) ?: return null
             when (frame.type) {
@@ -167,8 +200,9 @@ class Http2MasqueTransport(
                         if (data.isNotEmpty()) {
                             ackReceivedBytes(data.size)
                         }
-                        if ((frame.flags and FLAG_END_STREAM) != 0 && data.isEmpty()) {
-                            return null
+                        if ((frame.flags and FLAG_END_STREAM) != 0) {
+                            remoteStreamEnded = true
+                            if (data.isEmpty()) return null
                         }
                         return data
                     }
@@ -185,22 +219,27 @@ class Http2MasqueTransport(
                     val fullBlock = collectHeaderBlock(frame)
                     runCatching { hpackDecoder.decode(fullBlock) }
                     if (frame.streamId == TUNNEL_STREAM_ID && (frame.flags and FLAG_END_STREAM) != 0) {
+                        remoteStreamEnded = true
                         return null
                     }
                 }
                 FRAME_RST_STREAM -> {
                     if (frame.streamId == TUNNEL_STREAM_ID) {
                         val code = readInt32(frame.payload, 0)
-                        throw IOException("Поток CONNECT-IP сброшен сервером: ${errorCodeName(code)}")
+                        throw Http2ResetException(
+                            errorCode = code,
+                            message = "Поток CONNECT-IP сброшен сервером: ${errorCodeName(code)}"
+                        )
                     }
                 }
-                FRAME_GOAWAY -> throw IOException(describeGoAway(frame.payload))
+                FRAME_GOAWAY -> throw buildGoAwayException(frame.payload)
                 else -> Unit
             }
         }
     }
 
     fun sendTunnelData(data: ByteArray, offset: Int = 0, length: Int = data.size) {
+        val initialPos = offset
         var pos = offset
         val end = offset + length
         while (pos < end) {
@@ -208,22 +247,30 @@ class Http2MasqueTransport(
             var chunkLen = minOf(end - pos, maxFrame)
 
             var canSend = true
-            synchronized(windowLock) {
-                var waitedMs = 0
-                while (minOf(peerConnectionSendWindow.get(), peerStreamSendWindow.get()) <= 0 && waitedMs < 3000) {
-                    windowLock.wait(50L)
-                    waitedMs += 50
+            windowLock.withLock {
+                var waitedMs = 0L
+                while (minOf(peerConnectionSendWindow.get(), peerStreamSendWindow.get()) <= 0L && waitedMs < 3000L) {
+                    try {
+                        windowCondition.await(50L, TimeUnit.MILLISECONDS)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
+                    waitedMs += 50L
                 }
                 val available = minOf(peerConnectionSendWindow.get(), peerStreamSendWindow.get())
-                if (available > 0) {
-                    chunkLen = minOf(chunkLen, available)
-                    peerConnectionSendWindow.addAndGet(-chunkLen)
-                    peerStreamSendWindow.addAndGet(-chunkLen)
+                if (available > 0L) {
+                    chunkLen = minOf(chunkLen.toLong(), available).toInt()
+                    peerConnectionSendWindow.addAndGet(-chunkLen.toLong())
+                    peerStreamSendWindow.addAndGet(-chunkLen.toLong())
                 } else {
                     canSend = false
                 }
             }
             if (!canSend) {
+                if (pos > initialPos) {
+                    throw IOException("Окно отправки HTTP/2 исчерпано во время передачи капсулы")
+                }
                 return
             }
 
@@ -236,8 +283,17 @@ class Http2MasqueTransport(
         }
     }
 
-    fun sendPing(opaque: ByteArray = ByteArray(8)) {
-        val payload = if (opaque.size == 8) opaque else opaque.copyOf(8)
+    fun sendPing(opaque: ByteArray? = null) {
+        val payload = when {
+            opaque != null && opaque.size == 8 -> opaque.copyOf()
+            opaque != null -> opaque.copyOf(8)
+            else -> {
+                val seq = pingSequence.getAndIncrement()
+                ByteArray(8) { idx -> ((seq ushr (56 - idx * 8)) and 0xFFL).toByte() }
+            }
+        }
+        lastPingOpaque = payload
+        lastPingSentAtMs.set(System.currentTimeMillis())
         writeLock.withLock {
             writeFrameLocked(FRAME_PING, 0x00, 0, payload)
             rawOutput.flush()
@@ -355,10 +411,14 @@ class Http2MasqueTransport(
             val value = readInt32(payload, i + 2)
             when (id) {
                 SETTING_INITIAL_WINDOW_SIZE -> {
-                    val delta = value - INITIAL_FLOW_CONTROL_WINDOW
-                    synchronized(windowLock) {
-                        peerStreamSendWindow.addAndGet(delta)
-                        windowLock.notifyAll()
+                    val newWindow = value.toLong() and 0xFFFFFFFFL
+                    if (newWindow <= 0x7FFFFFFFL) {
+                        windowLock.withLock {
+                            val delta = newWindow - peerInitialWindowSize
+                            peerInitialWindowSize = newWindow
+                            peerStreamSendWindow.addAndGet(delta)
+                            windowCondition.signalAll()
+                        }
                     }
                 }
                 SETTING_MAX_FRAME_SIZE -> {
@@ -376,20 +436,28 @@ class Http2MasqueTransport(
 
     private fun handleWindowUpdate(frame: Frame) {
         if (frame.payload.size < 4) return
-        val inc = readInt32(frame.payload, 0) and 0x7FFFFFFF
-        if (inc <= 0) return
-        synchronized(windowLock) {
+        val inc = (readInt32(frame.payload, 0) and 0x7FFFFFFF).toLong()
+        if (inc <= 0L) return
+        windowLock.withLock {
             if (frame.streamId == 0) {
                 peerConnectionSendWindow.addAndGet(inc)
             } else if (frame.streamId == TUNNEL_STREAM_ID) {
                 peerStreamSendWindow.addAndGet(inc)
             }
-            windowLock.notifyAll()
+            windowCondition.signalAll()
         }
     }
 
     private fun handlePing(frame: Frame) {
-        if ((frame.flags and FLAG_ACK) != 0) return
+        if ((frame.flags and FLAG_ACK) != 0) {
+            val now = System.currentTimeMillis()
+            lastPingAckAtMs.set(now)
+            val sentAt = lastPingSentAtMs.get()
+            if (sentAt > 0L && frame.payload.size == 8 && frame.payload.contentEquals(lastPingOpaque)) {
+                lastPingRttMs.set((now - sentAt).coerceAtLeast(1L))
+            }
+            return
+        }
         val opaque = if (frame.payload.size == 8) frame.payload else frame.payload.copyOf(8)
         writeLock.withLock {
             writeFrameLocked(FRAME_PING, FLAG_ACK, 0, opaque)
@@ -448,6 +516,11 @@ class Http2MasqueTransport(
             ((buf[offset + 1].toInt() and 0xFF) shl 16) or
             ((buf[offset + 2].toInt() and 0xFF) shl 8) or
             (buf[offset + 3].toInt() and 0xFF)
+    }
+
+    private fun buildGoAwayException(payload: ByteArray): Http2ResetException {
+        val errorCode = readInt32(payload, 4)
+        return Http2ResetException(errorCode = errorCode, message = describeGoAway(payload))
     }
 
     private fun describeGoAway(payload: ByteArray): String {

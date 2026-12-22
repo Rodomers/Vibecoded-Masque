@@ -638,7 +638,14 @@ fun TunnelScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             val secondaryBadge = when (uiState.activeProfile?.vpnProtocol) {
-                                null, VpnProtocol.MASQUE -> if (uiState.coreSettings.enableEch) "ECH · Вкл" else "ECH · Выкл"
+                                null, VpnProtocol.MASQUE -> {
+                                    val engineTag = if (uiState.coreSettings.masqueEngineMode == com.example.data.model.MasqueEngineMode.SINGBOX) {
+                                        "sing-box"
+                                    } else {
+                                        "MASQUE 2.1"
+                                    }
+                                    if (uiState.coreSettings.enableEch) "$engineTag · ECH" else engineTag
+                                }
                                 VpnProtocol.AMNEZIA_WG, VpnProtocol.WIREGUARD -> if (uiState.coreSettings.awgKeepaliveSec > 0) {
                                     "AWG · KA ${uiState.coreSettings.awgKeepaliveSec}s"
                                 } else {

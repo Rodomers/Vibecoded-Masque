@@ -1382,7 +1382,9 @@ class SingBoxLibboxCoreEngine private constructor(
     private fun summarizeSingBoxOutbound(configJson: String): String {
         return runCatching {
             val root = org.json.JSONObject(configJson)
-            val out = root.optJSONArray("outbounds")?.optJSONObject(0) ?: return@runCatching "sing-box конфиг сформирован"
+            val out = root.optJSONArray("endpoints")?.optJSONObject(0)
+                ?: root.optJSONArray("outbounds")?.optJSONObject(0)
+                ?: return@runCatching "sing-box конфиг сформирован"
             val type = out.optString("type")
             val server = out.optString("server")
             val port = out.optInt("server_port")
@@ -1394,6 +1396,13 @@ class SingBoxLibboxCoreEngine private constructor(
             }
             val parts = mutableListOf<String>()
             parts.add("$type://$server:$port")
+            if (type == "masque-client") {
+                val ver = out.optInt("version", 3)
+                val noFallback = out.optBoolean("disable_version_fallback", false)
+                val path = out.optString("path")
+                parts.add("http=v$ver${if (noFallback) "" else "(auto)"}")
+                if (path.isNotBlank()) parts.add("path=$path")
+            }
             if (type in setOf("vless", "vmess", "tuic")) {
                 val hasUuid = out.optString("uuid").isNotBlank()
                 parts.add(if (hasUuid) "uuid=ok" else "uuid=MISSING")

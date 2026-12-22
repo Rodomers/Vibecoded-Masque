@@ -1,6 +1,7 @@
 package com.example.core
 
 import com.example.data.model.CoreSettings
+import com.example.data.model.TransportMode
 import com.example.data.model.VpnProtocol
 import org.json.JSONArray
 import org.json.JSONObject
@@ -50,7 +51,7 @@ object CoreConfigGenerators {
     }
 
     /**
-     * Generates a sing-box JSON config compatible with sing-box 1.12–1.14+ (`singbox-android/libbox`)
+     * Generates a sing-box JSON config compatible with sing-box 1.12–1.15+ (`singbox-android/libbox`)
      * as well as optional legacy mode (`useModernSchema = false` for sing-box 1.10/1.11).
      */
     fun buildSingBoxJson(
@@ -68,7 +69,9 @@ object CoreConfigGenerators {
         val meta = enrichMetaFromRawOutbound(rawMeta)
 
         val dnsServers = parseDnsList(profile.dnsServers.ifBlank { settings.dnsServers }, allowIpv6 = settings.enableIpv6)
-        val outbound = buildSingBoxOutbound(profile, meta, settings)
+        val useMasqueEndpoint = profile.vpnProtocol == VpnProtocol.MASQUE
+        val masqueEndpoint = if (useMasqueEndpoint) buildSingBoxMasqueEndpoint(profile, meta, settings) else null
+        val outbound = if (!useMasqueEndpoint) buildSingBoxOutbound(profile, meta, settings) else null
         val effectiveMtu = resolveEffectiveMtu(profile, settings)
 
         val tunIpv4 = effectiveSingBoxTunIpv4(profile)
@@ -173,8 +176,13 @@ object CoreConfigGenerators {
                     }
                 })
             })
+            if (masqueEndpoint != null) {
+                put("endpoints", JSONArray().apply {
+                    put(masqueEndpoint)
+                })
+            }
             put("outbounds", JSONArray().apply {
-                put(outbound)
+                if (outbound != null) put(outbound)
                 put(JSONObject().put("type", "direct").put("tag", "direct"))
                 if (!useModernSchema) {
                     put(JSONObject().put("type", "dns").put("tag", "dns-out"))
@@ -203,12 +211,15 @@ object CoreConfigGenerators {
 
     /**
      * Dedicated TUN IPv4 CIDR used by sing-box `tun-in` and matched by `openTun`.
-     * Uses `172.19.0.1/30` for proxy/WireGuard profiles to avoid colliding with LAN `10.x`
-     * or WireGuard outbound `local_address` subnets.
+     * Uses `172.19.0.1/30` for proxy, WireGuard, and MASQUE profiles to avoid colliding
+     * with LAN `10.x` or endpoint/outbound local address subnets.
      */
     fun effectiveSingBoxTunIpv4(profile: VpnProfileSpec): String {
         val raw = profile.clientIpv4.trim()
-        if (profile.vpnProtocol == VpnProtocol.AMNEZIA_WG || profile.vpnProtocol == VpnProtocol.WIREGUARD) {
+        if (profile.vpnProtocol == VpnProtocol.AMNEZIA_WG ||
+            profile.vpnProtocol == VpnProtocol.WIREGUARD ||
+            profile.vpnProtocol == VpnProtocol.MASQUE
+        ) {
             return "172.19.0.1/30"
         }
         return if (raw.isBlank() || raw == "10.8.0.2/24") "172.19.0.1/30" else raw
@@ -845,6 +856,100 @@ object CoreConfigGenerators {
                 put("server", profile.serverHost)
                 put("server_port", profile.serverPort)
             }
+        }
+    }
+
+    /**
+     * Generates a sing-box 1.15+ RFC 9484 `masque-client` endpoint configuration
+     * supporting HTTP/3 (QUIC), HTTP/2 Extended CONNECT-IP, Basic/Bearer auth, and ECH.
+     */
+    private fun buildSingBoxMasqueEndpoint(
+        profile: VpnProfileSpec,
+        meta: JSONObject,
+        settings: CoreSettings
+    ): JSONObject {
+        if (meta.optString("sourceFormat") == "singbox-endpoint") {
+            val raw = meta.optJSONObject("rawEndpoint") ?: meta.optJSONObject("rawOutbound")
+            if (raw != null && raw.optString("type").equals("masque-client", ignoreCase = true)) {
+                return JSONObject(raw.toString()).put("tag", "proxy")
+            }
+        }
+
+        val effectiveTransport = when {
+            settings.transportMode != TransportMode.AUTO -> settings.transportMode
+            profile.transport.isNotBlank() -> TransportMode.fromCode(profile.transport)
+            else -> TransportMode.AUTO
+        }
+        val httpVersion = when (effectiveTransport) {
+            TransportMode.TCP_H2 -> 2
+            TransportMode.QUIC_H3, TransportMode.AUTO -> 3
+        }
+        val disableFallback = effectiveTransport != TransportMode.AUTO
+        val sni = profile.sni.ifBlank { profile.serverHost }
+        val configuredAlpn = meta.optString("alpn").ifBlank { profile.alpn }
+            .split(",")
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+
+        val effectiveAlpn = when (effectiveTransport) {
+            TransportMode.QUIC_H3 -> listOf("h3")
+            TransportMode.TCP_H2 -> listOf("h2")
+            TransportMode.AUTO -> configuredAlpn
+        }
+
+        return JSONObject().apply {
+            put("type", "masque-client")
+            put("tag", "proxy")
+            put("server", profile.serverHost)
+            put("server_port", profile.serverPort)
+
+            when {
+                profile.authUsername.isNotBlank() -> {
+                    put("username", profile.authUsername)
+                    if (profile.authToken.isNotBlank()) put("password", profile.authToken)
+                }
+                profile.authToken.isNotBlank() -> {
+                    put("headers", JSONObject().apply {
+                        put("Authorization", "Bearer ${profile.authToken}")
+                        put("Proxy-Authorization", "Bearer ${profile.authToken}")
+                    })
+                }
+            }
+
+            put("protocol", meta.optString("protocol").ifBlank { "connect-ip" })
+            put("path", profile.connectIpPath.ifBlank { "/.well-known/masque/ip/*/*/" })
+            put("version", httpVersion)
+            put("disable_version_fallback", disableFallback)
+            put("http2_connect_mode", "extended")
+            put("capsule_include_context_id", true)
+            put("mtu", resolveEffectiveMtu(profile, settings))
+
+            val addresses = JSONArray().apply {
+                val ipv4 = profile.clientIpv4.trim()
+                if (ipv4.isNotBlank() && ipv4 != "10.8.0.2/24") put(ipv4)
+                if (settings.enableIpv6 && profile.clientIpv6.isNotBlank()) put(profile.clientIpv6.trim())
+            }
+            if (addresses.length() > 0) {
+                put("address", addresses)
+            }
+
+            put("tls", JSONObject().apply {
+                put("enabled", true)
+                put("server_name", sni)
+                put("insecure", profile.insecureSkipVerify)
+                if (effectiveAlpn.isNotEmpty()) {
+                    put("alpn", JSONArray(effectiveAlpn))
+                }
+                if (profile.caCertPem.isNotBlank()) {
+                    put("certificate", profile.caCertPem)
+                }
+                if (settings.enableEch && profile.echConfig.isNotBlank()) {
+                    put("ech", JSONObject().apply {
+                        put("enabled", true)
+                        put("config", JSONArray(listOf(profile.echConfig)))
+                    })
+                }
+            })
         }
     }
 

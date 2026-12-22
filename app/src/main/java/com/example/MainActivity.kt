@@ -575,6 +575,7 @@ private fun MasqueVpnRoot(
                                     onLanguageChanged = onLanguageSelected,
                                     onRefreshCoreVersions = viewModel::checkCoreVersions,
                                     onCheckAppUpdates = viewModel::checkAppUpdates,
+                                    onMasqueEngineModeChanged = viewModel::updateMasqueEngineMode,
                                     onTransportChanged = viewModel::updateTransportMode,
                                     onMtuChanged = viewModel::updateMtu,
                                     onCongestionChanged = viewModel::updateCongestionControl,

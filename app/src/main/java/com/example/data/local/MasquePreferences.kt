@@ -12,6 +12,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.CongestionControl
 import com.example.data.model.CoreBackendMode
 import com.example.data.model.CoreSettings
+import com.example.data.model.MasqueEngineMode
 import com.example.data.model.SingBoxLogLevel
 import com.example.data.model.SingBoxTunStack
 import com.example.data.model.SplitTunnelMode
@@ -29,6 +30,7 @@ class MasquePreferences(private val context: Context) {
         val ACTIVE_PROFILE_ID = longPreferencesKey("active_profile_id")
         val SPLIT_MODE = stringPreferencesKey("split_mode")
         val CORE_BACKEND_MODE = stringPreferencesKey("core_backend_mode")
+        val MASQUE_ENGINE_MODE = stringPreferencesKey("masque_engine_mode")
         val TRANSPORT_MODE = stringPreferencesKey("transport_mode")
         val MTU = intPreferencesKey("mtu")
         val CONGESTION = stringPreferencesKey("congestion")
@@ -72,6 +74,7 @@ class MasquePreferences(private val context: Context) {
             autoReconnect = prefs[Keys.AUTO_RECONNECT] ?: true,
             autoStartOnBoot = prefs[Keys.AUTO_START_ON_BOOT] ?: false,
             backgroundWatchdog = prefs[Keys.BACKGROUND_WATCHDOG] ?: true,
+            masqueEngineMode = MasqueEngineMode.fromCode(prefs[Keys.MASQUE_ENGINE_MODE]),
             transportMode = TransportMode.fromCode(prefs[Keys.TRANSPORT_MODE]),
             congestionControl = CongestionControl.fromCode(prefs[Keys.CONGESTION]),
             enableEch = prefs[Keys.ENABLE_ECH] ?: true,
@@ -110,6 +113,7 @@ class MasquePreferences(private val context: Context) {
         val updated = transform(current)
         context.masqueDataStore.edit { prefs ->
             prefs[Keys.CORE_BACKEND_MODE] = updated.coreBackendMode.code
+            prefs[Keys.MASQUE_ENGINE_MODE] = updated.masqueEngineMode.code
             prefs[Keys.TRANSPORT_MODE] = updated.transportMode.code
             prefs[Keys.MTU] = updated.mtu.coerceIn(1200, 1500)
             prefs[Keys.CONGESTION] = updated.congestionControl.code

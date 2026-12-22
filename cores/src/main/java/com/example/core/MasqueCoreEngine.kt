@@ -8,6 +8,7 @@ import com.example.data.model.CoreEngineInfo
 import com.example.data.model.CoreSettings
 import com.example.data.model.CoreSourceType
 import com.example.data.model.LogLevel
+import com.example.data.model.MasqueEngineMode
 import com.example.data.model.SupportedCoreEntry
 import com.example.data.model.TunnelTrafficStats
 import com.example.data.model.VpnProtocol
@@ -137,6 +138,7 @@ class HybridMasqueCoreEngine(
                 VpnProtocol.VMESS,
                 VpnProtocol.TROJAN,
                 VpnProtocol.SHADOWSOCKS,
+                VpnProtocol.MASQUE,
                 VpnProtocol.SOCKS,
                 VpnProtocol.HTTP
             ),
@@ -147,7 +149,7 @@ class HybridMasqueCoreEngine(
                 singBoxEngine != null -> buildString {
                     append("Подключено (")
                     append(effectiveSingBoxAarName)
-                    append(") · VLESS/mlkem/XHTTP, Hy2, TUIC v5, AmneziaWG 2.0/3.x")
+                    append(") · VLESS/mlkem/XHTTP, Hy2, TUIC v5, AmneziaWG 2.0/3.x, MASQUE")
                 }
                 singBoxSkippedAarName.isNotBlank() ->
                     "Найден $singBoxSkippedAarName, но пропущен из-за конфликта go.Seq / libgojni.so с $effectiveXrayAarName. Для сборки с sing-box-lx задайте vpn.core.gomobileCore=singbox."
@@ -165,7 +167,7 @@ class HybridMasqueCoreEngine(
             isBundled = true,
             aarFileName = null,
             repoUrl = "https://datatracker.ietf.org/doc/html/rfc9484",
-            statusLabel = "Встроено в :cores · активно (Basic Auth + mTLS, RFC 8441/9484)",
+            statusLabel = "Встроено в :cores · по умолчанию для MASQUE (HTTP/2 + HTTP/1.1 Upgrade, IPv4/IPv6, mTLS)",
             source = CoreSourceType.BUILT_IN,
             versionLabel = http2Engine.engineInfo.version
         ),
@@ -304,8 +306,27 @@ class HybridMasqueCoreEngine(
     ): SelectionResult {
         return when (profile.vpnProtocol) {
             VpnProtocol.MASQUE -> {
-                callbacks.onLog(LogLevel.INFO, "Маршрутизация MASQUE через встроенное ядро HTTP/2 CONNECT-IP (RFC 8441/9484)")
-                SelectionResult(http2Engine)
+                if (settings.masqueEngineMode == MasqueEngineMode.SINGBOX) {
+                    if (singBoxEngine != null) {
+                        callbacks.onLog(
+                            LogLevel.INFO,
+                            "Маршрутизация MASQUE через ядро sing-box ($effectiveSingBoxAarName · masque-client)"
+                        )
+                        SelectionResult(singBoxEngine)
+                    } else {
+                        callbacks.onLog(
+                            LogLevel.WARN,
+                            "Для MASQUE выбран sing-box, но libbox*.aar не найден — переключение на встроенное ядро MASQUE ${http2Engine.engineInfo.version}"
+                        )
+                        SelectionResult(http2Engine)
+                    }
+                } else {
+                    callbacks.onLog(
+                        LogLevel.INFO,
+                        "Маршрутизация MASQUE через отдельное ядро MASQUE ${http2Engine.engineInfo.version} (RFC 9484 · HTTP/2 CONNECT-IP)"
+                    )
+                    SelectionResult(http2Engine)
+                }
             }
             VpnProtocol.VLESS,
             VpnProtocol.VMESS,

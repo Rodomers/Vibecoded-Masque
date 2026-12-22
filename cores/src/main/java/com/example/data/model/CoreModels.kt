@@ -66,7 +66,7 @@ enum class VpnProtocol(
     val shortBadge: String,
     val coreHint: String
 ) {
-    MASQUE("masque", "MASQUE (RFC 9484)", "MASQUE", "Встроенное HTTP/2 CONNECT-IP / sing-box-lx"),
+    MASQUE("masque", "MASQUE (RFC 9484)", "MASQUE", "Встроенное ядро MASQUE / sing-box"),
     VLESS("vless", "VLESS (XTLS / Reality)", "VLESS", "libbox*.aar (sing-box-lx: +mlkem, +XHTTP)"),
     VMESS("vmess", "VMess", "VMess", "libbox*.aar (sing-box-lx)"),
     TROJAN("trojan", "Trojan", "Trojan", "libbox*.aar (sing-box-lx)"),
@@ -132,6 +132,16 @@ enum class SingBoxLogLevel(val code: String, val labelRu: String) {
     }
 }
 
+enum class MasqueEngineMode(val code: String, val labelRu: String) {
+    BUILTIN("builtin", "Отдельное ядро"),
+    SINGBOX("singbox", "sing-box");
+
+    companion object {
+        fun fromCode(code: String?): MasqueEngineMode =
+            entries.firstOrNull { it.code.equals(code?.trim(), ignoreCase = true) } ?: BUILTIN
+    }
+}
+
 data class CoreSettings(
     // Shared settings across all cores
     val coreBackendMode: CoreBackendMode = CoreBackendMode.AUTO,
@@ -143,6 +153,7 @@ data class CoreSettings(
     val backgroundWatchdog: Boolean = true,
 
     // MASQUE-specific settings
+    val masqueEngineMode: MasqueEngineMode = MasqueEngineMode.BUILTIN,
     val transportMode: TransportMode = TransportMode.AUTO,
     val congestionControl: CongestionControl = CongestionControl.BBR,
     val enableEch: Boolean = true,

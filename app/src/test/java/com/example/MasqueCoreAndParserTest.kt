@@ -812,6 +812,7 @@ class MasqueCoreAndParserTest {
             autoReconnect = true,
             backgroundWatchdog = false,
             autoStartOnBoot = true,
+            masqueEngineMode = com.example.data.model.MasqueEngineMode.SINGBOX,
             transportMode = com.example.data.model.TransportMode.TCP_H2,
             congestionControl = com.example.data.model.CongestionControl.CUBIC,
             enableEch = false,
@@ -1036,6 +1037,141 @@ class MasqueCoreAndParserTest {
         assertTrue(com.example.updater.SemVerComparator.isNewer("v1.14.10-lx.59", "1.14.10-lx.26"))
         assertFalse(com.example.updater.SemVerComparator.isNewer("v1.14.10-lx.59", "1.14.10-lx.59"))
         assertTrue(com.example.updater.SemVerComparator.isNewer("v1.14.10-lx59", "1.14.10-lx26"))
+    }
+
+    @Test
+    fun `masque engine defaults to standalone builtin core and switches cleanly to sing-box masque-client`() {
+        val defaultSettings = com.example.data.model.CoreSettings()
+        assertEquals(com.example.data.model.MasqueEngineMode.BUILTIN, defaultSettings.masqueEngineMode)
+
+        val masqueProfile = com.example.core.VpnProfileSpec(
+            stableKey = "masque-test",
+            name = "EU MASQUE",
+            protocol = "masque",
+            serverHost = "masque.example.com",
+            serverPort = 443,
+            sni = "edge.example.com",
+            connectIpPath = "/.well-known/masque/ip/*/*/",
+            authUsername = "alice",
+            authToken = "secret123",
+            clientIpv4 = "10.88.0.2/32",
+            clientIpv6 = "fd00::2/128",
+            alpn = "h3, h2"
+        )
+
+        // Go runtime family isolation check
+        assertEquals(
+            com.example.core.GoNativeRuntimeGuard.GoRuntimeFamily.NONE,
+            com.example.vpn.VpnProcessIpc.requiredGoFamilyForProfile(
+                profile = masqueProfile,
+                settings = defaultSettings,
+                singBoxBundled = true
+            )
+        )
+        assertEquals(
+            com.example.core.GoNativeRuntimeGuard.GoRuntimeFamily.GOMOBILE_LIBGOJNI,
+            com.example.vpn.VpnProcessIpc.requiredGoFamilyForProfile(
+                profile = masqueProfile,
+                settings = defaultSettings.copy(masqueEngineMode = com.example.data.model.MasqueEngineMode.SINGBOX),
+                singBoxBundled = true
+            )
+        )
+        assertEquals(
+            com.example.core.GoNativeRuntimeGuard.GoRuntimeFamily.NONE,
+            com.example.vpn.VpnProcessIpc.requiredGoFamilyForProfile(
+                profile = masqueProfile,
+                settings = defaultSettings.copy(masqueEngineMode = com.example.data.model.MasqueEngineMode.SINGBOX),
+                singBoxBundled = false
+            )
+        )
+
+        // sing-box 1.15+ masque-client endpoint JSON generation (AUTO -> HTTP/3 with fallback)
+        val autoJson = org.json.JSONObject(
+            com.example.core.CoreConfigGenerators.buildSingBoxJson(
+                profile = masqueProfile,
+                settings = defaultSettings.copy(
+                    masqueEngineMode = com.example.data.model.MasqueEngineMode.SINGBOX,
+                    enableIpv6 = true
+                ),
+                useModernSchema = true
+            )
+        )
+        val ep = autoJson.getJSONArray("endpoints").getJSONObject(0)
+        assertEquals("masque-client", ep.getString("type"))
+        assertEquals("proxy", ep.getString("tag"))
+        assertEquals("masque.example.com", ep.getString("server"))
+        assertEquals(443, ep.getInt("server_port"))
+        assertEquals("alice", ep.getString("username"))
+        assertEquals("secret123", ep.getString("password"))
+        assertEquals("connect-ip", ep.getString("protocol"))
+        assertEquals(3, ep.getInt("version"))
+        assertEquals(false, ep.getBoolean("disable_version_fallback"))
+        assertEquals("edge.example.com", ep.getJSONObject("tls").getString("server_name"))
+        assertEquals("proxy", autoJson.getJSONObject("route").getString("final"))
+        assertEquals("172.19.0.1/30", com.example.core.CoreConfigGenerators.effectiveSingBoxTunIpv4(masqueProfile))
+
+        // HTTP/2-only mode + Bearer auth (no username)
+        val bearerProfile = masqueProfile.copy(authUsername = "", authToken = "bearer-tok")
+        val h2Json = org.json.JSONObject(
+            com.example.core.CoreConfigGenerators.buildSingBoxJson(
+                profile = bearerProfile,
+                settings = defaultSettings.copy(
+                    masqueEngineMode = com.example.data.model.MasqueEngineMode.SINGBOX,
+                    transportMode = com.example.data.model.TransportMode.TCP_H2
+                ),
+                useModernSchema = true
+            )
+        )
+        val h2Ep = h2Json.getJSONArray("endpoints").getJSONObject(0)
+        assertEquals(2, h2Ep.getInt("version"))
+        assertEquals(true, h2Ep.getBoolean("disable_version_fallback"))
+        assertEquals("Bearer bearer-tok", h2Ep.getJSONObject("headers").getString("Authorization"))
+    }
+
+    @Test
+    fun `upgraded masque 2_1 transport handles END_STREAM with payload, PING ACK RTT, and IPv6 capsules`() {
+        val engine = com.example.core.NativeMasqueCoreEngine()
+        assertEquals("2.1.0-h2", engine.engineInfo.version)
+
+        // Verify IPv6 datagram length validation (40-byte valid IPv6 vs 24-byte truncated IPv6)
+        val validIpv6 = ByteArray(40).apply { this[0] = 0x60.toByte() }
+        val encodedV6 = Rfc9484Codec.encodeIpDatagramCapsule(validIpv6, validIpv6.size)
+        val parsedV6 = Rfc9484Codec.readCapsule(ByteArrayInputStream(encodedV6))!!
+        assertArrayEquals(validIpv6, Rfc9484Codec.extractIpPacketFromDatagramCapsule(parsedV6))
+
+        val truncatedIpv6 = ByteArray(24).apply { this[0] = 0x60.toByte() }
+        val encodedBadV6 = Rfc9484Codec.encodeIpDatagramCapsule(truncatedIpv6, truncatedIpv6.size)
+        val parsedBadV6 = Rfc9484Codec.readCapsule(ByteArrayInputStream(encodedBadV6))!!
+        org.junit.Assert.assertNull(Rfc9484Codec.extractIpPacketFromDatagramCapsule(parsedBadV6))
+
+        // Verify HTTP/2 PING ACK RTT tracking + non-empty DATA frame carrying FLAG_END_STREAM
+        val c2sIn = PipedInputStream(65536)
+        val c2sOut = PipedOutputStream(c2sIn)
+        val s2cIn = PipedInputStream(65536)
+        val s2cOut = PipedOutputStream(s2cIn)
+
+        val serverThread = thread(start = true) {
+            val sIn = DataInputStream(c2sIn)
+            val pingFrame = readRawH2Frame(sIn)
+            assertEquals(Http2MasqueTransport.FRAME_PING, pingFrame.type)
+            // Echo PING ACK with exact opaque payload
+            writeRawH2Frame(s2cOut, Http2MasqueTransport.FRAME_PING, Http2MasqueTransport.FLAG_ACK, 0, pingFrame.payload)
+            // Send final DATA frame with both payload and FLAG_END_STREAM
+            writeRawH2Frame(s2cOut, Http2MasqueTransport.FRAME_DATA, Http2MasqueTransport.FLAG_END_STREAM, 1, byteArrayOf(1, 2, 3, 4))
+            s2cOut.flush()
+        }
+
+        val h2 = Http2MasqueTransport(s2cIn, c2sOut)
+        val beforePing = System.currentTimeMillis()
+        h2.sendPing()
+        val firstChunk = h2.readNextTunnelData()
+        assertArrayEquals(byteArrayOf(1, 2, 3, 4), firstChunk)
+        assertTrue(h2.lastPingAckTimestampMs >= beforePing)
+        assertTrue(h2.lastPingRttMsValue >= 1L)
+        // Next read MUST immediately return null because END_STREAM was received
+        org.junit.Assert.assertNull(h2.readNextTunnelData())
+
+        serverThread.join(3000)
     }
 
     private data class RawH2Frame(val type: Int, val flags: Int, val streamId: Int, val payload: ByteArray)

@@ -45,11 +45,18 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
 
     override val engineInfo: CoreEngineInfo = CoreEngineInfo(
         engineName = "Built-in MASQUE RFC 9484 Engine",
-        version = "2.0.0-h2",
-        protocolSpec = "RFC 9484 CONNECT-IP · HTTP/2 RFC 8441 + Capsule RFC 9297",
+        version = "2.1.0-h2",
+        protocolSpec = "RFC 9484 CONNECT-IP · HTTP/2 RFC 8441 + HTTP/1.1 Upgrade + Capsule RFC 9297",
         isExternalGomobileAar = false,
         abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a",
-        capabilities = listOf("HTTP/2 Extended CONNECT-IP", "Xray Basic Auth", "ADDRESS_ASSIGN", "mTLS", "RFC 9297")
+        capabilities = listOf(
+            "HTTP/2 Extended CONNECT-IP",
+            "HTTP/1.1 Upgrade Fallback",
+            "IPv4/IPv6 ADDRESS_ASSIGN",
+            "PING RTT Watchdog",
+            "mTLS",
+            "RFC 9484"
+        )
     )
 
     private val running = AtomicBoolean(false)
@@ -138,7 +145,7 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
         val authHeaderValue = buildAuthHeaderValue(profile)
 
         if (negotiatedAlpn.equals("h2", ignoreCase = true)) {
-            runHttp2ConnectIpSession(
+            val shouldFallbackToHttp11 = runHttp2ConnectIpSession(
                 sslSocket = sslSocket,
                 authority = authority,
                 connectPath = connectPath,
@@ -147,6 +154,38 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
                 config = config,
                 callbacks = callbacks
             )
+            if (shouldFallbackToHttp11 && running.get()) {
+                callbacks.onLog(
+                    LogLevel.WARN,
+                    "Сервер отклонил HTTP/2 Extended CONNECT — переключение на HTTP/1.1 Upgrade CONNECT-IP…"
+                )
+                val fallbackSocket = try {
+                    connectTlsSocket(
+                        candidates = resolvedCandidates,
+                        port = targetPort,
+                        sniHost = sniHost,
+                        profile = profile,
+                        sslContext = sslContext,
+                        protector = protector,
+                        callbacks = callbacks,
+                        alpnOverride = listOf("http/1.1")
+                    )
+                } catch (e: Exception) {
+                    running.set(false)
+                    callbacks.onError("Ошибка резервного TLS-подключения HTTP/1.1: ${e.message}")
+                    return@withContext
+                }
+                activeSslSocket = fallbackSocket
+                runHttp11UpgradeSession(
+                    sslSocket = fallbackSocket,
+                    authority = authority,
+                    connectPath = connectPath,
+                    authHeaderValue = authHeaderValue,
+                    tunFactory = tunFactory,
+                    config = config,
+                    callbacks = callbacks
+                )
+            }
         } else {
             runHttp11UpgradeSession(
                 sslSocket = sslSocket,
@@ -160,6 +199,11 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
         }
     }
 
+    /**
+     * Runs an HTTP/2 Extended CONNECT-IP session.
+     * Returns `true` only when the server explicitly refused HTTP/2 Extended CONNECT before the
+     * tunnel started and a clean fallback to HTTP/1.1 Upgrade CONNECT-IP should be attempted.
+     */
     private suspend fun runHttp2ConnectIpSession(
         sslSocket: SSLSocket,
         authority: String,
@@ -168,7 +212,7 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
         tunFactory: TunFactory,
         config: MasqueTunnelConfig,
         callbacks: CoreEventCallbacks
-    ) {
+    ): Boolean {
         val profile = config.profile
         val h2 = Http2MasqueTransport(
             rawInput = sslSocket.inputStream,
@@ -188,27 +232,41 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
                 authority = authority,
                 path = connectPath,
                 proxyAuthorization = authHeaderValue,
-                authorization = authHeaderValue
+                authorization = authHeaderValue,
+                userAgent = "VbPN/2.1"
             )
-        } catch (e: Exception) {
+        } catch (e: Http2MasqueTransport.Http2ResetException) {
             closeActiveSocket()
+            activeHttp2 = null
+            if (e.errorCode == 0xD || (e.errorCode == 0x1 && !h2.peerEnableConnectProtocol)) {
+                return true
+            }
             running.set(false)
             callbacks.onError("Ошибка HTTP/2 CONNECT-IP рукопожатия: ${e.message}")
-            return
+            return false
+        } catch (e: Exception) {
+            closeActiveSocket()
+            activeHttp2 = null
+            running.set(false)
+            callbacks.onError("Ошибка HTTP/2 CONNECT-IP рукопожатия: ${e.message}")
+            return false
         }
 
         if (response.statusCode !in 200..299) {
             closeActiveSocket()
+            activeHttp2 = null
+            if (response.statusCode in setOf(405, 421, 501)) {
+                return true
+            }
             running.set(false)
             val errDetail = when (response.statusCode) {
                 401, 407 -> "Сервер отклонил авторизацию (HTTP ${response.statusCode}). Проверьте логин и пароль."
                 403 -> "Доступ запрещён сервером (HTTP 403)."
                 404 -> "Путь CONNECT-IP «$connectPath» не найден на сервере (HTTP 404)."
-                405 -> "Сервер не поддерживает метод Extended CONNECT (HTTP 405)."
                 else -> "Сервер отклонил CONNECT-IP запрос (HTTP ${response.statusCode})."
             }
             callbacks.onError(errDetail)
-            return
+            return false
         }
 
         callbacks.onLog(
@@ -268,14 +326,25 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
             }
         }
 
-        if (assignedIpv4 == null) {
+        val wantIpv6 = config.settings.enableIpv6
+        if (assignedIpv4 == null || (wantIpv6 && assignedIpv6 == null)) {
             runCatching {
-                val reqCapsule = Rfc9484Codec.encodeAddressRequestCapsule(
-                    requestId = 1L,
-                    ipAddress = "0.0.0.0",
-                    prefixLength = 32
-                )
-                h2.sendTunnelData(reqCapsule)
+                if (assignedIpv4 == null) {
+                    val reqIpv4 = Rfc9484Codec.encodeAddressRequestCapsule(
+                        requestId = 1L,
+                        ipAddress = "0.0.0.0",
+                        prefixLength = 32
+                    )
+                    h2.sendTunnelData(reqIpv4)
+                }
+                if (wantIpv6 && assignedIpv6 == null) {
+                    val reqIpv6 = Rfc9484Codec.encodeAddressRequestCapsule(
+                        requestId = 2L,
+                        ipAddress = "::",
+                        prefixLength = 128
+                    )
+                    h2.sendTunnelData(reqIpv6)
+                }
                 val chunk = h2.readNextTunnelData(firstByteTimeoutMs = 700)
                 if (chunk != null) {
                     processNegotiationCapsules(capsuleDecoder.feed(chunk))
@@ -286,7 +355,11 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
         runCatching { sslSocket.soTimeout = 0 }
 
         val finalIpv4 = assignedIpv4 ?: profile.clientIpv4.ifBlank { "10.8.0.2/24" }
-        val finalIpv6 = assignedIpv6 ?: profile.clientIpv6.takeIf { it.isNotBlank() }
+        val finalIpv6 = if (wantIpv6) {
+            assignedIpv6 ?: profile.clientIpv6.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
 
         val tunInterface = tunFactory.establishTun(
             TunParams(
@@ -298,13 +371,14 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
         )
         if (tunInterface == null) {
             closeActiveSocket()
+            activeHttp2 = null
             running.set(false)
             callbacks.onError("Не удалось создать TUN-интерфейс Android")
-            return
+            return false
         }
 
         val connectedSince = System.currentTimeMillis()
-        val transportLabel = "HTTP/2 · CONNECT-IP"
+        val transportLabel = "MASQUE 2.1 · HTTP/2 CONNECT-IP"
         callbacks.onConnected(transportLabel, finalIpv4)
 
         try {
@@ -406,12 +480,12 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
                                 break
                             }
                             if (config.settings.backgroundWatchdog) {
-                                // Wait up to 10s for any frame (including PING ACK) to prove the TCP link is alive
+                                // Wait up to 10s for a PING ACK (or fresh server frame) to prove the TCP link is alive
                                 var acked = false
                                 repeat(20) {
                                     delay(500L)
                                     if (!running.get()) return@launch
-                                    if (h2.lastActivityTimestampMs >= pingSentAt) {
+                                    if (h2.lastPingAckTimestampMs >= pingSentAt || h2.lastActivityTimestampMs >= pingSentAt) {
                                         acked = true
                                         return@repeat
                                     }
@@ -465,9 +539,11 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
             if (running.get()) {
                 h2.sendGoAway()
             }
+            activeHttp2 = null
             closeActiveSocket()
             running.set(false)
         }
+        return false
     }
 
     private suspend fun runHttp11UpgradeSession(
@@ -491,7 +567,7 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
                 .append("Upgrade: connect-ip\r\n")
                 .append("Connection: Upgrade\r\n")
                 .append("Capsule-Protocol: ?1\r\n")
-                .append("User-Agent: VbPN/1.0\r\n")
+                .append("User-Agent: VbPN/2.1\r\n")
             if (!safeAuthHeader.isNullOrBlank()) {
                 req.append("Proxy-Authorization: $safeAuthHeader\r\n")
                 req.append("Authorization: $safeAuthHeader\r\n")
@@ -521,7 +597,7 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
         val tunInterface = tunFactory.establishTun(
             TunParams(
                 ipv4Cidr = assignedIp,
-                ipv6Cidr = profile.clientIpv6.takeIf { it.isNotBlank() },
+                ipv6Cidr = if (config.settings.enableIpv6) profile.clientIpv6.takeIf { it.isNotBlank() } else null,
                 mtu = config.settings.mtu.coerceIn(1200, 1500),
                 blocking = true
             )
@@ -534,7 +610,7 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
         }
 
         val connectedSince = System.currentTimeMillis()
-        val transportLabel = "HTTP/1.1 · Upgrade CONNECT-IP"
+        val transportLabel = "MASQUE 2.1 · HTTP/1.1 Upgrade"
         callbacks.onConnected(transportLabel, assignedIp)
 
         try {
@@ -576,16 +652,31 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
                             } catch (_: IOException) {
                                 break
                             } ?: break
-                            if (capsule.type == Rfc9484Codec.CAPSULE_DATAGRAM) {
-                                val ipPacket = Rfc9484Codec.extractIpPacketFromDatagramCapsule(capsule)
-                                if (ipPacket != null) {
-                                    try {
-                                        tunOut.write(ipPacket)
-                                        rxBytes.addAndGet(ipPacket.size.toLong())
-                                        rxPackets.incrementAndGet()
-                                    } catch (_: IOException) {
-                                        break
+                            when (capsule.type) {
+                                Rfc9484Codec.CAPSULE_DATAGRAM -> {
+                                    val ipPacket = Rfc9484Codec.extractIpPacketFromDatagramCapsule(capsule)
+                                    if (ipPacket != null) {
+                                        try {
+                                            tunOut.write(ipPacket)
+                                            rxBytes.addAndGet(ipPacket.size.toLong())
+                                            rxPackets.incrementAndGet()
+                                        } catch (_: IOException) {
+                                            break
+                                        }
                                     }
+                                }
+                                Rfc9484Codec.CAPSULE_ADDRESS_ASSIGN -> {
+                                    val addrs = Rfc9484Codec.parseAddressAssignCapsule(capsule.payload)
+                                    if (addrs.isNotEmpty()) {
+                                        callbacks.onLog(
+                                            LogLevel.INFO,
+                                            "HTTP/1.1 ADDRESS_ASSIGN: ${addrs.joinToString { it.toCidr() }}"
+                                        )
+                                    }
+                                }
+                                Rfc9484Codec.CAPSULE_ROUTE_ADVERTISEMENT -> {
+                                    val routes = Rfc9484Codec.parseRouteAdvertisementCapsule(capsule.payload)
+                                    callbacks.onLog(LogLevel.INFO, "HTTP/1.1 ROUTE_ADVERTISEMENT (${routes.size})")
                                 }
                             }
                         }
@@ -652,7 +743,7 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
             repeat(16) {
                 delay(250L)
                 if (!running.get() || activeHttp2 !== h2) return@withContext
-                if (h2.lastActivityTimestampMs >= probeStart) return@withContext
+                if (h2.lastPingAckTimestampMs >= probeStart || h2.lastActivityTimestampMs >= probeStart) return@withContext
             }
             if (running.get() && activeHttp2 === h2) {
                 closeActiveSocket()
@@ -685,7 +776,8 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
         profile: VpnProfileSpec,
         sslContext: SSLContext,
         protector: SocketProtector,
-        callbacks: CoreEventCallbacks
+        callbacks: CoreEventCallbacks,
+        alpnOverride: List<String>? = null
     ): SSLSocket {
         var lastError: Exception? = null
         for (addr in candidates) {
@@ -708,11 +800,14 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
                     params.endpointIdentificationAlgorithm = "HTTPS"
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val configuredTcpAlpn = profile.alpn
-                        .split(",")
-                        .map { it.trim() }
-                        .filter { it.isNotBlank() && !it.equals("h3", ignoreCase = true) }
-                    params.applicationProtocols = (configuredTcpAlpn + listOf("h2", "http/1.1")).distinct().toTypedArray()
+                    val alpnList = alpnOverride ?: run {
+                        val configuredTcpAlpn = profile.alpn
+                            .split(",")
+                            .map { it.trim() }
+                            .filter { it.isNotBlank() && !it.equals("h3", ignoreCase = true) }
+                        (configuredTcpAlpn + listOf("h2", "http/1.1")).distinct()
+                    }
+                    params.applicationProtocols = alpnList.toTypedArray()
                 }
                 wrapped.sslParameters = params
                 wrapped.startHandshake()

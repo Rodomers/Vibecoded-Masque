@@ -99,12 +99,15 @@ object Rfc9484Codec {
     }
 
     fun encodeIpDatagramCapsule(ipPacket: ByteArray, length: Int): ByteArray {
-        val out = ByteArrayOutputStream(length + 8)
-        out.write(encodeVarInt(CAPSULE_DATAGRAM))
-        out.write(encodeVarInt((length + 1).toLong()))
-        out.write(0x00)
-        out.write(ipPacket, 0, length)
-        return out.toByteArray()
+        val payloadLen = length + 1L
+        val lenBytes = encodeVarInt(payloadLen)
+        val total = 1 + lenBytes.size + 1 + length
+        val out = ByteArray(total)
+        out[0] = 0x00 // CAPSULE_DATAGRAM = 0x00 (1-byte varint)
+        System.arraycopy(lenBytes, 0, out, 1, lenBytes.size)
+        out[1 + lenBytes.size] = 0x00 // Context ID = 0
+        System.arraycopy(ipPacket, 0, out, 2 + lenBytes.size, length)
+        return out
     }
 
     fun encodeAddressRequestCapsule(
@@ -192,7 +195,10 @@ object Rfc9484Codec {
         val decoded = decodeVarInt(capsule.payload, 0) ?: return null
         if (decoded.first != 0L) return null
         val ipStart = decoded.second
-        if (capsule.payload.size - ipStart < 20) return null
+        val ipLen = capsule.payload.size - ipStart
+        if (ipLen < 20) return null
+        val versionNibble = (capsule.payload[ipStart].toInt() ushr 4) and 0x0F
+        if (versionNibble == 6 && ipLen < 40) return null
         return capsule.payload.copyOfRange(ipStart, capsule.payload.size)
     }
 
@@ -214,6 +220,7 @@ object Rfc9484Codec {
                 val payloadLenLong = lenDec.first
                 if (payloadLenLong < 0L || payloadLenLong > maxPayloadBytes) {
                     size = 0
+                    maybeShrinkBuffer()
                     return capsules
                 }
                 val payloadLen = payloadLenLong.toInt()
@@ -236,6 +243,9 @@ object Rfc9484Codec {
                     System.arraycopy(buffer, pos, buffer, 0, remaining)
                 }
                 size = remaining
+                if (size == 0) {
+                    maybeShrinkBuffer()
+                }
             }
             return capsules
         }
@@ -245,6 +255,12 @@ object Rfc9484Codec {
             var newCap = buffer.size * 2
             while (newCap < needed) newCap *= 2
             buffer = buffer.copyOf(newCap)
+        }
+
+        private fun maybeShrinkBuffer() {
+            if (buffer.size > 65_536) {
+                buffer = ByteArray(8192)
+            }
         }
     }
 }

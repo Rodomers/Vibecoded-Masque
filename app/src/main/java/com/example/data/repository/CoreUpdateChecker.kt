@@ -146,7 +146,7 @@ class CoreUpdateChecker(
     }
 
     private suspend fun checkMasqueBuiltInCore(entry: SupportedCoreEntry?): CoreVersionStatus {
-        val coreVer = entry?.versionLabel?.trim()?.takeIf { it.isNotBlank() } ?: "2.0.0-h2"
+        val coreVer = entry?.versionLabel?.trim()?.takeIf { it.isNotBlank() } ?: "2.1.0-h2"
         val appVer = com.example.updater.AppUpdateConfig.currentAppVersion.trim()
         val repoNormalized = normalizeGithubRepoOrNull(com.example.updater.AppUpdateConfig.githubRepo)
 

@@ -12,6 +12,7 @@ import com.example.data.model.CongestionControl
 import com.example.data.model.CoreBackendMode
 import com.example.data.model.CoreSettings
 import com.example.data.model.LogLevel
+import com.example.data.model.MasqueEngineMode
 import com.example.data.model.SingBoxLogLevel
 import com.example.data.model.SingBoxTunStack
 import com.example.data.model.SplitTunnelMode
@@ -123,7 +124,11 @@ object VpnProcessIpc {
                     else -> GoNativeRuntimeGuard.GoRuntimeFamily.AMNEZIA_LIBAMGO
                 }
             }
-            VpnProtocol.MASQUE -> GoNativeRuntimeGuard.GoRuntimeFamily.NONE
+            VpnProtocol.MASQUE -> if (settings.masqueEngineMode == MasqueEngineMode.SINGBOX && singBoxBundled) {
+                GoNativeRuntimeGuard.GoRuntimeFamily.GOMOBILE_LIBGOJNI
+            } else {
+                GoNativeRuntimeGuard.GoRuntimeFamily.NONE
+            }
             VpnProtocol.VLESS,
             VpnProtocol.VMESS,
             VpnProtocol.TROJAN,
@@ -339,6 +344,7 @@ object VpnProcessIpc {
 
     internal fun settingsToJson(s: CoreSettings): JSONObject = JSONObject().apply {
         put("coreBackendMode", s.coreBackendMode.code)
+        put("masqueEngineMode", s.masqueEngineMode.code)
         put("transportMode", s.transportMode.code)
         put("mtu", s.mtu)
         put("congestionControl", s.congestionControl.code)
@@ -367,6 +373,7 @@ object VpnProcessIpc {
         autoReconnect = o.optBoolean("autoReconnect", true),
         autoStartOnBoot = o.optBoolean("autoStartOnBoot", false),
         backgroundWatchdog = o.optBoolean("backgroundWatchdog", true),
+        masqueEngineMode = MasqueEngineMode.fromCode(o.optString("masqueEngineMode")),
         transportMode = TransportMode.fromCode(o.optString("transportMode")),
         congestionControl = CongestionControl.fromCode(o.optString("congestionControl")),
         enableEch = o.optBoolean("enableEch", true),

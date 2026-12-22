@@ -19,6 +19,7 @@ import com.example.data.model.CoreSettings
 import com.example.data.model.CoreVersionStatus
 import com.example.data.model.InstalledAppInfo
 import com.example.data.model.LogLevel
+import com.example.data.model.MasqueEngineMode
 import com.example.data.model.SingBoxLogLevel
 import com.example.data.model.SingBoxTunStack
 import com.example.data.model.SplitTunnelMode
@@ -535,6 +536,18 @@ class MasqueViewModel(application: Application) : AndroidViewModel(application) 
             }
             _installedApps.value = loaded
             _isLoadingApps.value = false
+        }
+    }
+
+    fun updateMasqueEngineMode(mode: MasqueEngineMode) {
+        viewModelScope.launch {
+            repository.updateCoreSettings { it.copy(masqueEngineMode = mode) }
+            emitMessage(
+                when (mode) {
+                    MasqueEngineMode.BUILTIN -> "Для MASQUE выбрано отдельное встроенное ядро"
+                    MasqueEngineMode.SINGBOX -> "Для MASQUE выбрано ядро sing-box (masque-client)"
+                }
+            )
         }
     }
 

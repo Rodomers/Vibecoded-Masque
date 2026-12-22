@@ -75,6 +75,7 @@ import com.example.R
 import com.example.data.model.CongestionControl
 import com.example.data.model.CoreFreshness
 import com.example.data.model.CoreVersionStatus
+import com.example.data.model.MasqueEngineMode
 import com.example.data.model.SingBoxLogLevel
 import com.example.data.model.SingBoxTunStack
 import com.example.data.model.ThemeMode
@@ -98,6 +99,7 @@ fun CoreSettingsScreen(
     onLanguageChanged: (AppLanguage) -> Unit,
     onRefreshCoreVersions: () -> Unit,
     onCheckAppUpdates: () -> Unit,
+    onMasqueEngineModeChanged: (MasqueEngineMode) -> Unit,
     onTransportChanged: (TransportMode) -> Unit,
     onMtuChanged: (Int) -> Unit,
     onCongestionChanged: (CongestionControl) -> Unit,
@@ -685,6 +687,43 @@ fun CoreSettingsScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                            }
+
+                            if (hasSingBox) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "Ядро для протокола MASQUE",
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    SingleChoiceSegmentedButtonRow(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("masque_engine_mode_selector")
+                                    ) {
+                                        MasqueEngineMode.entries.forEachIndexed { idx, mode ->
+                                            SegmentedButton(
+                                                selected = uiState.coreSettings.masqueEngineMode == mode,
+                                                onClick = { onMasqueEngineModeChanged(mode) },
+                                                shape = SegmentedButtonDefaults.itemShape(idx, MasqueEngineMode.entries.size),
+                                                modifier = Modifier.testTag("masque_engine_${mode.code}")
+                                            ) {
+                                                Text(mode.labelRu, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = when (uiState.coreSettings.masqueEngineMode) {
+                                            MasqueEngineMode.BUILTIN ->
+                                                "По умолчанию: встроенное ядро MASQUE 2.1 (HTTP/2 Extended CONNECT-IP, автопереход на HTTP/1.1 Upgrade, IPv4/IPv6, mTLS)"
+                                            MasqueEngineMode.SINGBOX ->
+                                                "Маршрутизация через sing-box (masque-client · HTTP/3 QUIC и HTTP/2, требуется sing-box 1.15+)"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             }
 
                             val transports = listOf(
