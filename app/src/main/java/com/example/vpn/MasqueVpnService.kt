@@ -619,11 +619,21 @@ class MasqueVpnService : VpnService() {
     }
 
     private fun reportLog(level: LogLevel, message: String) {
-        when (level) {
-            LogLevel.ERROR -> android.util.Log.e("VbPN-VPN", message)
-            LogLevel.WARN -> android.util.Log.w("VbPN-VPN", message)
-            else -> android.util.Log.i("VbPN-VPN", message)
+        if (com.example.BuildConfig.DEBUG) {
+            when (level) {
+                LogLevel.ERROR -> android.util.Log.e("VbPN-VPN", message)
+                LogLevel.WARN -> android.util.Log.w("VbPN-VPN", message)
+                else -> android.util.Log.i("VbPN-VPN", message)
+            }
+        } else if (level == LogLevel.ERROR || level == LogLevel.WARN) {
+            val sanitized = VpnRuntimeState.sanitizeLogMessage(message)
+            if (level == LogLevel.ERROR) {
+                android.util.Log.e("VbPN-VPN", sanitized)
+            } else {
+                android.util.Log.w("VbPN-VPN", sanitized)
+            }
         }
+        if (!VpnRuntimeState.shouldDisplayInUiLog(level, message)) return
         // Avoid waking the UI process via cross-process sendBroadcast() on every log line while
         // the screen is off — buffer in memory and flush once when the screen turns on / app resumes.
         if (isScreenInteractive()) {

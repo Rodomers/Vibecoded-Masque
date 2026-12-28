@@ -271,8 +271,75 @@ object VpnRuntimeState {
             .replace(SECRET_KV_REGEX, "$1$2[REDACTED]")
     }
 
+    private val VERBOSE_UI_INFO_PREFIXES = listOf(
+        "sing-box профиль:",
+        "TUN-интерфейс создан",
+        "Автовыбор:",
+        "Маршрутизация ",
+        "Резервная маршрутизация ",
+        "Вручную выбрано ",
+        "VLESS с шифрованием ",
+        "Нативная библиотека загружена:",
+        "Передача конфига в ",
+        "DNS ",
+        "Разрешение DNS ",
+        "Получен ROUTE_ADVERTISEMENT",
+        "HTTP/1.1 ROUTE_ADVERTISEMENT",
+        "AmneziaWG INI",
+        "AmneziaWG UAPI",
+        "UAPI:",
+        "Приложение свернуто/закрыто"
+    )
+
+    private val VERBOSE_CORE_NOISE_MARKERS = listOf(
+        "autoDetectInterfaceControl",
+        "LocalDNS",
+        "getInterfaces",
+        "findConnectionOwner",
+        "Интерфейс по умолчанию",
+        "TUN открыт",
+        "Диагностика (6с)",
+        "CommandClient",
+        "updateDefaultInterface",
+        "ConnectionOwner",
+        "Ошибка мониторинга сети",
+        "Физический интерфейс по умолчанию",
+        "inbound/",
+        "outbound/",
+        "router:",
+        "dns:",
+        "connection:",
+        "network:"
+    )
+
+    /**
+     * Keeps the in-app tunnel log clean by filtering out low-level core/platform diagnostics
+     * (which remain available in Android Studio Logcat in debug builds).
+     */
+    internal fun shouldDisplayInUiLog(level: LogLevel, message: String): Boolean {
+        val trimmed = message.trim()
+        if (trimmed.isEmpty()) return false
+
+        val isCorePrefixed = trimmed.startsWith("[sing-box]") || trimmed.startsWith("[Xray]")
+        if (isCorePrefixed) {
+            if (level == LogLevel.INFO) return false
+            if (VERBOSE_CORE_NOISE_MARKERS.any { trimmed.contains(it, ignoreCase = true) }) {
+                return false
+            }
+            return true
+        }
+
+        if (level == LogLevel.INFO) {
+            if (VERBOSE_UI_INFO_PREFIXES.any { trimmed.startsWith(it, ignoreCase = true) }) {
+                return false
+            }
+        }
+        return true
+    }
+
     fun appendLog(level: LogLevel, message: String) {
         val sanitized = sanitizeLogMessage(message)
+        if (!shouldDisplayInUiLog(level, sanitized)) return
         _logs.update { current ->
             (current + TunnelLogEntry(level = level, message = sanitized)).takeLast(MAX_LOG_ENTRIES)
         }

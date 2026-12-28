@@ -951,6 +951,64 @@ class MasqueCoreAndParserTest {
     }
 
     @Test
+    fun `shouldDisplayInUiLog hides verbose core diagnostics while keeping lifecycle and errors`() {
+        assertFalse(
+            com.example.vpn.VpnRuntimeState.shouldDisplayInUiLog(
+                com.example.data.model.LogLevel.INFO,
+                "[sing-box] autoDetectInterfaceControl(fd=116) → protect=true"
+            )
+        )
+        assertFalse(
+            com.example.vpn.VpnRuntimeState.shouldDisplayInUiLog(
+                com.example.data.model.LogLevel.INFO,
+                "[sing-box] LocalDNS rawQuery #1 → rcode=0, bytes=85"
+            )
+        )
+        assertFalse(
+            com.example.vpn.VpnRuntimeState.shouldDisplayInUiLog(
+                com.example.data.model.LogLevel.ERROR,
+                "[sing-box] ERROR[0003] dns: exchange failed for mtalk.google.com"
+            )
+        )
+        assertFalse(
+            com.example.vpn.VpnRuntimeState.shouldDisplayInUiLog(
+                com.example.data.model.LogLevel.INFO,
+                "sing-box профиль: vless://hs.rdsserver.ru:443 · uuid=ok"
+            )
+        )
+        assertFalse(
+            com.example.vpn.VpnRuntimeState.shouldDisplayInUiLog(
+                com.example.data.model.LogLevel.INFO,
+                "TUN-интерфейс создан (IP: 172.19.0.1/30, MTU: 1500)"
+            )
+        )
+        assertFalse(
+            com.example.vpn.VpnRuntimeState.shouldDisplayInUiLog(
+                com.example.data.model.LogLevel.WARN,
+                "[sing-box] Диагностика (6с): rx=0 Б, tx=512 Б"
+            )
+        )
+        assertTrue(
+            com.example.vpn.VpnRuntimeState.shouldDisplayInUiLog(
+                com.example.data.model.LogLevel.INFO,
+                "Запуск sing-box (1.14.11-lx.62) (CommandServer · VLESS → hs.rdsserver.ru:443)…"
+            )
+        )
+        assertTrue(
+            com.example.vpn.VpnRuntimeState.shouldDisplayInUiLog(
+                com.example.data.model.LogLevel.SUCCESS,
+                "Туннель активен (sing-box · VLESS · IP: 172.19.0.1/30)"
+            )
+        )
+        assertTrue(
+            com.example.vpn.VpnRuntimeState.shouldDisplayInUiLog(
+                com.example.data.model.LogLevel.ERROR,
+                "Ошибка ядра sing-box: handshake failed"
+            )
+        )
+    }
+
+    @Test
     fun `core update checker omits unbundled reserve cores`() = kotlinx.coroutines.runBlocking {
         val checker = com.example.data.repository.CoreUpdateChecker(appContext = null)
         val unbundledOnly = listOf(
