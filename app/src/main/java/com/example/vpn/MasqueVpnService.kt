@@ -112,6 +112,8 @@ class MasqueVpnService : VpnService() {
     private var lastNetworkRefreshElapsedMs: Long = 0L
 
     private val perNetworkLinkSignature = java.util.concurrent.ConcurrentHashMap<Network, String>()
+    private val pendingBackgroundLogs = ArrayDeque<Pair<LogLevel, String>>()
+    private val pendingLogsLock = Any()
     private val networkReadySignal = MutableStateFlow(true)
     private val networkRegainCounter = MutableStateFlow(0L)
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -163,16 +165,20 @@ class MasqueVpnService : VpnService() {
                 return START_STICKY
             }
             ACTION_HEALTH_CHECK -> {
-                if (currentState == VpnConnectionState.CONNECTED &&
-                    userWantsConnected &&
-                    activeBackgroundWatchdog &&
-                    hasPhysicalInternetNow()
-                ) {
-                    val now = SystemClock.elapsedRealtime()
-                    if (now - lastNetworkRefreshElapsedMs >= 20_000L) {
+                // Returning to the app: flush any logs buffered while screen was off and push
+                // fresh stats — NEVER call server.resetNetwork() on a healthy tunnel (that force-closes
+                // active gRPC/HTTP2 streams with ClientConn.Close!).
+                flushPendingBackgroundLogs()
+                if (currentState == VpnConnectionState.CONNECTED && userWantsConnected) {
+                    VpnProcessIpc.broadcastStats(this, lastStats)
+                    val cm = getSystemService(ConnectivityManager::class.java)
+                    val best = if (cm != null) findBestPhysicalNetwork(cm) else null
+                    val prev = currentActiveNetwork
+                    if (best != null && prev != null && best != prev && shouldSwitchToCandidate(cm!!, prev, best)) {
+                        currentActiveNetwork = best
                         triggerEngineNetworkRefresh(
-                            reason = "Возврат в приложение — проверка сетевого маршрута",
-                            hardReset = false
+                            reason = "Обнаружена смена сети после возврата — обновление маршрута",
+                            hardReset = true
                         )
                     }
                 }
@@ -606,7 +612,31 @@ class MasqueVpnService : VpnService() {
             LogLevel.WARN -> android.util.Log.w("VbPN-VPN", message)
             else -> android.util.Log.i("VbPN-VPN", message)
         }
-        VpnProcessIpc.broadcastLog(this, level, message)
+        // Avoid waking the UI process via cross-process sendBroadcast() on every log line while
+        // the screen is off — buffer in memory and flush once when the screen turns on / app resumes.
+        if (isScreenInteractive()) {
+            flushPendingBackgroundLogs()
+            VpnProcessIpc.broadcastLog(this, level, message)
+        } else {
+            synchronized(pendingLogsLock) {
+                while (pendingBackgroundLogs.size >= 100) {
+                    pendingBackgroundLogs.removeFirst()
+                }
+                pendingBackgroundLogs.addLast(level to message)
+            }
+        }
+    }
+
+    private fun flushPendingBackgroundLogs() {
+        val drained = synchronized(pendingLogsLock) {
+            if (pendingBackgroundLogs.isEmpty()) return
+            val copy = pendingBackgroundLogs.toList()
+            pendingBackgroundLogs.clear()
+            copy
+        }
+        drained.forEach { (lvl, msg) ->
+            VpnProcessIpc.broadcastLog(this, lvl, msg)
+        }
     }
 
     private fun reportStats(stats: TunnelTrafficStats) {
@@ -670,11 +700,18 @@ class MasqueVpnService : VpnService() {
                             false
                         }
                         if (!isIdle && activeBackgroundWatchdog && hasPhysicalInternetNow()) {
-                            // Soft refresh: flush route/DNS cache without tearing down live healthy connections
-                            triggerEngineNetworkRefresh(
-                                reason = "Выход из Doze-режима — мягкое обновление маршрута туннеля",
-                                hardReset = false
-                            )
+                            // Only reset engine if the physical network actually switched during Doze;
+                            // calling resetNetwork() unconditionally force-closes live HTTP/2 gRPC streams.
+                            val cm = getSystemService(ConnectivityManager::class.java)
+                            val best = if (cm != null) findBestPhysicalNetwork(cm) else null
+                            val prev = currentActiveNetwork
+                            if (best != null && prev != null && best != prev && shouldSwitchToCandidate(cm!!, prev, best)) {
+                                currentActiveNetwork = best
+                                triggerEngineNetworkRefresh(
+                                    reason = "Выход из Doze-режима (сеть изменилась) — обновление маршрута туннеля",
+                                    hardReset = true
+                                )
+                            }
                         }
                     }
                     Intent.ACTION_SCREEN_OFF -> {
@@ -683,12 +720,19 @@ class MasqueVpnService : VpnService() {
                     Intent.ACTION_SCREEN_ON -> {
                         val offSince = screenOffElapsedMs
                         screenOffElapsedMs = 0L
+                        flushPendingBackgroundLogs()
                         val sleptMs = if (offSince > 0L) SystemClock.elapsedRealtime() - offSince else 0L
                         if (sleptMs >= 30_000L && activeBackgroundWatchdog && hasPhysicalInternetNow()) {
-                            triggerEngineNetworkRefresh(
-                                reason = "Пробуждение после фонового простоя — проверка маршрута",
-                                hardReset = false
-                            )
+                            val cm = getSystemService(ConnectivityManager::class.java)
+                            val best = if (cm != null) findBestPhysicalNetwork(cm) else null
+                            val prev = currentActiveNetwork
+                            if (best != null && prev != null && best != prev && shouldSwitchToCandidate(cm!!, prev, best)) {
+                                currentActiveNetwork = best
+                                triggerEngineNetworkRefresh(
+                                    reason = "Пробуждение после простоя (сеть изменилась) — обновление маршрута",
+                                    hardReset = true
+                                )
+                            }
                         }
                     }
                 }
@@ -820,11 +864,13 @@ class MasqueVpnService : VpnService() {
                 // Ignore secondary/standby interfaces completely; only react if PRIMARY interface IP/DNS changed
                 val primary = currentActiveNetwork ?: findBestPhysicalNetwork(cm)
                 if (primary != null && network != primary) return
-                if (prevSig != null && prevSig.isNotBlank() && prevSig != sig && hasPhysicalInternetNow()) {
-                    // Soft refresh only: IP/DNS refresh on the same interface should NOT tear down healthy sockets
+                val prevIpPart = prevSig?.substringBeforeLast('|', "").orEmpty()
+                val newIpPart = sig.substringBeforeLast('|', "")
+                if (prevIpPart.isNotBlank() && newIpPart.isNotBlank() && prevIpPart != newIpPart && hasPhysicalInternetNow()) {
+                    // Only reset sockets when the primary interface's IP address actually changed
                     triggerEngineNetworkRefresh(
-                        reason = "Обновление IP/DNS интерфейса (${linkProperties.interfaceName ?: "net"}) — мягкое обновление маршрута",
-                        hardReset = false
+                        reason = "Изменился IP интерфейса (${linkProperties.interfaceName ?: "net"}) — обновление маршрута",
+                        hardReset = true
                     )
                 }
             }
@@ -898,13 +944,11 @@ class MasqueVpnService : VpnService() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        // Re-enforce Go runtime memory cap under background memory pressure without dropping the tunnel
-        if (level >= TRIM_MEMORY_UI_HIDDEN) {
-            runCatching {
-                val libboxClass = Class.forName("io.nekohasekai.libbox.Libbox", false, classLoader)
-                libboxClass.methods.firstOrNull {
-                    it.name == "setMemoryLimit" && it.parameterTypes.size == 1
-                }?.invoke(null, true)
+        // Drop buffered background logs under memory pressure; do NOT call Libbox.setMemoryLimit(true)
+        // because sing-box's 30 MiB / GOGC=10 iOS limit causes severe CPU GC thrashing on Android.
+        if (level >= TRIM_MEMORY_BACKGROUND) {
+            synchronized(pendingLogsLock) {
+                pendingBackgroundLogs.clear()
             }
         }
     }

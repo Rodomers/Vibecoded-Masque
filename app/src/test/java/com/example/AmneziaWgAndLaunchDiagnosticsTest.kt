@@ -779,9 +779,9 @@ class AmneziaWgAndLaunchDiagnosticsTest {
         val grpcTransport = grpcOut.getJSONObject("transport")
         assertEquals("grpc", grpcTransport.getString("type"))
         assertEquals("my-grpc-svc", grpcTransport.getString("service_name"))
-        assertEquals("30s", grpcTransport.getString("idle_timeout"))
-        assertEquals("15s", grpcTransport.getString("ping_timeout"))
-        assertTrue(grpcTransport.getBoolean("permit_without_stream"))
+        assertEquals("120s", grpcTransport.getString("idle_timeout"))
+        assertEquals("30s", grpcTransport.getString("ping_timeout"))
+        assertFalse(grpcTransport.getBoolean("permit_without_stream"))
         val grpcAlpn = grpcOut.getJSONObject("tls").getJSONArray("alpn")
         assertEquals("h2", grpcAlpn.getString(0))
 

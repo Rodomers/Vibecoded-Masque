@@ -1218,7 +1218,7 @@ class MasqueCoreAndParserTest {
     }
 
     @Test
-    fun `emits sing-box TCP dial keepalive and gRPC permit_without_stream for background stability`() {
+    fun `emits battery-friendly sing-box TCP and gRPC keepalive without idle ClientConn closes`() {
         val vlessGrpcProfile = com.example.core.VpnProfileSpec(
             stableKey = "vless-grpc-bg",
             name = "VLESS gRPC BG",
@@ -1237,13 +1237,13 @@ class MasqueCoreAndParserTest {
         val root = org.json.JSONObject(jsonStr)
         val proxy = root.getJSONArray("outbounds").getJSONObject(0)
         assertEquals("10s", proxy.getString("connect_timeout"))
-        assertEquals("30s", proxy.getString("tcp_keep_alive"))
-        assertEquals("15s", proxy.getString("tcp_keep_alive_interval"))
+        assertEquals("5m", proxy.getString("tcp_keep_alive"))
+        assertEquals("75s", proxy.getString("tcp_keep_alive_interval"))
         val transport = proxy.getJSONObject("transport")
         assertEquals("grpc", transport.getString("type"))
-        assertEquals("30s", transport.getString("idle_timeout"))
-        assertEquals("15s", transport.getString("ping_timeout"))
-        assertTrue(transport.getBoolean("permit_without_stream"))
+        assertEquals("120s", transport.getString("idle_timeout"))
+        assertEquals("30s", transport.getString("ping_timeout"))
+        assertFalse(transport.getBoolean("permit_without_stream"))
     }
 
     @Test

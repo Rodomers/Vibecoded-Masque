@@ -987,8 +987,9 @@ object CoreConfigGenerators {
 
     private fun applyTcpKeepaliveDialFields(outbound: JSONObject) {
         if (!outbound.has("connect_timeout")) outbound.put("connect_timeout", "10s")
-        if (!outbound.has("tcp_keep_alive")) outbound.put("tcp_keep_alive", "30s")
-        if (!outbound.has("tcp_keep_alive_interval")) outbound.put("tcp_keep_alive_interval", "15s")
+        // Match sing-box Android defaults (5m / 75s) so cellular/Wi-Fi radios can enter low-power sleep
+        if (!outbound.has("tcp_keep_alive")) outbound.put("tcp_keep_alive", "5m")
+        if (!outbound.has("tcp_keep_alive_interval")) outbound.put("tcp_keep_alive_interval", "75s")
     }
 
     private fun buildSingBoxMultiplex(): JSONObject = JSONObject().apply {
@@ -1130,9 +1131,11 @@ object CoreConfigGenerators {
                     meta.optString("serviceName").ifBlank { rawPath.trimStart('/') }
                 ).trim()
                 if (svcName.isNotBlank()) put("service_name", svcName)
-                put("idle_timeout", "30s")
-                put("ping_timeout", "15s")
-                put("permit_without_stream", true)
+                // Avoid aggressive idle pings (permit_without_stream=false, 120s idle / 30s ping):
+                // prevents CDN/proxy ClientConn.Close drops and lets Android radios sleep when idle.
+                put("idle_timeout", "120s")
+                put("ping_timeout", "30s")
+                put("permit_without_stream", false)
             }
             "xhttp", "splithttp" -> JSONObject().apply {
                 put("type", "xhttp")

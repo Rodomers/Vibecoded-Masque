@@ -482,7 +482,7 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
                     val keepaliveJob = launch(Dispatchers.IO) {
                         var elapsedSincePingMs = 0L
                         while (isActive && running.get()) {
-                            delay(2_000L)
+                            delay(5_000L)
                             if (!running.get()) break
                             // Detect dead TCP send buffer stalls immediately without touching writeLock
                             if (config.settings.backgroundWatchdog &&
@@ -495,7 +495,7 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
                                 closeActiveSocket()
                                 break
                             }
-                            elapsedSincePingMs += 2_000L
+                            elapsedSincePingMs += 5_000L
                             if (elapsedSincePingMs < keepaliveIntervalMs) continue
                             elapsedSincePingMs = 0L
 
@@ -536,16 +536,28 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
                     val statsJob = launch(Dispatchers.Default) {
                         var lastRx = 0L
                         var lastTx = 0L
+                        var idleTicks = 0
+                        var lastTickMonoMs = System.nanoTime() / 1_000_000L
                         while (isActive && running.get()) {
-                            delay(1000L)
+                            delay(if (idleTicks >= 3) 5_000L else 1_000L)
+                            val nowMonoMs = System.nanoTime() / 1_000_000L
+                            val elapsedMs = (nowMonoMs - lastTickMonoMs).coerceAtLeast(1L)
+                            lastTickMonoMs = nowMonoMs
                             val curRx = rxBytes.get()
                             val curTx = txBytes.get()
+                            val dRx = (curRx - lastRx).coerceAtLeast(0L)
+                            val dTx = (curTx - lastTx).coerceAtLeast(0L)
+                            if (dRx == 0L && dTx == 0L) {
+                                idleTicks = (idleTicks + 1).coerceAtMost(10)
+                            } else {
+                                idleTicks = 0
+                            }
                             callbacks.onStatsUpdated(
                                 TunnelTrafficStats(
                                     rxBytes = curRx,
                                     txBytes = curTx,
-                                    rxBytesPerSec = (curRx - lastRx).coerceAtLeast(0L),
-                                    txBytesPerSec = (curTx - lastTx).coerceAtLeast(0L),
+                                    rxBytesPerSec = (dRx * 1_000L / elapsedMs).coerceAtLeast(0L),
+                                    txBytesPerSec = (dTx * 1_000L / elapsedMs).coerceAtLeast(0L),
                                     rxPackets = rxPackets.get(),
                                     txPackets = txPackets.get(),
                                     connectedSinceMs = connectedSince,
@@ -717,23 +729,35 @@ class NativeMasqueCoreEngine : MasqueCoreEngine {
                     val statsJob = launch(Dispatchers.Default) {
                         var lastRx = 0L
                         var lastTx = 0L
-                        var stallSinceMs = 0L
+                        var activeStallMs = 0L
                         var stallTxAccum = 0L
+                        var idleTicks = 0
+                        var lastTickMonoMs = System.nanoTime() / 1_000_000L
                         while (isActive && running.get()) {
-                            delay(1000L)
+                            delay(if (idleTicks >= 3) 5_000L else 1_000L)
+                            val nowMonoMs = System.nanoTime() / 1_000_000L
+                            val elapsedMs = (nowMonoMs - lastTickMonoMs).coerceAtLeast(1L)
+                            val tickDeltaMs = elapsedMs.coerceIn(0L, 2_000L)
+                            lastTickMonoMs = nowMonoMs
                             val curRx = rxBytes.get()
                             val curTx = txBytes.get()
-                            val rxRate = (curRx - lastRx).coerceAtLeast(0L)
-                            val txRate = (curTx - lastTx).coerceAtLeast(0L)
+                            val dRx = (curRx - lastRx).coerceAtLeast(0L)
+                            val dTx = (curTx - lastTx).coerceAtLeast(0L)
+                            val rxRate = (dRx * 1_000L / elapsedMs).coerceAtLeast(0L)
+                            val txRate = (dTx * 1_000L / elapsedMs).coerceAtLeast(0L)
+                            if (dRx == 0L && dTx == 0L) {
+                                idleTicks = (idleTicks + 1).coerceAtMost(10)
+                            } else {
+                                idleTicks = 0
+                            }
                             if (config.settings.backgroundWatchdog && curRx > 0L) {
-                                val nowMs = android.os.SystemClock.elapsedRealtime()
-                                if (rxRate > 0L) {
-                                    stallSinceMs = 0L
+                                if (dRx > 0L) {
+                                    activeStallMs = 0L
                                     stallTxAccum = 0L
-                                } else if (txRate > 0L) {
-                                    if (stallSinceMs == 0L) stallSinceMs = nowMs
-                                    stallTxAccum += txRate
-                                    if (nowMs - stallSinceMs >= 25_000L && stallTxAccum >= 2_048L) {
+                                } else if (dTx > 0L) {
+                                    activeStallMs += tickDeltaMs
+                                    stallTxAccum += dTx
+                                    if (activeStallMs >= 25_000L && stallTxAccum >= 4_096L) {
                                         callbacks.onLog(
                                             LogLevel.WARN,
                                             "MASQUE HTTP/1.1: зависание канала в фоне — переподключение…"

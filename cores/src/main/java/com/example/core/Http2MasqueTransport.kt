@@ -243,14 +243,15 @@ class Http2MasqueTransport(
                     continue
                 }
 
-                // Wait until new control/data arrives or flow control window opens
+                // Pure event-driven wait: zero CPU wakeups when idle; signalWriter() wakes immediately
+                // on new uplink data, control frames, peer window updates, or stopAsyncWriter().
                 writerLock.withLock {
                     if (!asyncWriterActive.get()) return
                     if (controlQueue.isNotEmpty()) return@withLock
                     val canSendMoreData = (pendingRemainder != null || dataQueue.isNotEmpty()) &&
                         minOf(peerConnectionSendWindow.get(), peerStreamSendWindow.get()) > 0L
                     if (canSendMoreData) return@withLock
-                    writerCondition.await(50L, TimeUnit.MILLISECONDS)
+                    writerCondition.await()
                 }
             }
         } catch (e: IOException) {

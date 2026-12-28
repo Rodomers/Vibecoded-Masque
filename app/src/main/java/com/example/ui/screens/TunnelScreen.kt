@@ -95,6 +95,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.example.util.BatteryOptimizationHelper
 import com.example.R
 import com.example.data.model.LogLevel
@@ -151,10 +152,14 @@ fun TunnelScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(uiState.connectionState) {
-        while (uiState.connectionState == VpnConnectionState.CONNECTED) {
-            nowMs = System.currentTimeMillis()
-            delay(1000L)
+    LaunchedEffect(uiState.connectionState, lifecycleOwner) {
+        if (uiState.connectionState == VpnConnectionState.CONNECTED) {
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    nowMs = System.currentTimeMillis()
+                    delay(1000L)
+                }
+            }
         }
     }
 
@@ -926,25 +931,33 @@ private fun OpticPowerOrb(
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val infiniteTransition = rememberInfiniteTransition(label = "orb_transition")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 0.92f,
-        targetValue = 1.03f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse"
-    )
-    val rotationAngle by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1600, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "orbit"
-    )
+    val isTransitioning = state == VpnConnectionState.CONNECTING || state == VpnConnectionState.DISCONNECTING
+    val pulseScale: Float
+    val rotationAngle: Float
+    if (isTransitioning) {
+        val infiniteTransition = rememberInfiniteTransition(label = "orb_transition")
+        pulseScale = infiniteTransition.animateFloat(
+            initialValue = 0.92f,
+            targetValue = 1.03f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(2200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "pulse"
+        ).value
+        rotationAngle = infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1600, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "orbit"
+        ).value
+    } else {
+        pulseScale = if (state == VpnConnectionState.CONNECTED) 1.0f else 0.94f
+        rotationAngle = 0f
+    }
     val ringAlpha by animateFloatAsState(
         targetValue = if (state == VpnConnectionState.CONNECTED) 0.95f else 0.38f,
         animationSpec = tween(280),

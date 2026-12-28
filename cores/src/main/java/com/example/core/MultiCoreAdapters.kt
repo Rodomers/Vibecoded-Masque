@@ -124,8 +124,11 @@ class XrayLibV2rayCoreEngine private constructor(
             val queryStatsMethod = controller.javaClass.methods.firstOrNull { it.name == "queryStats" }
             var totalRx = 0L
             var totalTx = 0L
+            val pm = appContext.getSystemService(android.os.PowerManager::class.java)
             while (running.get() && coroutineContext.isActive) {
-                delay(1_000L)
+                val interactive = runCatching { pm?.isInteractive != false }.getOrDefault(true)
+                delay(if (interactive) 1_000L else 8_000L)
+                if (!interactive) continue
                 val rxDelta = runCatching { (queryStatsMethod?.invoke(controller, "proxy", "downlink") as? Number)?.toLong() ?: 0L }.getOrDefault(0L)
                 val txDelta = runCatching { (queryStatsMethod?.invoke(controller, "proxy", "uplink") as? Number)?.toLong() ?: 0L }.getOrDefault(0L)
                 totalRx += rxDelta.coerceAtLeast(0L)
@@ -355,10 +358,11 @@ class SingBoxLibboxCoreEngine private constructor(
                 optClass.methods.firstOrNull { it.name.equals("setFixAndroidStack", ignoreCase = true) }?.invoke(opts, true)
                 optClass.methods.firstOrNull { it.name.equals("setLogMaxLines", ignoreCase = true) && it.parameterTypes.size == 1 }?.invoke(opts, 500)
                 libboxClass.methods.firstOrNull { it.name == "setup" && it.parameterTypes.size == 1 }?.invoke(null, opts)
-                // Enforce Go runtime soft memory limit (~45 MB) so Android LMKD does not silently kill `:vpn` in background
+                // Keep Go GC on standard Android behavior (false): Libbox.setMemoryLimit(true) sets iOS 30 MiB
+                // soft cap + GOGC=10, which causes continuous 100% CPU GC thrashing & severe heating on Android.
                 libboxClass.methods.firstOrNull {
                     it.name == "setMemoryLimit" && it.parameterTypes.size == 1
-                }?.invoke(null, true)
+                }?.invoke(null, false)
             }
 
             // Record exact runtime Libbox.version() safely inside the `:vpn` process
@@ -516,7 +520,9 @@ class SingBoxLibboxCoreEngine private constructor(
                     useModernSchema = true,
                     useLocalDirectDns = localDnsProxy != null,
                     directDnsServer = physicalDns,
-                    logFilePath = coreLogFile.absolutePath
+                    // Modern CommandServer streams logs in memory via PlatformInterface/CommandClient;
+                    // writing a second copy to flash storage wastes CPU and battery on every log line.
+                    logFilePath = null
                 )
                 callbacks.onLog(LogLevel.INFO, summarizeSingBoxOutbound(singBoxJson))
 
@@ -649,19 +655,26 @@ class SingBoxLibboxCoreEngine private constructor(
             var lastDnsCount = dnsQueryCount.get()
             callbacks.onConnected("sing-box · ${profile.vpnProtocol.shortBadge}", tunIpv4Default)
 
+            val pm = appContext.getSystemService(android.os.PowerManager::class.java)
             while (running.get() && coroutineContext.isActive) {
-                delay(1_000L)
+                val interactive = runCatching { pm?.isInteractive != false }.getOrDefault(true)
+                delay(if (interactive) 1_000L else 8_000L)
                 tickCount++
-                flushCoreLogFile()
+                if (!useModernApi) {
+                    flushCoreLogFile()
+                }
                 val nowElapsed = android.os.SystemClock.elapsedRealtime()
-                val tickDeltaMs = (nowElapsed - lastLoopElapsedMs).coerceIn(0L, 2_000L)
+                val rawDeltaMs = (nowElapsed - lastLoopElapsedMs).coerceAtLeast(1L)
+                val tickDeltaMs = rawDeltaMs.coerceIn(0L, 2_000L)
                 lastLoopElapsedMs = nowElapsed
                 val curRawRx = readUidRxBytes(uid)
                 val curRawTx = readUidTxBytes(uid)
                 val totalRx = if (baseRx >= 0L && curRawRx >= baseRx) curRawRx - baseRx else lastRx
                 val totalTx = if (baseTx >= 0L && curRawTx >= baseTx) curRawTx - baseTx else lastTx
-                val rxRate = (totalRx - lastRx).coerceAtLeast(0L)
-                val txRate = (totalTx - lastTx).coerceAtLeast(0L)
+                val rxDeltaBytes = (totalRx - lastRx).coerceAtLeast(0L)
+                val txDeltaBytes = (totalTx - lastTx).coerceAtLeast(0L)
+                val rxRate = (rxDeltaBytes * 1_000L / rawDeltaMs).coerceAtLeast(0L)
+                val txRate = (txDeltaBytes * 1_000L / rawDeltaMs).coerceAtLeast(0L)
                 val curDnsCount = dnsQueryCount.get()
                 val dnsDelta = (curDnsCount - lastDnsCount).coerceAtLeast(0)
                 lastRx = totalRx
@@ -680,17 +693,17 @@ class SingBoxLibboxCoreEngine private constructor(
                 // from Doze never triggers false-positive closeConnections() or tunnel restarts,
                 // while enforcing genuine grace windows between soft reset -> hard reset -> restart.
                 if (config.settings.backgroundWatchdog && (totalRx > 0L || tickCount >= 10)) {
-                    if (rxRate > 0L) {
+                    if (rxDeltaBytes > 0L) {
                         activeStallMs = 0L
                         idleNoTrafficMs = 0L
                         stallTxDeltaAccum = 0L
                         stallDnsAccum = 0
                         stallStage = 0
                         stageEnteredElapsedMs = 0L
-                    } else if (txRate > 0L || dnsDelta > 0) {
+                    } else if (txDeltaBytes > 0L || dnsDelta > 0) {
                         idleNoTrafficMs = 0L
                         activeStallMs += tickDeltaMs
-                        stallTxDeltaAccum += txRate
+                        stallTxDeltaAccum += txDeltaBytes
                         stallDnsAccum += dnsDelta
                         val hasRealAttempt = stallTxDeltaAccum >= 4_096L || stallDnsAccum >= 3
                         when {
@@ -739,17 +752,19 @@ class SingBoxLibboxCoreEngine private constructor(
                     }
                 }
 
-                callbacks.onStatsUpdated(
-                    TunnelTrafficStats(
-                        rxBytes = totalRx,
-                        txBytes = totalTx,
-                        rxBytesPerSec = rxRate,
-                        txBytesPerSec = txRate,
-                        connectedSinceMs = connectedAt,
-                        activeTransport = "sing-box · ${profile.vpnProtocol.shortBadge}",
-                        assignedIp = tunIpv4Default
+                if (interactive) {
+                    callbacks.onStatsUpdated(
+                        TunnelTrafficStats(
+                            rxBytes = totalRx,
+                            txBytes = totalTx,
+                            rxBytesPerSec = rxRate,
+                            txBytesPerSec = txRate,
+                            connectedSinceMs = connectedAt,
+                            activeTransport = "sing-box · ${profile.vpnProtocol.shortBadge}",
+                            assignedIp = tunIpv4Default
+                        )
                     )
-                )
+                }
             }
 
             if (unexpectedStop.getAndSet(false)) {
@@ -767,6 +782,7 @@ class SingBoxLibboxCoreEngine private constructor(
 
     override suspend fun onNetworkChanged(hasNetwork: Boolean, hardReset: Boolean) {
         val cm = appContext.getSystemService(android.net.ConnectivityManager::class.java)
+        val prevPhys = activePhysicalNetwork
         val phys = if (hasNetwork) findBestPhysicalNetwork(cm) else null
         activePhysicalNetwork = phys
         if (phys != null && cm != null) {
@@ -776,7 +792,12 @@ class SingBoxLibboxCoreEngine private constructor(
             notifyDefaultInterface(cm, listener, phys)
         }
         if (!hasNetwork) return
-        resetSingBoxNetwork(closeAllConnections = hardReset)
+        // CRITICAL: CommandServer.resetNetwork() calls http2.ClientConn.Close() on gRPC/HTTP2
+        // transports, terminating every live stream immediately. Only call it on genuine physical
+        // network switches (hardReset=true) or when the physical network handle actually changed!
+        if (hardReset || (prevPhys != null && phys != null && phys != prevPhys)) {
+            resetSingBoxNetwork(closeAllConnections = true)
+        }
     }
 
     private fun resetSingBoxNetwork(closeAllConnections: Boolean) {
@@ -885,12 +906,15 @@ class SingBoxLibboxCoreEngine private constructor(
                 val newSig = computeStableLinkSignature(linkProperties)
                 val prevSig = lastPrimaryLinkSignature
                 if (newSig.isBlank() || newSig == prevSig) return
+                val prevIpPart = prevSig.substringBeforeLast('|', "")
+                val newIpPart = newSig.substringBeforeLast('|', "")
                 lastPrimaryLinkSignature = newSig
                 activePhysicalNetwork = network
                 activeInterfaceListener?.let { notifyDefaultInterface(cm, it, network, callbacks) }
-                // Soft refresh only: DHCP / DNS update on the same interface must NOT kill live connections
-                if (prevSig.isNotBlank()) {
-                    resetSingBoxNetwork(closeAllConnections = false)
+                // Only reset sing-box sockets if the actual interface IP changed — routine DNS or
+                // router advertisement refreshes must NEVER call resetNetwork() (which kills gRPC/H2).
+                if (prevIpPart.isNotBlank() && newIpPart != prevIpPart) {
+                    resetSingBoxNetwork(closeAllConnections = true)
                 }
             }
 
@@ -1116,7 +1140,7 @@ class SingBoxLibboxCoreEngine private constructor(
             }?.invoke(options, commandLogValue)
             optionsClass.methods.firstOrNull {
                 it.name.equals("setStatusInterval", ignoreCase = true) && it.parameterTypes.size == 1
-            }?.invoke(options, 1_000_000_000L)
+            }?.invoke(options, 5_000_000_000L)
 
             val handlerProxy = Proxy.newProxyInstance(loader, arrayOf(handlerIface)) { _, method, args ->
                 when (method.name) {
@@ -2126,9 +2150,12 @@ class AmneziaWgCoreEngine private constructor(
             var awgStallTxAccum = 0L
             var awgReprotectedForStall = false
 
+            val awgPm = appContext.getSystemService(android.os.PowerManager::class.java)
             while (running.get() && coroutineContext.isActive) {
-                delay(1_000L)
-                elapsedSec++
+                val interactive = runCatching { awgPm?.isInteractive != false }.getOrDefault(true)
+                val sleepSec = if (interactive || !handshakeLogged) 1 else 8
+                delay(sleepSec * 1_000L)
+                elapsedSec += sleepSec
                 var curRx = lastRx
                 var curTx = lastTx
                 var lastHandshakeSec = 0L
