@@ -668,10 +668,15 @@ object MasqueConfigParser {
             else -> TransportMode.AUTO.code
         }
 
+        val addressList = extractStringList(obj.optJSONArray("address"))
+        val arrayIpv4 = addressList.firstOrNull { !it.contains(':') }.orEmpty()
+        val arrayIpv6 = addressList.firstOrNull { it.contains(':') }.orEmpty()
+
         val clientIpv4 = obj.optString("client_ipv4")
             .ifBlank { obj.optString("ipv4") }
             .ifBlank { obj.optString("ip") }
             .ifBlank { obj.optString("local_address") }
+            .ifBlank { arrayIpv4 }
             .ifBlank { masqueSettings?.optString("ipv4").orEmpty() }
             .ifBlank { masqueSettings?.optString("ip").orEmpty() }
             .ifBlank { settingsObj?.optString("ipv4").orEmpty() }
@@ -679,6 +684,7 @@ object MasqueConfigParser {
 
         val clientIpv6 = obj.optString("client_ipv6")
             .ifBlank { obj.optString("ipv6") }
+            .ifBlank { arrayIpv6 }
             .ifBlank { masqueSettings?.optString("ipv6").orEmpty() }
             .ifBlank { settingsObj?.optString("ipv6").orEmpty() }
 
@@ -752,7 +758,22 @@ object MasqueConfigParser {
             tlsObj?.optBoolean("allowInsecure", tlsObj.optBoolean("insecure", false)) ?: false
         )
 
-        val sourceLabel = if (streamSettings != null || settingsObj != null) "xray-json" else "json"
+        val isSingBoxMasqueEndpoint = obj.optString("type").equals("masque-client", ignoreCase = true)
+        val protocolMetaJson = if (isSingBoxMasqueEndpoint) {
+            JSONObject().apply {
+                put("sourceFormat", "singbox-endpoint")
+                put("rawEndpoint", obj)
+                val protoField = obj.optString("protocol").trim()
+                if (protoField.isNotBlank()) put("protocol", protoField)
+            }.toString()
+        } else {
+            ""
+        }
+        val sourceLabel = when {
+            isSingBoxMasqueEndpoint -> "singbox-json"
+            streamSettings != null || settingsObj != null -> "xray-json"
+            else -> "json"
+        }
 
         return MasqueProfileEntity(
             subscriptionId = subscriptionId,
@@ -776,6 +797,7 @@ object MasqueConfigParser {
             serverPublicKey = serverPubKey,
             echConfig = echConfig,
             insecureSkipVerify = insecure,
+            protocolMetaJson = protocolMetaJson,
             rawConfigSource = sourceLabel
         )
     }

@@ -405,17 +405,59 @@ class SingBoxLibboxCoreEngine private constructor(
                                     (opts?.javaClass?.methods?.firstOrNull { it.name == "getMTU" }?.invoke(opts) as? Number)?.toInt()
                                 }.getOrNull()?.takeIf { it in 1200..1500 } ?: profile.mtu.coerceIn(1200, 1500)
 
-                                val requestedIpv4 = extractFirstCidrFromTunOptions(opts, "getInet4Address")
+                                val autoRoute = runCatching {
+                                    opts?.javaClass?.methods?.firstOrNull {
+                                        it.name == "getAutoRoute" && it.parameterTypes.isEmpty()
+                                    }?.invoke(opts) as? Boolean
+                                }.getOrNull() ?: true
+
+                                val requestedIpv4 = extractCidrsFromTunOptions(opts, "getInet4Address").firstOrNull()
                                     ?: tunIpv4Default
-                                val requestedIpv6 = extractFirstCidrFromTunOptions(opts, "getInet6Address")
+                                val requestedIpv6 = extractCidrsFromTunOptions(opts, "getInet6Address").firstOrNull()
                                     ?: profile.clientIpv6.takeIf { config.settings.enableIpv6 && it.isNotBlank() }
+
+                                // Match official SagerNet/sing-box-for-android VPNService.openTun:
+                                // Always configure VpnService.Builder with TunOptions.dnsServerAddress (typically 172.19.0.2),
+                                // NEVER public 1.1.1.1/9.9.9.9 which Android Private DNS (Automatic) upgrades to DoT:853!
+                                val tunDnsServers = extractDnsServersFromTunOptions(opts).ifEmpty {
+                                    listOfNotNull(deriveTunPeerIpv4(requestedIpv4))
+                                }
+
+                                val ipv4Routes: List<String>
+                                val ipv6Routes: List<String>
+                                val ipv4ExcludeRoutes: List<String>
+                                val ipv6ExcludeRoutes: List<String>
+                                if (autoRoute) {
+                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                        ipv4Routes = extractCidrsFromTunOptions(opts, "getInet4RouteAddress")
+                                        ipv6Routes = extractCidrsFromTunOptions(opts, "getInet6RouteAddress")
+                                        ipv4ExcludeRoutes = extractCidrsFromTunOptions(opts, "getInet4RouteExcludeAddress")
+                                        ipv6ExcludeRoutes = extractCidrsFromTunOptions(opts, "getInet6RouteExcludeAddress")
+                                    } else {
+                                        ipv4Routes = extractCidrsFromTunOptions(opts, "getInet4RouteRange")
+                                        ipv6Routes = extractCidrsFromTunOptions(opts, "getInet6RouteRange")
+                                        ipv4ExcludeRoutes = emptyList()
+                                        ipv6ExcludeRoutes = emptyList()
+                                    }
+                                } else {
+                                    ipv4Routes = emptyList()
+                                    ipv6Routes = emptyList()
+                                    ipv4ExcludeRoutes = emptyList()
+                                    ipv6ExcludeRoutes = emptyList()
+                                }
 
                                 val established = tunFactory.establishTun(
                                     TunParams(
                                         ipv4Cidr = requestedIpv4,
                                         ipv6Cidr = requestedIpv6,
                                         mtu = requestedMtu,
-                                        blocking = false
+                                        blocking = false,
+                                        dnsServersOverride = tunDnsServers,
+                                        hasDefaultRoute = autoRoute,
+                                        ipv4Routes = ipv4Routes,
+                                        ipv6Routes = ipv6Routes,
+                                        ipv4ExcludeRoutes = ipv4ExcludeRoutes,
+                                        ipv6ExcludeRoutes = ipv6ExcludeRoutes
                                     )
                                 ) ?: throw IllegalStateException("VpnService.Builder.establish() вернул null для sing-box")
                                 // Transfer exclusive fd ownership to libbox.so to prevent fdsan double-close SIGABRT
@@ -424,7 +466,10 @@ class SingBoxLibboxCoreEngine private constructor(
                                 activeDetachedTunFd = detachedFd
                                 activeCallbacks.onLog(
                                     LogLevel.INFO,
-                                    "[sing-box] TUN открыт (fd=$detachedFd, ipv4=$requestedIpv4${if (!requestedIpv6.isNullOrBlank()) ", ipv6=$requestedIpv6" else ""}, mtu=$requestedMtu)"
+                                    "[sing-box] TUN открыт (fd=$detachedFd, ipv4=$requestedIpv4" +
+                                        "${if (!requestedIpv6.isNullOrBlank()) ", ipv6=$requestedIpv6" else ""}" +
+                                        ", dns=${tunDnsServers.joinToString(",").ifBlank { "default" }}" +
+                                        ", mtu=$requestedMtu, stack=${config.settings.singBoxTunStack.code})"
                                 )
                                 detachedFd
                             }
@@ -453,7 +498,9 @@ class SingBoxLibboxCoreEngine private constructor(
                         }
                         null
                     }
-                    "usePlatformAutoDetectInterfaceControl" -> true
+                    "usePlatformAutoDetectInterfaceControl",
+                    "usePlatformDefaultInterfaceMonitor",
+                    "usePlatformInterfaceGetter" -> true
                     "useProcFS" -> false
                     "writeLog" -> {
                         val msg = args?.getOrNull(0)?.toString().orEmpty()
@@ -608,7 +655,8 @@ class SingBoxLibboxCoreEngine private constructor(
                         ipv4Cidr = tunIpv4Default,
                         ipv6Cidr = profile.clientIpv6.takeIf { config.settings.enableIpv6 && it.isNotBlank() },
                         mtu = profile.mtu.coerceIn(1200, 1500),
-                        blocking = false
+                        blocking = false,
+                        dnsServersOverride = listOfNotNull(deriveTunPeerIpv4(tunIpv4Default))
                     )
                 ) ?: throw IllegalStateException("Не удалось создать TUN-интерфейс для sing-box")
                 tunFactory.onTunDetached(established)
@@ -1097,7 +1145,7 @@ class SingBoxLibboxCoreEngine private constructor(
             val lp = cm.getLinkProperties(network) ?: return
             val ifName = lp.interfaceName ?: return
             if (ifName.startsWith("tun", ignoreCase = true)) return
-            val ifIndex = runCatching { java.net.NetworkInterface.getByName(ifName)?.index }.getOrNull() ?: 0
+            val ifIndex = resolveInterfaceIndex(ifName)
             val caps = cm.getNetworkCapabilities(network)
             val isExpensive = caps != null && !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
             val isConstrained = false
@@ -1207,7 +1255,7 @@ class SingBoxLibboxCoreEngine private constructor(
 
                     val sysNi = runCatching { java.net.NetworkInterface.getByName(ifName) }.getOrNull()
                     val ni = niClass.getDeclaredConstructor().newInstance()
-                    val ifIndex = sysNi?.index ?: 0
+                    val ifIndex = resolveInterfaceIndex(ifName, sysNi)
                     val mtu = runCatching { lp.mtu }.getOrDefault(0).takeIf { it > 0 }
                         ?: runCatching { sysNi?.mtu }.getOrNull()?.takeIf { it > 0 }
                         ?: 1500
@@ -1270,6 +1318,7 @@ class SingBoxLibboxCoreEngine private constructor(
             val iterator = items.iterator()
             Proxy.newProxyInstance(loader, arrayOf(iterIface)) { _, m, _ ->
                 when (m.name) {
+                    "len" -> items.size
                     "hasNext" -> iterator.hasNext()
                     "next" -> if (iterator.hasNext()) iterator.next() else null
                     else -> defaultReturnValue(m.returnType)
@@ -1373,17 +1422,25 @@ class SingBoxLibboxCoreEngine private constructor(
         queryNumber: Int = 0
     ) {
         val initialPhys = activePhysicalNetwork ?: findBestPhysicalNetwork(cm)
+        val tunIsOpen = activeDetachedTunFd >= 0
+        if (initialPhys == null && tunIsOpen) {
+            // Never pass null to DnsResolver.rawQuery while TUN is active — null routes into tun0
+            // and causes an infinite DNS resolution loop (Leadaxe/LxBox #119).
+            callbacks?.onLog(LogLevel.WARN, "[sing-box] LocalDNS rawQuery пропущен: физическая сеть не найдена")
+            invokeDnsError(exchangeContext, 2) // SERVFAIL
+            return
+        }
         val firstOutcome = executeRawDnsAttempt(initialPhys, message, callbacks, queryNumber)
         if (firstOutcome.succeeded) {
             deliverRawDnsOutcome(exchangeContext, firstOutcome)
             return
         }
-        // Cached physical Network handle may have gone stale after Doze/network transition; refresh and retry once.
+        // Cached physical Network handle may have gone stale after Doze/network transition; refresh
+        // and retry ONLY if a different, non-null physical network is discovered.
         val refreshed = findBestPhysicalNetwork(cm)
         activePhysicalNetwork = refreshed
-        val retryNet = if (refreshed != null && refreshed != initialPhys) refreshed else null
-        if (retryNet != initialPhys) {
-            val secondOutcome = executeRawDnsAttempt(retryNet, message, callbacks, queryNumber)
+        if (refreshed != null && refreshed != initialPhys) {
+            val secondOutcome = executeRawDnsAttempt(refreshed, message, callbacks, queryNumber)
             deliverRawDnsOutcome(exchangeContext, secondOutcome)
             return
         }
@@ -1481,16 +1538,21 @@ class SingBoxLibboxCoreEngine private constructor(
     ) {
         try {
             val phys = activePhysicalNetwork ?: findBestPhysicalNetwork(cm)
+            val tunIsOpen = activeDetachedTunFd >= 0
+            if (phys == null && tunIsOpen) {
+                callbacks?.onLog(LogLevel.WARN, "[sing-box] LocalDNS lookup пропущен для $domain: физическая сеть не найдена")
+                invokeDnsError(exchangeContext, 2) // SERVFAIL
+                return
+            }
             val addrs = runCatching {
                 if (phys != null) phys.getAllByName(domain) else java.net.InetAddress.getAllByName(domain)
-            }.getOrElse {
+            }.getOrElse { firstErr ->
                 val refreshed = findBestPhysicalNetwork(cm)
                 activePhysicalNetwork = refreshed
-                if (refreshed != null && refreshed != phys) {
-                    runCatching { refreshed.getAllByName(domain) }
-                        .getOrElse { java.net.InetAddress.getAllByName(domain) }
-                } else {
-                    java.net.InetAddress.getAllByName(domain)
+                when {
+                    refreshed != null && refreshed != phys -> refreshed.getAllByName(domain)
+                    !tunIsOpen -> java.net.InetAddress.getAllByName(domain)
+                    else -> throw firstErr
                 }
             }
             val filtered = filterLocalDnsAddresses(addrs.toList(), networkType)
@@ -1551,28 +1613,14 @@ class SingBoxLibboxCoreEngine private constructor(
         }
     }
 
-    private fun extractFirstCidrFromTunOptions(opts: Any?, getterName: String): String? {
-        if (opts == null) return null
-        return runCatching {
-            val iter = opts.javaClass.methods.firstOrNull {
-                it.name == getterName && it.parameterTypes.isEmpty()
-            }?.invoke(opts) ?: return@runCatching null
-            val hasNext = iter.javaClass.methods.firstOrNull { it.name == "hasNext" }?.invoke(iter) as? Boolean
-            if (hasNext != true) return@runCatching null
-            val prefixObj = iter.javaClass.methods.firstOrNull { it.name == "next" }?.invoke(iter)
-                ?: return@runCatching null
-            val asString = prefixObj.javaClass.methods.firstOrNull {
-                it.name == "string" && it.parameterTypes.isEmpty()
-            }?.invoke(prefixObj)?.toString()?.trim()
-            if (!asString.isNullOrBlank() && asString.contains("/")) return@runCatching asString
-            val addr = prefixObj.javaClass.methods.firstOrNull {
-                it.name == "address" && it.parameterTypes.isEmpty()
-            }?.invoke(prefixObj)?.toString()?.trim().orEmpty()
-            val prefix = (prefixObj.javaClass.methods.firstOrNull {
-                it.name == "prefix" && it.parameterTypes.isEmpty()
-            }?.invoke(prefixObj) as? Number)?.toInt()
-            if (addr.isNotBlank() && prefix != null) "$addr/$prefix" else null
-        }.getOrNull()
+    private fun resolveInterfaceIndex(
+        ifName: String,
+        sysNi: java.net.NetworkInterface? = null
+    ): Int {
+        val osIdx = runCatching { android.system.Os.if_nametoindex(ifName) }.getOrDefault(0)
+        if (osIdx > 0) return osIdx
+        val sysIdx = runCatching { sysNi?.index ?: java.net.NetworkInterface.getByName(ifName)?.index }.getOrNull() ?: 0
+        return sysIdx.coerceAtLeast(0)
     }
 
     private fun computeGoInterfaceFlags(sysNi: java.net.NetworkInterface?): Int {
@@ -1837,6 +1885,118 @@ class SingBoxLibboxCoreEngine private constructor(
                     else -> addr.hostAddress?.substringBefore('%')
                 }
             }.distinct()
+        }
+
+        /**
+         * Derives the TUN peer IPv4 DNS address matching sing-box's `tun` inbound convention
+         * (e.g. `172.19.0.1/30` → `172.19.0.2`), used as fallback if `TunOptions.getDNSServerAddress()`
+         * is absent on an older libbox build.
+         */
+        fun deriveTunPeerIpv4(ipv4Cidr: String): String? {
+            val ip = ipv4Cidr.trim().substringBefore('/').trim()
+            val parts = ip.split('.')
+            if (parts.size != 4) return null
+            val octets = parts.map { it.toIntOrNull() ?: return null }
+            if (octets.any { it !in 0..255 }) return null
+            val peerLast = when {
+                octets[3] < 254 -> octets[3] + 1
+                octets[3] > 1 -> octets[3] - 1
+                else -> return null
+            }
+            return "${octets[0]}.${octets[1]}.${octets[2]}.$peerLast"
+        }
+
+        /**
+         * Extracts all route/address CIDRs from a `libbox.TunOptions` iterator getter
+         * (e.g., `getInet4Address`, `getInet4RouteAddress`, `getInet4RouteRange`,
+         * `getInet4RouteExcludeAddress`).
+         */
+        fun extractCidrsFromTunOptions(opts: Any?, getterName: String): List<String> {
+            if (opts == null) return emptyList()
+            return runCatching {
+                val iter = opts.javaClass.methods.firstOrNull {
+                    it.name.equals(getterName, ignoreCase = true) && it.parameterTypes.isEmpty()
+                }?.invoke(opts) ?: return@runCatching emptyList()
+                val hasNextMethod = iter.javaClass.methods.firstOrNull {
+                    it.name == "hasNext" && it.parameterTypes.isEmpty()
+                } ?: return@runCatching emptyList()
+                val nextMethod = iter.javaClass.methods.firstOrNull {
+                    it.name == "next" && it.parameterTypes.isEmpty()
+                } ?: return@runCatching emptyList()
+                val result = mutableListOf<String>()
+                var guard = 0
+                while (guard < 512 && (hasNextMethod.invoke(iter) as? Boolean) == true) {
+                    guard++
+                    val prefixObj = nextMethod.invoke(iter) ?: continue
+                    val cidr = extractCidrFromRoutePrefix(prefixObj)
+                    if (!cidr.isNullOrBlank()) result.add(cidr)
+                }
+                result
+            }.getOrDefault(emptyList())
+        }
+
+        private fun extractCidrFromRoutePrefix(prefixObj: Any): String? {
+            if (prefixObj is String) return prefixObj.trim().takeIf { it.contains('/') }
+            val methods = prefixObj.javaClass.methods
+            val asString = runCatching {
+                methods.firstOrNull { it.name == "string" && it.parameterTypes.isEmpty() }
+                    ?.invoke(prefixObj)?.toString()?.trim()
+            }.getOrNull()
+            if (!asString.isNullOrBlank() && asString.contains('/')) return asString
+            val addr = runCatching {
+                methods.firstOrNull {
+                    (it.name == "address" || it.name == "getAddress") && it.parameterTypes.isEmpty()
+                }?.invoke(prefixObj)?.toString()?.trim().orEmpty()
+            }.getOrDefault("")
+            val prefix = runCatching {
+                (methods.firstOrNull {
+                    (it.name == "prefix" || it.name == "getPrefix") && it.parameterTypes.isEmpty()
+                }?.invoke(prefixObj) as? Number)?.toInt()
+            }.getOrNull()
+            if (addr.isNotBlank() && prefix != null) return "$addr/$prefix"
+            val fallbackStr = prefixObj.toString().trim()
+            return fallbackStr.takeIf { it.contains('/') && !it.contains('@') }
+        }
+
+        /**
+         * Extracts DNS server IP(s) from `libbox.TunOptions.getDNSServerAddress()`.
+         * Supports both `libbox.StringBox` (`getValue()` / `value()`) and `libbox.StringIterator`
+         * (`hasNext()` / `next()`), as well as raw `String`.
+         */
+        fun extractDnsServersFromTunOptions(opts: Any?): List<String> {
+            if (opts == null) return emptyList()
+            return runCatching {
+                val raw = opts.javaClass.methods.firstOrNull {
+                    it.name.equals("getDNSServerAddress", ignoreCase = true) && it.parameterTypes.isEmpty()
+                }?.invoke(opts) ?: return@runCatching emptyList()
+                val out = mutableListOf<String>()
+                when (raw) {
+                    is String -> out.addAll(CoreConfigGenerators.parseDnsList(raw, allowIpv6 = true))
+                    else -> {
+                        val methods = raw.javaClass.methods
+                        val getValue = methods.firstOrNull {
+                            (it.name == "getValue" || it.name == "value") && it.parameterTypes.isEmpty()
+                        }
+                        val hasNext = methods.firstOrNull { it.name == "hasNext" && it.parameterTypes.isEmpty() }
+                        val next = methods.firstOrNull { it.name == "next" && it.parameterTypes.isEmpty() }
+                        when {
+                            getValue != null -> {
+                                val v = getValue.invoke(raw)?.toString()?.trim().orEmpty()
+                                if (v.isNotBlank()) out.addAll(CoreConfigGenerators.parseDnsList(v, allowIpv6 = true))
+                            }
+                            hasNext != null && next != null -> {
+                                var guard = 0
+                                while (guard < 32 && (hasNext.invoke(raw) as? Boolean) == true) {
+                                    guard++
+                                    val item = next.invoke(raw)?.toString()?.trim().orEmpty()
+                                    if (item.isNotBlank()) out.addAll(CoreConfigGenerators.parseDnsList(item, allowIpv6 = true))
+                                }
+                            }
+                        }
+                    }
+                }
+                out.distinct()
+            }.getOrDefault(emptyList())
         }
 
         fun extractConnectionOwnerArgs(args: Array<out Any?>?): ConnectionOwnerArgs {

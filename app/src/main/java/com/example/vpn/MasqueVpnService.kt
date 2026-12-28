@@ -1053,14 +1053,53 @@ class MasqueVpnService : VpnService() {
                 24
             )
             builder.addAddress(ipv4Addr, ipv4Prefix)
-            builder.addRoute("0.0.0.0", 0)
+            if (params.ipv4Routes.isNotEmpty()) {
+                params.ipv4Routes.forEach { cidr ->
+                    val (rAddr, rPrefix) = parseCidr(cidr, "0.0.0.0", 0)
+                    runCatching { builder.addRoute(rAddr, rPrefix) }
+                }
+            } else if (params.hasDefaultRoute) {
+                builder.addRoute("0.0.0.0", 0)
+            }
 
             val effectiveIpv6 = params.ipv6Cidr?.takeIf { it.isNotBlank() } ?: profile.clientIpv6
             if (settings.enableIpv6 && effectiveIpv6.isNotBlank()) {
                 val (ipv6Addr, ipv6Prefix) = parseCidr(effectiveIpv6, "fd00::2", 128)
                 runCatching {
                     builder.addAddress(ipv6Addr, ipv6Prefix)
-                    builder.addRoute("::", 0)
+                    if (params.ipv6Routes.isNotEmpty()) {
+                        params.ipv6Routes.forEach { cidr ->
+                            val (rAddr, rPrefix) = parseCidr(cidr, "::", 0)
+                            runCatching { builder.addRoute(rAddr, rPrefix) }
+                        }
+                    } else if (params.hasDefaultRoute) {
+                        builder.addRoute("::", 0)
+                    }
+                }
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                params.ipv4ExcludeRoutes.forEach { cidr ->
+                    val (eAddr, ePrefix) = parseCidr(cidr, "", -1)
+                    if (eAddr.isNotBlank() && ePrefix in 0..32) {
+                        runCatching {
+                            builder.excludeRoute(
+                                android.net.IpPrefix(java.net.InetAddress.getByName(eAddr), ePrefix)
+                            )
+                        }
+                    }
+                }
+                if (settings.enableIpv6) {
+                    params.ipv6ExcludeRoutes.forEach { cidr ->
+                        val (eAddr, ePrefix) = parseCidr(cidr, "", -1)
+                        if (eAddr.isNotBlank() && ePrefix in 0..128) {
+                            runCatching {
+                                builder.excludeRoute(
+                                    android.net.IpPrefix(java.net.InetAddress.getByName(eAddr), ePrefix)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1101,11 +1140,12 @@ class MasqueVpnService : VpnService() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 builder.setMetered(false)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
-                setUnderlyingNetworks(null)
-            }
 
-            builder.establish()
+            val established = builder.establish()
+            if (established != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+                runCatching { setUnderlyingNetworks(null) }
+            }
+            established
         }.getOrNull()
     }
 

@@ -879,10 +879,21 @@ class AmneziaWgAndLaunchDiagnosticsTest {
         )
         val tun = json.getJSONArray("inbounds").getJSONObject(0)
         assertFalse(tun.getBoolean("strict_route"))
-        assertEquals("mixed", tun.getString("stack"))
+        assertEquals("gvisor", tun.getString("stack"))
         val dnsServers = json.getJSONObject("dns").getJSONArray("servers")
         assertEquals("1.1.1.1", dnsServers.getJSONObject(0).getString("server"))
         assertEquals("8.8.8.8", dnsServers.getJSONObject(1).getString("server"))
+        val routeRules = json.getJSONObject("route").getJSONArray("rules")
+        val hasProtocolDnsHijack = (0 until routeRules.length()).any { idx ->
+            val r = routeRules.getJSONObject(idx)
+            r.optString("protocol") == "dns" && r.optString("action") == "hijack-dns"
+        }
+        val hasPort53Hijack = (0 until routeRules.length()).any { idx ->
+            val r = routeRules.getJSONObject(idx)
+            r.optInt("port", -1) == 53 && r.optString("action") == "hijack-dns"
+        }
+        assertTrue(hasProtocolDnsHijack)
+        assertTrue(hasPort53Hijack)
     }
 
     @Test
@@ -904,6 +915,150 @@ class AmneziaWgAndLaunchDiagnosticsTest {
         assertEquals(
             listOf("1.2.3.4", v6Str),
             com.example.core.SingBoxLibboxCoreEngine.filterLocalDnsAddresses(listOf(v4, v6), "ip")
+        )
+    }
+
+    class FakeStringBox(private val valueStr: String) {
+        fun getValue(): String = valueStr
+    }
+
+    class FakeRoutePrefix(private val addr: String, private val pfx: Int) {
+        fun address(): String = addr
+        fun prefix(): Int = pfx
+        fun string(): String = "$addr/$pfx"
+    }
+
+    class FakeRoutePrefixIterator(items: List<FakeRoutePrefix>) {
+        private val iter = items.iterator()
+        fun hasNext(): Boolean = iter.hasNext()
+        fun next(): FakeRoutePrefix = iter.next()
+    }
+
+    class FakeTunOptions {
+        fun getDNSServerAddress(): FakeStringBox = FakeStringBox("172.19.0.2")
+        fun getInet4Address(): FakeRoutePrefixIterator =
+            FakeRoutePrefixIterator(listOf(FakeRoutePrefix("172.19.0.1", 30)))
+        fun getInet4RouteAddress(): FakeRoutePrefixIterator =
+            FakeRoutePrefixIterator(listOf(FakeRoutePrefix("0.0.0.0", 0)))
+        fun getInet4RouteExcludeAddress(): FakeRoutePrefixIterator =
+            FakeRoutePrefixIterator(listOf(FakeRoutePrefix("192.168.0.0", 16), FakeRoutePrefix("10.0.0.0", 8)))
+    }
+
+    @Test
+    fun `SingBoxLibboxCoreEngine extracts TunOptions DNS server routes and peer IPv4 accurately`() {
+        assertEquals("172.19.0.2", com.example.core.SingBoxLibboxCoreEngine.deriveTunPeerIpv4("172.19.0.1/30"))
+        assertEquals("10.8.0.3", com.example.core.SingBoxLibboxCoreEngine.deriveTunPeerIpv4("10.8.0.2/24"))
+        assertNull(com.example.core.SingBoxLibboxCoreEngine.deriveTunPeerIpv4("invalid"))
+
+        val fakeOpts = FakeTunOptions()
+        assertEquals(
+            listOf("172.19.0.2"),
+            com.example.core.SingBoxLibboxCoreEngine.extractDnsServersFromTunOptions(fakeOpts)
+        )
+        assertEquals(
+            listOf("172.19.0.1/30"),
+            com.example.core.SingBoxLibboxCoreEngine.extractCidrsFromTunOptions(fakeOpts, "getInet4Address")
+        )
+        assertEquals(
+            listOf("0.0.0.0/0"),
+            com.example.core.SingBoxLibboxCoreEngine.extractCidrsFromTunOptions(fakeOpts, "getInet4RouteAddress")
+        )
+        assertEquals(
+            listOf("192.168.0.0/16", "10.0.0.0/8"),
+            com.example.core.SingBoxLibboxCoreEngine.extractCidrsFromTunOptions(fakeOpts, "getInet4RouteExcludeAddress")
+        )
+    }
+
+    @Test
+    fun `CoreConfigGenerators emits upstream sing-box 1_15 masque-client fields and preserves raw endpoint`() {
+        val settings = CoreSettings(
+            coreBackendMode = CoreBackendMode.SINGBOX,
+            singBoxSniffing = false
+        )
+        val masqueProfile = VpnProfileSpec(
+            stableKey = "masque-sb-1",
+            name = "MASQUE Auth + mTLS",
+            protocol = VpnProtocol.MASQUE.code,
+            serverHost = "masque.example.org",
+            serverPort = 443,
+            sni = "masque.example.org",
+            authUsername = "alice",
+            authToken = "secret123",
+            clientCertPem = "-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----",
+            clientKeyPem = "-----BEGIN PRIVATE KEY-----\nKEY\n-----END PRIVATE KEY-----"
+        )
+        val fullJsonStr = com.example.core.CoreConfigGenerators.buildSingBoxJson(masqueProfile, settings)
+        val fullJson = org.json.JSONObject(fullJsonStr)
+        val ep = fullJson.getJSONArray("endpoints").getJSONObject(0)
+        assertEquals("masque-client", ep.getString("type"))
+        assertFalse(ep.getBoolean("system"))
+        assertEquals("alice", ep.getString("username"))
+        assertEquals("secret123", ep.getString("password"))
+        val expectedBasic = "Basic " + java.util.Base64.getEncoder().encodeToString("alice:secret123".toByteArray())
+        assertEquals(expectedBasic, ep.getJSONObject("headers").getString("Proxy-Authorization"))
+        val tls = ep.getJSONObject("tls")
+        assertTrue(tls.getString("client_certificate").contains("BEGIN CERTIFICATE"))
+        assertTrue(tls.getString("client_key").contains("BEGIN PRIVATE KEY"))
+
+        // Minimal fallback strips optional sing-box 1.15 fields including disable_capsule_context_id & system
+        val withExtraField = org.json.JSONObject(fullJsonStr).apply {
+            getJSONArray("endpoints").getJSONObject(0).put("disable_capsule_context_id", true)
+        }.toString()
+        val minimalJson = org.json.JSONObject(
+            com.example.core.CoreConfigGenerators.buildMinimalSingBoxMasqueJson(withExtraField)
+        )
+        val minEp = minimalJson.getJSONArray("endpoints").getJSONObject(0)
+        assertFalse(minEp.has("disable_capsule_context_id"))
+        assertFalse(minEp.has("system"))
+        assertFalse(minEp.has("protocol"))
+
+        // Native sing-box masque-client JSON imported by MasqueConfigParser preserves rawEndpoint & address[]
+        val rawSingBoxEndpointJson = """
+            {
+              "endpoints": [
+                {
+                  "type": "masque-client",
+                  "tag": "warp-masque",
+                  "server": "engage.cloudflareclient.com",
+                  "server_port": 2408,
+                  "address": ["172.16.0.2/32", "2606:4700:110::2/128"],
+                  "http2_connect_mode": "extended",
+                  "tls": { "enabled": true, "server_name": "consumer-masque.cloudflareclient.com" }
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = com.example.data.subscription.MasqueConfigParser.parseSubscriptionResponse(
+            sourceUrl = "https://example.com/sub.json",
+            headers = emptyMap(),
+            rawBody = rawSingBoxEndpointJson,
+            subscriptionId = 1L
+        )
+        assertEquals(1, parsed.profiles.size)
+        val imported = parsed.profiles[0]
+        assertEquals("172.16.0.2/32", imported.clientIpv4)
+        assertEquals("2606:4700:110::2/128", imported.clientIpv6)
+        val rendered = org.json.JSONObject(
+            com.example.core.CoreConfigGenerators.buildSingBoxJson(imported.toCoreProfile(), settings)
+        )
+        val preservedEp = rendered.getJSONArray("endpoints").getJSONObject(0)
+        assertEquals("extended", preservedEp.getString("http2_connect_mode"))
+        assertFalse(preservedEp.getBoolean("system"))
+
+        // Leading slash in gRPC serviceName is trimmed cleanly
+        val grpcSlashProfile = VpnProfileSpec(
+            stableKey = "grpc-slash",
+            name = "gRPC Slash",
+            protocol = VpnProtocol.VLESS.code,
+            serverHost = "edge.example.com",
+            serverPort = 443,
+            authToken = "11111111-2222-3333-4444-555555555555",
+            protocolMetaJson = """{"network":"grpc","security":"tls","serviceName":"/tun-service"}"""
+        )
+        val grpcJson = org.json.JSONObject(com.example.core.CoreConfigGenerators.buildSingBoxJson(grpcSlashProfile, settings))
+        assertEquals(
+            "tun-service",
+            grpcJson.getJSONArray("outbounds").getJSONObject(0).getJSONObject("transport").getString("service_name")
         )
     }
 }

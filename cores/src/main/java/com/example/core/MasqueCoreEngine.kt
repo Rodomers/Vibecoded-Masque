@@ -28,7 +28,11 @@ data class TunParams(
     val mtu: Int = 1280,
     val blocking: Boolean = true,
     val dnsServersOverride: List<String> = emptyList(),
-    val hasDefaultRoute: Boolean = true
+    val hasDefaultRoute: Boolean = true,
+    val ipv4Routes: List<String> = emptyList(),
+    val ipv6Routes: List<String> = emptyList(),
+    val ipv4ExcludeRoutes: List<String> = emptyList(),
+    val ipv6ExcludeRoutes: List<String> = emptyList()
 )
 
 interface TunFactory {

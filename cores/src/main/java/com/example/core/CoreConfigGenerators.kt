@@ -195,6 +195,7 @@ object CoreConfigGenerators {
                             put(JSONObject().put("action", "sniff"))
                         }
                         put(JSONObject().put("protocol", "dns").put("action", "hijack-dns"))
+                        put(JSONObject().put("port", 53).put("action", "hijack-dns"))
                     } else {
                         put(JSONObject().put("protocol", "dns").put("outbound", "dns-out"))
                     }
@@ -876,7 +877,10 @@ object CoreConfigGenerators {
         if (meta.optString("sourceFormat") == "singbox-endpoint") {
             val raw = meta.optJSONObject("rawEndpoint") ?: meta.optJSONObject("rawOutbound")
             if (raw != null && raw.optString("type").equals("masque-client", ignoreCase = true)) {
-                return JSONObject(raw.toString()).put("tag", "proxy")
+                return JSONObject(raw.toString()).apply {
+                    put("tag", "proxy")
+                    if (!has("system")) put("system", false)
+                }
             }
         }
 
@@ -912,6 +916,7 @@ object CoreConfigGenerators {
         return JSONObject().apply {
             put("type", "masque-client")
             put("tag", "proxy")
+            put("system", false)
             put("server", profile.serverHost)
             put("server_port", profile.serverPort)
 
@@ -919,6 +924,12 @@ object CoreConfigGenerators {
                 profile.authUsername.isNotBlank() -> {
                     put("username", profile.authUsername)
                     if (profile.authToken.isNotBlank()) put("password", profile.authToken)
+                    val encoded = java.util.Base64.getEncoder().encodeToString(
+                        "${profile.authUsername}:${profile.authToken}".toByteArray(Charsets.UTF_8)
+                    )
+                    put("headers", JSONObject().apply {
+                        put("Proxy-Authorization", "Basic $encoded")
+                    })
                 }
                 profile.authToken.isNotBlank() -> {
                     put("headers", JSONObject().apply {
@@ -953,6 +964,12 @@ object CoreConfigGenerators {
                 if (profile.caCertPem.isNotBlank()) {
                     put("certificate", profile.caCertPem)
                 }
+                if (profile.clientCertPem.isNotBlank()) {
+                    put("client_certificate", profile.clientCertPem)
+                }
+                if (profile.clientKeyPem.isNotBlank()) {
+                    put("client_key", profile.clientKeyPem)
+                }
                 if (settings.enableEch && profile.echConfig.isNotBlank()) {
                     put("ech", JSONObject().apply {
                         put("enabled", true)
@@ -965,8 +982,8 @@ object CoreConfigGenerators {
 
     /**
      * Strips optional sing-box 1.15.0 `masque-client` fields (`http2_connect_mode`,
-     * `capsule_include_context_id`, `disable_version_fallback`, `protocol`) if a pre-release
-     * `libbox.aar` rejects them with `unknown field`.
+     * `disable_capsule_context_id`, `capsule_include_context_id`, `disable_version_fallback`,
+     * `protocol`, `system`) if a pre-release `libbox.aar` rejects them with `unknown field`.
      */
     fun buildMinimalSingBoxMasqueJson(fullSingBoxJson: String): String {
         return runCatching {
@@ -976,9 +993,11 @@ object CoreConfigGenerators {
                 val ep = endpoints.optJSONObject(i) ?: continue
                 if (ep.optString("type") == "masque-client") {
                     ep.remove("http2_connect_mode")
+                    ep.remove("disable_capsule_context_id")
                     ep.remove("capsule_include_context_id")
                     ep.remove("disable_version_fallback")
                     ep.remove("protocol")
+                    ep.remove("system")
                 }
             }
             root.toString(2)
@@ -1128,8 +1147,8 @@ object CoreConfigGenerators {
             "grpc" -> JSONObject().apply {
                 put("type", "grpc")
                 val svcName = safeDecodeIfEncoded(
-                    meta.optString("serviceName").ifBlank { rawPath.trimStart('/') }
-                ).trim()
+                    meta.optString("serviceName").ifBlank { rawPath }
+                ).trim().trimStart('/')
                 if (svcName.isNotBlank()) put("service_name", svcName)
                 // Avoid aggressive idle pings (permit_without_stream=false, 120s idle / 30s ping):
                 // prevents CDN/proxy ClientConn.Close drops and lets Android radios sleep when idle.

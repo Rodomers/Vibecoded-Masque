@@ -922,7 +922,7 @@ fun CoreSettingsScreen(
                                         }
                                     }
                                     Text(
-                                        text = "Рекомендуется Mixed (системный TCP + gVisor UDP — меньше памяти и выше стабильность в фоне)",
+                                        text = "Рекомендуется gVisor (полный userspace TCP/UDP стек — максимальная совместимость на Android 11–16+)",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

@@ -42,6 +42,7 @@ class MasquePreferences(private val context: Context) {
         val BACKGROUND_WATCHDOG = booleanPreferencesKey("background_watchdog")
         val MASQUE_KEEPALIVE_SEC = intPreferencesKey("masque_keepalive_sec")
         val SINGBOX_TUN_STACK = stringPreferencesKey("singbox_tun_stack")
+        val SINGBOX_TUN_STACK_EXPLICIT = booleanPreferencesKey("singbox_tun_stack_explicit")
         val SINGBOX_STRICT_ROUTE = booleanPreferencesKey("singbox_strict_route")
         val SINGBOX_SNIFFING = booleanPreferencesKey("singbox_sniffing")
         val SINGBOX_LOG_LEVEL = stringPreferencesKey("singbox_log_level")
@@ -78,7 +79,15 @@ class MasquePreferences(private val context: Context) {
         congestionControl = CongestionControl.fromCode(prefs[Keys.CONGESTION]),
         enableEch = prefs[Keys.ENABLE_ECH] ?: true,
         masqueKeepaliveSec = (prefs[Keys.MASQUE_KEEPALIVE_SEC] ?: 20).coerceIn(10, 120),
-        singBoxTunStack = SingBoxTunStack.fromCode(prefs[Keys.SINGBOX_TUN_STACK]),
+        singBoxTunStack = run {
+            val stored = prefs[Keys.SINGBOX_TUN_STACK]
+            val isExplicit = prefs[Keys.SINGBOX_TUN_STACK_EXPLICIT] == true
+            if (!isExplicit && (stored.isNullOrBlank() || stored.equals("mixed", ignoreCase = true))) {
+                SingBoxTunStack.GVISOR
+            } else {
+                SingBoxTunStack.fromCode(stored)
+            }
+        },
         singBoxStrictRoute = prefs[Keys.SINGBOX_STRICT_ROUTE] ?: false,
         singBoxSniffing = prefs[Keys.SINGBOX_SNIFFING] ?: true,
         singBoxLogLevel = SingBoxLogLevel.fromCode(prefs[Keys.SINGBOX_LOG_LEVEL]),
@@ -125,6 +134,9 @@ class MasquePreferences(private val context: Context) {
             prefs[Keys.BACKGROUND_WATCHDOG] = updated.backgroundWatchdog
             prefs[Keys.MASQUE_KEEPALIVE_SEC] = updated.masqueKeepaliveSec.coerceIn(10, 120)
             prefs[Keys.SINGBOX_TUN_STACK] = updated.singBoxTunStack.code
+            if (updated.singBoxTunStack != current.singBoxTunStack) {
+                prefs[Keys.SINGBOX_TUN_STACK_EXPLICIT] = true
+            }
             prefs[Keys.SINGBOX_STRICT_ROUTE] = updated.singBoxStrictRoute
             prefs[Keys.SINGBOX_SNIFFING] = updated.singBoxSniffing
             prefs[Keys.SINGBOX_LOG_LEVEL] = updated.singBoxLogLevel.code
