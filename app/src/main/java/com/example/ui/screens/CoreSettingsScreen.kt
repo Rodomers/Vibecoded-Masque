@@ -963,7 +963,7 @@ fun CoreSettingsScreen(
                                 )
                                 SettingToggleRow(
                                     title = "Мультиплексирование (h2mux)",
-                                    description = "Объединять TCP-потоки (VLESS без Vision, VMess, Trojan, SS) для снижения задержек",
+                                    description = "Только для серверов sing-box (TCP/WS); автоматически отключается для Xray, gRPC, H2/XHTTP и VLESS Vision/PQ",
                                     checked = uiState.coreSettings.singBoxMuxEnabled,
                                     onCheckedChange = onSingBoxMuxChanged
                                 )

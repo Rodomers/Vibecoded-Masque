@@ -306,9 +306,10 @@ class SingBoxLibboxCoreEngine private constructor(
         val protectOkCount = java.util.concurrent.atomic.AtomicInteger(0)
         val protectFailCount = java.util.concurrent.atomic.AtomicInteger(0)
         val dnsQueryCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val ansiEscapeRegex = Regex("""\u001B\[[0-9;]*[a-zA-Z]""")
         val recentCoreLines = java.util.Collections.synchronizedSet(linkedSetOf<String>())
         val emitCoreLog: (String) -> Unit = { rawLine ->
-            val cleaned = rawLine.trim()
+            val cleaned = ansiEscapeRegex.replace(rawLine, "").trim()
             if (cleaned.isNotEmpty() && synchronized(recentCoreLines) {
                     val isNew = recentCoreLines.add(cleaned)
                     if (recentCoreLines.size > 300) {
@@ -330,6 +331,12 @@ class SingBoxLibboxCoreEngine private constructor(
                 runCatching {
                     val len = coreLogFile.length()
                     if (len < logFileOffset) logFileOffset = 0L
+                    // If CommandClient / writeLog is already streaming live logs, just advance offset
+                    // so we never duplicate every ERROR line 500ms later from the file tailer.
+                    if (directLogCount.get() > 0 && !flushTrailing) {
+                        logFileOffset = len
+                        return@runCatching
+                    }
                     if (len > logFileOffset) {
                         java.io.RandomAccessFile(coreLogFile, "r").use { raf ->
                             // If a huge burst occurred (e.g. DEBUG level), jump to the freshest 16 KiB tail
@@ -1777,6 +1784,10 @@ class SingBoxLibboxCoreEngine private constructor(
             val flow = out.optString("flow")
             if (flow.isNotBlank()) parts.add("flow=$flow")
             if (pkt.isNotBlank()) parts.add("pkt=$pkt")
+            val muxObj = out.optJSONObject("multiplex")
+            if (muxObj != null && muxObj.optBoolean("enabled", false)) {
+                parts.add("mux=${muxObj.optString("protocol").ifBlank { "on" }}")
+            }
             if (tls != null && tls.optBoolean("enabled", false)) {
                 val sni = tls.optString("server_name")
                 val insecure = tls.optBoolean("insecure", false)

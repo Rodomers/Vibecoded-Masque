@@ -1237,6 +1237,29 @@ class AmneziaWgAndLaunchDiagnosticsTest {
         assertEquals("mlkem768x25519plus.native.0rtt.Ab+Cd/Ef==", meta.getString("encryption"))
         assertEquals("svc/name", meta.getString("serviceName"))
         assertEquals("Test Node", parsed[0].name)
+
+        // Even if singBoxMuxEnabled=true, sing-mux (sp.mux.sing-box.arpa:444) MUST NOT be emitted
+        // for gRPC, Xray JSON outbounds, or VLESS PQ encryption profiles.
+        val muxSettings = CoreSettings(singBoxMuxEnabled = true)
+        val grpcMuxOut = org.json.JSONObject(
+            com.example.core.CoreConfigGenerators.buildSingBoxJson(grpcRandomFpProfile, muxSettings)
+        ).getJSONArray("outbounds").getJSONObject(0)
+        assertFalse(grpcMuxOut.has("multiplex"))
+
+        val xrayWsProfile = VpnProfileSpec(
+            stableKey = "xray-ws-pq",
+            name = "Xray WS PQ",
+            protocol = VpnProtocol.VLESS.code,
+            serverHost = "hs.rdsserver.ru",
+            serverPort = 8443,
+            sni = "fn.rdsserver.ru",
+            authToken = "11111111-2222-3333-4444-555555555555",
+            protocolMetaJson = """{"sourceFormat":"xray-outbound","network":"ws","security":"tls","path":"/httpupath","encryption":"mlkem768x25519plus.native.0rtt.TESTKEY"}"""
+        )
+        val xrayWsOut = org.json.JSONObject(
+            com.example.core.CoreConfigGenerators.buildSingBoxJson(xrayWsProfile, muxSettings)
+        ).getJSONArray("outbounds").getJSONObject(0)
+        assertFalse(xrayWsOut.has("multiplex"))
     }
 }
 

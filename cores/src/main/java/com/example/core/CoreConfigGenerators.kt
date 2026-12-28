@@ -811,7 +811,7 @@ object CoreConfigGenerators {
                     put("tls", tlsObj)
                 }
                 if (transportObj != null) put("transport", transportObj)
-                if (settings.singBoxMuxEnabled && !has("flow")) {
+                if (settings.singBoxMuxEnabled && isSingBoxMultiplexCompatible(profile, meta, network, has("flow"), enc.isNotBlank())) {
                     put("multiplex", buildSingBoxMultiplex())
                 }
                 applyTcpKeepaliveDialFields(this)
@@ -829,7 +829,7 @@ object CoreConfigGenerators {
                     put("tls", baseTls)
                 }
                 if (transportObj != null) put("transport", transportObj)
-                if (settings.singBoxMuxEnabled) {
+                if (settings.singBoxMuxEnabled && isSingBoxMultiplexCompatible(profile, meta, network, hasFlow = false, hasVlessEncryption = false)) {
                     put("multiplex", buildSingBoxMultiplex())
                 }
                 applyTcpKeepaliveDialFields(this)
@@ -857,7 +857,7 @@ object CoreConfigGenerators {
                     put("tls", tlsObj)
                 }
                 if (transportObj != null) put("transport", transportObj)
-                if (settings.singBoxMuxEnabled) {
+                if (settings.singBoxMuxEnabled && isSingBoxMultiplexCompatible(profile, meta, network, hasFlow = false, hasVlessEncryption = false)) {
                     put("multiplex", buildSingBoxMultiplex())
                 }
                 applyTcpKeepaliveDialFields(this)
@@ -869,7 +869,7 @@ object CoreConfigGenerators {
                 put("server_port", profile.serverPort)
                 put("method", meta.optString("method").ifBlank { profile.authUsername.ifBlank { "chacha20-ietf-poly1305" } })
                 put("password", meta.optString("password").ifBlank { profile.authToken })
-                if (settings.singBoxMuxEnabled) {
+                if (settings.singBoxMuxEnabled && isSingBoxMultiplexCompatible(profile, meta, network, hasFlow = false, hasVlessEncryption = false)) {
                     put("multiplex", buildSingBoxMultiplex())
                 }
                 applyTcpKeepaliveDialFields(this)
@@ -1036,6 +1036,29 @@ object CoreConfigGenerators {
         // Match sing-box Android defaults (5m / 75s) so cellular/Wi-Fi radios can enter low-power sleep
         if (!outbound.has("tcp_keep_alive")) outbound.put("tcp_keep_alive", "5m")
         if (!outbound.has("tcp_keep_alive_interval")) outbound.put("tcp_keep_alive_interval", "75s")
+    }
+
+    /**
+     * `sing-mux` (`h2mux` dialing `sp.mux.sing-box.arpa:444`) is a sing-box-only server protocol:
+     * Xray-core servers reject `sp.mux.sing-box.arpa:444` and close the transport immediately, and
+     * HTTP/2 transports (gRPC, H2, XHTTP) already multiplex streams natively.
+     */
+    private fun isSingBoxMultiplexCompatible(
+        profile: VpnProfileSpec,
+        meta: JSONObject,
+        network: String,
+        hasFlow: Boolean,
+        hasVlessEncryption: Boolean
+    ): Boolean {
+        if (hasFlow || hasVlessEncryption) return false
+        if (network in setOf("grpc", "h2", "http", "xhttp", "splithttp")) return false
+        if (meta.optString("sourceFormat").equals("xray-outbound", ignoreCase = true)) return false
+        if (profile.vpnProtocol == VpnProtocol.VLESS &&
+            HybridMasqueCoreEngine.extractVlessEncryption(profile).isNotBlank()
+        ) {
+            return false
+        }
+        return true
     }
 
     private fun buildSingBoxMultiplex(): JSONObject = JSONObject().apply {
