@@ -1241,8 +1241,8 @@ class MasqueCoreAndParserTest {
         assertEquals("75s", proxy.getString("tcp_keep_alive_interval"))
         val transport = proxy.getJSONObject("transport")
         assertEquals("grpc", transport.getString("type"))
-        assertEquals("120s", transport.getString("idle_timeout"))
-        assertEquals("30s", transport.getString("ping_timeout"))
+        assertEquals("30s", transport.getString("idle_timeout"))
+        assertEquals("10s", transport.getString("ping_timeout"))
         assertFalse(transport.getBoolean("permit_without_stream"))
     }
 

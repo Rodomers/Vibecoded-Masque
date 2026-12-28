@@ -745,9 +745,17 @@ class AmneziaWgAndLaunchDiagnosticsTest {
         assertEquals("http/1.1", wsAlpn.getString(0))
         val dnsObj = wsSb.getJSONObject("dns")
         assertEquals("dns-0", dnsObj.getString("final"))
-        assertEquals("tcp", dnsObj.getJSONArray("servers").getJSONObject(0).getString("type"))
+        val primaryDns = dnsObj.getJSONArray("servers").getJSONObject(0)
+        assertEquals("https", primaryDns.getString("type"))
+        assertEquals(443, primaryDns.getInt("server_port"))
+        assertEquals("proxy", primaryDns.getString("detour"))
         assertEquals("local", dnsObj.getJSONArray("servers").getJSONObject(dnsObj.getJSONArray("servers").length() - 1).getString("type"))
-        assertEquals("ws.example.org", dnsObj.getJSONArray("rules").getJSONObject(0).getJSONArray("domain").getString(0))
+        val dnsRules = dnsObj.getJSONArray("rules")
+        assertEquals("ws.example.org", dnsRules.getJSONObject(0).getJSONArray("domain").getString(0))
+        val aaaaRule = dnsRules.getJSONObject(1)
+        assertEquals("AAAA", aaaaRule.getJSONArray("query_type").getString(0))
+        assertEquals("predefined", aaaaRule.getString("action"))
+        assertEquals("NOERROR", aaaaRule.getString("rcode"))
 
         // Simulate an already-saved legacy Room profile where streamSettings only lives inside rawOutbound
         val legacyGrpcProfile = VpnProfileSpec(
@@ -779,8 +787,8 @@ class AmneziaWgAndLaunchDiagnosticsTest {
         val grpcTransport = grpcOut.getJSONObject("transport")
         assertEquals("grpc", grpcTransport.getString("type"))
         assertEquals("my-grpc-svc", grpcTransport.getString("service_name"))
-        assertEquals("120s", grpcTransport.getString("idle_timeout"))
-        assertEquals("30s", grpcTransport.getString("ping_timeout"))
+        assertEquals("30s", grpcTransport.getString("idle_timeout"))
+        assertEquals("10s", grpcTransport.getString("ping_timeout"))
         assertFalse(grpcTransport.getBoolean("permit_without_stream"))
         val grpcAlpn = grpcOut.getJSONObject("tls").getJSONArray("alpn")
         assertEquals("h2", grpcAlpn.getString(0))
@@ -1181,6 +1189,54 @@ class AmneziaWgAndLaunchDiagnosticsTest {
         val tunAddrs = rendered.getJSONArray("inbounds").getJSONObject(0).getJSONArray("address")
         assertEquals(2, tunAddrs.length())
         assertEquals("fdfe:dcba:9876::1/126", tunAddrs.getString(1))
+
+        // When IPv6 is enabled, AAAA must NOT be short-circuited to predefined NOERROR
+        val ipv6DnsRules = rendered.getJSONObject("dns").getJSONArray("rules")
+        assertEquals(1, ipv6DnsRules.length())
+        assertEquals("hs.example.com", ipv6DnsRules.getJSONObject(0).getJSONArray("domain").getString(0))
+    }
+
+    @Test
+    fun `sing-box normalizes random uTLS fp on gRPC uses DoH or custom UDP DNS and preserves plus in VLESS URI`() {
+        val grpcRandomFpProfile = VpnProfileSpec(
+            stableKey = "grpc-random-fp",
+            name = "gRPC Random FP",
+            protocol = VpnProtocol.VLESS.code,
+            serverHost = "hs.rdsserver.ru",
+            serverPort = 443,
+            sni = "fn.rdsserver.ru",
+            dnsServers = "8.8.8.8,77.88.8.8",
+            authToken = "11111111-2222-3333-4444-555555555555",
+            protocolMetaJson = """{"network":"grpc","security":"tls","serviceName":"gcore-service","fp":"random"}"""
+        )
+        val rendered = org.json.JSONObject(
+            com.example.core.CoreConfigGenerators.buildSingBoxJson(
+                grpcRandomFpProfile,
+                CoreSettings(enableIpv6 = false)
+            )
+        )
+        val out = rendered.getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("chrome", out.getJSONObject("tls").getJSONObject("utls").getString("fingerprint"))
+
+        val dnsServers = rendered.getJSONObject("dns").getJSONArray("servers")
+        val dohDns = dnsServers.getJSONObject(0)
+        assertEquals("https", dohDns.getString("type"))
+        assertEquals("8.8.8.8", dohDns.getString("server"))
+        assertEquals(443, dohDns.getInt("server_port"))
+        val customUdpDns = dnsServers.getJSONObject(1)
+        assertEquals("udp", customUdpDns.getString("type"))
+        assertEquals("77.88.8.8", customUdpDns.getString("server"))
+        assertEquals(53, customUdpDns.getInt("server_port"))
+
+        // Literal '+' in VLESS URI query params (e.g. Base64 keys) must not turn into spaces
+        val vlessUri = "vless://11111111-2222-3333-4444-555555555555@hs.example.com:443" +
+            "?type=grpc&security=tls&serviceName=svc%2Fname&encryption=mlkem768x25519plus.native.0rtt.Ab+Cd/Ef==#Test%20Node"
+        val parsed = com.example.data.subscription.MasqueConfigParser.parseProfiles(vlessUri, null, "VLESS")
+        assertEquals(1, parsed.size)
+        val meta = org.json.JSONObject(parsed[0].protocolMetaJson)
+        assertEquals("mlkem768x25519plus.native.0rtt.Ab+Cd/Ef==", meta.getString("encryption"))
+        assertEquals("svc/name", meta.getString("serviceName"))
+        assertEquals("Test Node", parsed[0].name)
     }
 }
 

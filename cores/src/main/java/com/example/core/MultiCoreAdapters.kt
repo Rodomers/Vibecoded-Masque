@@ -1732,7 +1732,12 @@ class SingBoxLibboxCoreEngine private constructor(
             val port = out.optInt("server_port")
             val transport = out.optJSONObject("transport")
             val tls = out.optJSONObject("tls")
-            val directDns = root.optJSONObject("dns")?.optJSONArray("servers")?.let { arr ->
+            val dnsServersArr = root.optJSONObject("dns")?.optJSONArray("servers")
+            val proxyDns = dnsServersArr?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                    .firstOrNull { it.optString("tag") == "dns-0" }
+            }
+            val directDns = dnsServersArr?.let { arr ->
                 (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
                     .firstOrNull { it.optString("tag") == "dns-direct" }
             }
@@ -1789,6 +1794,11 @@ class SingBoxLibboxCoreEngine private constructor(
                     if (insecure) add("insecure=true")
                 }.joinToString(",")
                 parts.add("$secLabel($tlsDetails)")
+            }
+            if (proxyDns != null) {
+                val dnsType = proxyDns.optString("type").ifBlank { "legacy" }
+                val dnsSrv = proxyDns.optString("server").ifBlank { proxyDns.optString("address") }
+                parts.add("dns-proxy=$dnsType${if (dnsSrv.isNotBlank()) "($dnsSrv)" else ""}")
             }
             if (directDns != null) {
                 val dnsType = directDns.optString("type").ifBlank { "legacy" }

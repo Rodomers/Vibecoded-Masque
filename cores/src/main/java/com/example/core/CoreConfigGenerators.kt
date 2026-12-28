@@ -85,15 +85,6 @@ object CoreConfigGenerators {
         val cleanServerHost = profile.serverHost.trim().trim('[', ']')
         val serverHostIsDomain = cleanServerHost.isNotBlank() && !isIpLiteral(cleanServerHost)
 
-        val useTcpProxyDns = profile.vpnProtocol in setOf(
-            VpnProtocol.VLESS,
-            VpnProtocol.VMESS,
-            VpnProtocol.TROJAN,
-            VpnProtocol.SHADOWSOCKS,
-            VpnProtocol.SOCKS,
-            VpnProtocol.HTTP
-        )
-
         val root = JSONObject().apply {
             put("log", JSONObject().apply {
                 put("disabled", false)
@@ -106,18 +97,28 @@ object CoreConfigGenerators {
             put("dns", JSONObject().apply {
                 put("servers", JSONArray().apply {
                     dnsServers.forEachIndexed { idx, server ->
+                        val supportsDohIp = server.lowercase() in KNOWN_DOH_IP_SERVERS
                         if (useModernSchema) {
                             put(JSONObject().apply {
                                 put("tag", "dns-$idx")
-                                put("type", if (useTcpProxyDns) "tcp" else "udp")
-                                put("server", server)
-                                put("server_port", 53)
+                                if (supportsDohIp) {
+                                    // Multiplex all proxy DNS over a single persistent HTTPS/H2 stream on port 443:
+                                    // avoids TCP/53 blocks and eliminates per-query PQ/gRPC handshakes.
+                                    put("type", "https")
+                                    put("server", server)
+                                    put("server_port", 443)
+                                } else {
+                                    put("type", "udp")
+                                    put("server", server)
+                                    put("server_port", 53)
+                                }
                                 put("detour", "proxy")
                             })
                         } else {
+                            val formattedHost = if (server.contains(':')) "[$server]" else server
                             put(JSONObject().apply {
                                 put("tag", "dns-$idx")
-                                put("address", if (useTcpProxyDns) "tcp://$server" else server)
+                                put("address", if (supportsDohIp) "https://$formattedHost/dns-query" else server)
                                 put("detour", "proxy")
                             })
                         }
@@ -141,13 +142,25 @@ object CoreConfigGenerators {
                         })
                     }
                 })
-                if (serverHostIsDomain) {
-                    put("rules", JSONArray().apply {
+                val dnsRules = JSONArray().apply {
+                    if (serverHostIsDomain) {
                         put(JSONObject().apply {
                             put("domain", JSONArray(listOf(cleanServerHost)))
                             put("server", "dns-direct")
                         })
-                    })
+                    }
+                    if (useModernSchema && !settings.enableIpv6) {
+                        // Answer AAAA queries locally with empty NOERROR (NODATA) when IPv6 is off,
+                        // preventing half of all DNS traffic from needlessly hitting the proxy.
+                        put(JSONObject().apply {
+                            put("query_type", JSONArray(listOf("AAAA")))
+                            put("action", "predefined")
+                            put("rcode", "NOERROR")
+                        })
+                    }
+                }
+                if (dnsRules.length() > 0) {
+                    put("rules", dnsRules)
                 }
                 put("final", "dns-0")
                 put("independent_cache", true)
@@ -700,7 +713,16 @@ object CoreConfigGenerators {
 
         val network = meta.optString("network").ifBlank { "tcp" }.lowercase()
         val sni = profile.sni.ifBlank { meta.optString("authority") }.ifBlank { profile.serverHost }
-        val fp = meta.optString("fp").trim()
+        val rawFp = meta.optString("fp").trim()
+        val fp = if (
+            rawFp.equals("random", ignoreCase = true) &&
+            network in setOf("grpc", "h2", "http", "xhttp", "splithttp")
+        ) {
+            // sing-box uTLS "random" can pick legacy browser presets (360/qq) that hurt HTTP/2 & gRPC CDNs
+            "chrome"
+        } else {
+            rawFp
+        }
         val baseTls = JSONObject().apply {
             put("enabled", true)
             put("server_name", sni)
@@ -1161,10 +1183,10 @@ object CoreConfigGenerators {
                     else -> rawPath.trim().trimStart('/')
                 }
                 if (svcName.isNotBlank()) put("service_name", svcName)
-                // Avoid aggressive idle pings (permit_without_stream=false, 120s idle / 30s ping):
-                // prevents CDN/proxy ClientConn.Close drops and lets Android radios sleep when idle.
-                put("idle_timeout", "120s")
-                put("ping_timeout", "30s")
+                // Zero idle pings (permit_without_stream=false) to save battery in Doze,
+                // while 30s idle + 10s ping recovers dead half-open HTTP/2 connections in ~40s instead of 150s.
+                put("idle_timeout", "30s")
+                put("ping_timeout", "10s")
                 put("permit_without_stream", false)
             }
             "xhttp", "splithttp" -> JSONObject().apply {
@@ -1211,10 +1233,19 @@ object CoreConfigGenerators {
         return rebuilt to ed
     }
 
+    private val KNOWN_DOH_IP_SERVERS = setOf(
+        "1.1.1.1", "1.0.0.1",
+        "8.8.8.8", "8.8.4.4",
+        "9.9.9.9", "149.112.112.112",
+        "2606:4700:4700::1111", "2606:4700:4700::1001",
+        "2001:4860:4860::8888", "2001:4860:4860::8844",
+        "2620:fe::fe", "2620:fe::9"
+    )
+
     private fun safeDecodeIfEncoded(value: String): String {
         if (!value.contains('%')) return value
         return runCatching {
-            java.net.URLDecoder.decode(value, "UTF-8")
+            java.net.URLDecoder.decode(value.replace("+", "%2B"), "UTF-8")
         }.getOrDefault(value)
     }
 

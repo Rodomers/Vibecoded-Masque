@@ -1015,7 +1015,7 @@ object MultiProtocolConfigParser {
 
     private fun decodeUrl(value: String): String {
         if (value.isBlank()) return ""
-        return runCatching { URLDecoder.decode(value, "UTF-8") }.getOrDefault(value)
+        return runCatching { URLDecoder.decode(value.replace("+", "%2B"), "UTF-8") }.getOrDefault(value)
     }
 
     private fun decodeBase64(input: String): String? {
