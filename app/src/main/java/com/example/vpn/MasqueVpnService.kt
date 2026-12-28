@@ -44,6 +44,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -263,8 +264,13 @@ class MasqueVpnService : VpnService() {
 
     private fun startVpnTunnel() {
         userWantsConnected = true
-        vpnJob?.cancel()
+        val previousJob = vpnJob
         vpnJob = serviceScope.launch {
+            if (previousJob != null) {
+                runCatching {
+                    withTimeoutOrNull(2_000L) { previousJob.cancelAndJoin() }
+                }
+            }
             runCatching { withTimeoutOrNull(1_200L) { coreEngine.stopTunnel() } }
             closeTunInterface()
 
@@ -543,13 +549,19 @@ class MasqueVpnService : VpnService() {
 
         // Close TUN immediately first so blocking tunIn.read() unblocks right away
         closeTunInterface()
-        vpnJob?.cancel()
+        val jobToStop = vpnJob
         vpnJob = null
+        jobToStop?.cancel()
 
         val engineToStop = coreEngine
         val stopScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         stopScope.launch {
             try {
+                if (jobToStop != null) {
+                    runCatching {
+                        withTimeoutOrNull(1_200L) { jobToStop.cancelAndJoin() }
+                    }
+                }
                 withTimeoutOrNull(1_000L) {
                     engineToStop.stopTunnel()
                 }

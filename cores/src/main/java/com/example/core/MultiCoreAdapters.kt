@@ -5,7 +5,9 @@ import com.example.cores.BuildConfig
 import com.example.data.model.CoreEngineInfo
 import com.example.data.model.LogLevel
 import com.example.data.model.TunnelTrafficStats
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -14,6 +16,7 @@ import java.lang.reflect.Proxy
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -28,6 +31,7 @@ class XrayLibV2rayCoreEngine private constructor(
 ) : MasqueCoreEngine {
 
     private val running = AtomicBoolean(false)
+    private val activeSessionSeq = AtomicLong(0L)
     @Volatile
     private var activeController: Any? = null
 
@@ -65,6 +69,7 @@ class XrayLibV2rayCoreEngine private constructor(
             return@withContext
         }
 
+        val mySessionId = activeSessionSeq.incrementAndGet()
         running.set(true)
         var fdDetached = false
         try {
@@ -145,12 +150,18 @@ class XrayLibV2rayCoreEngine private constructor(
                     )
                 )
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             callbacks.onError("Ошибка ядра Xray-core: ${t.cause?.message ?: t.message ?: t.javaClass.simpleName}")
         } finally {
-            stopTunnel()
-            if (!fdDetached) {
-                runCatching { tunPfd.close() }
+            withContext(NonCancellable) {
+                if (activeSessionSeq.get() == mySessionId) {
+                    stopTunnel()
+                }
+                if (!fdDetached) {
+                    runCatching { tunPfd.close() }
+                }
             }
         }
     }
@@ -202,6 +213,7 @@ class SingBoxLibboxCoreEngine private constructor(
 
     private val running = AtomicBoolean(false)
     private val unexpectedStop = AtomicBoolean(false)
+    private val activeSessionSeq = AtomicLong(0L)
     @Volatile
     private var activeCommandServer: Any? = null
     @Volatile
@@ -282,6 +294,7 @@ class SingBoxLibboxCoreEngine private constructor(
             callbacks.onLog(LogLevel.INFO, "VLESS с шифрованием $encScheme → sing-box-lx")
         }
 
+        val mySessionId = activeSessionSeq.incrementAndGet()
         running.set(true)
         unexpectedStop.set(false)
         val tempDirFile = File(appContext.cacheDir, "singbox").apply { mkdirs() }
@@ -469,7 +482,8 @@ class SingBoxLibboxCoreEngine private constructor(
                                     "[sing-box] TUN открыт (fd=$detachedFd, ipv4=$requestedIpv4" +
                                         "${if (!requestedIpv6.isNullOrBlank()) ", ipv6=$requestedIpv6" else ""}" +
                                         ", dns=${tunDnsServers.joinToString(",").ifBlank { "default" }}" +
-                                        ", mtu=$requestedMtu, stack=${config.settings.singBoxTunStack.code})"
+                                        ", mtu=$requestedMtu, stack=${config.settings.singBoxTunStack.code}" +
+                                        ", routes=${ipv4Routes.size}, excl=${ipv4ExcludeRoutes.size})"
                                 )
                                 detachedFd
                             }
@@ -728,11 +742,11 @@ class SingBoxLibboxCoreEngine private constructor(
                 lastRx = totalRx
                 lastTx = totalTx
                 lastDnsCount = curDnsCount
-                if (!zeroTrafficWarned && tickCount >= 5 && totalRx == 0L && totalTx == 0L) {
+                if (!zeroTrafficWarned && tickCount >= 6 && totalRx == 0L) {
                     zeroTrafficWarned = true
                     callbacks.onLog(
                         LogLevel.WARN,
-                        "[sing-box] Диагностика (5с): трафик UID=0 Б · protect ok=${protectOkCount.get()}/fail=${protectFailCount.get()} · " +
+                        "[sing-box] Диагностика (6с): rx=$totalRx Б, tx=$totalTx Б · protect ok=${protectOkCount.get()}/fail=${protectFailCount.get()} · " +
                             "dns=${dnsQueryCount.get()} · logs(cb=${directLogCount.get()}, file=${fileLogCount.get()})"
                     )
                 }
@@ -818,13 +832,19 @@ class SingBoxLibboxCoreEngine private constructor(
             if (unexpectedStop.getAndSet(false)) {
                 callbacks.onError("Сервис sing-box остановился неожиданно — проверьте журнал туннеля выше.")
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             flushCoreLogFile()
             val rootCause = unwrapInvocationError(t)
             callbacks.onError("Ошибка ядра sing-box: ${rootCause.message ?: rootCause.javaClass.simpleName}")
         } finally {
-            flushCoreLogFile()
-            stopTunnel()
+            withContext(NonCancellable) {
+                if (activeSessionSeq.get() == mySessionId) {
+                    flushCoreLogFile()
+                    stopTunnel()
+                }
+            }
         }
     }
 
@@ -903,6 +923,7 @@ class SingBoxLibboxCoreEngine private constructor(
                     ?.invoke(legacy)
             }
         }
+        lastReportedInterfaceKey = ""
         synchronized(tunOpenLock) {
             activeDetachedTunFd = -1
         }
@@ -1183,17 +1204,16 @@ class SingBoxLibboxCoreEngine private constructor(
             val commandLogValue = runCatching {
                 (libboxClass.fields.firstOrNull { it.name == "CommandLog" }?.get(null) as? Number)?.toInt()
             }.getOrNull() ?: 0
-            optionsClass.methods.firstOrNull {
-                it.name.equals("setCommand", ignoreCase = true) && it.parameterTypes.size == 1
-            }?.invoke(options, commandLogValue)
-            optionsClass.methods.firstOrNull {
-                it.name.equals("setStatusInterval", ignoreCase = true) && it.parameterTypes.size == 1
-            }?.invoke(options, 5_000_000_000L)
+            configureCommandClientOptions(
+                options = options,
+                command = commandLogValue,
+                statusIntervalNs = 5_000_000_000L
+            )
 
             val handlerProxy = Proxy.newProxyInstance(loader, arrayOf(handlerIface)) { _, method, args ->
                 when (method.name) {
                     "writeLog" -> {
-                        val msg = args?.getOrNull(0)?.toString().orEmpty()
+                        val msg = extractLibboxLogLine(args?.getOrNull(0))
                         if (msg.isNotBlank()) {
                             directLogCount.incrementAndGet()
                             emitCoreLog(msg)
@@ -1207,7 +1227,7 @@ class SingBoxLibboxCoreEngine private constructor(
                             val next = iter.javaClass.methods.firstOrNull { it.name == "next" }
                             var count = 0
                             while (count < 50 && (runCatching { hasNext?.invoke(iter) as? Boolean }.getOrDefault(false) == true)) {
-                                val line = runCatching { next?.invoke(iter)?.toString().orEmpty() }.getOrDefault("")
+                                val line = runCatching { extractLibboxLogLine(next?.invoke(iter)) }.getOrDefault("")
                                 if (line.isNotBlank()) {
                                     directLogCount.incrementAndGet()
                                     emitCoreLog(line)
@@ -1217,12 +1237,24 @@ class SingBoxLibboxCoreEngine private constructor(
                         }
                         null
                     }
+                    "clearLogs", "connected", "disconnected" -> null
                     else -> defaultReturnValue(method.returnType)
                 }
             }
 
             val client = newClientMethod.invoke(null, handlerProxy, options) ?: return@runCatching null
-            client.javaClass.methods.firstOrNull { it.name == "connect" && it.parameterTypes.isEmpty() }?.invoke(client)
+            val connectMethod = client.javaClass.methods.firstOrNull {
+                it.name == "connect" && it.parameterTypes.isEmpty()
+            }
+            if (connectMethod != null) {
+                try {
+                    connectMethod.invoke(client)
+                } catch (_: Throwable) {
+                    // CommandServer Unix socket may still be binding right after server.start(); retry once.
+                    runCatching { Thread.sleep(60L) }
+                    connectMethod.invoke(client)
+                }
+            }
             client
         }.onFailure { err ->
             callbacks?.onLog(
@@ -1888,6 +1920,71 @@ class SingBoxLibboxCoreEngine private constructor(
         }
 
         /**
+         * Configures a `libbox.CommandClientOptions` instance across both modern sing-box 1.13–1.15+
+         * (`addCommand(int)`) and legacy sing-box 1.12 (`setCommand(int)`).
+         */
+        fun configureCommandClientOptions(
+            options: Any,
+            command: Int,
+            statusIntervalNs: Long
+        ): Boolean {
+            val cls = options.javaClass
+            val cmdMethod = cls.methods.firstOrNull {
+                it.name.equals("addCommand", ignoreCase = true) && it.parameterTypes.size == 1
+            } ?: cls.methods.firstOrNull {
+                it.name.equals("setCommand", ignoreCase = true) && it.parameterTypes.size == 1
+            }
+            val subscribed = cmdMethod != null && runCatching {
+                cmdMethod.invoke(options, command)
+                true
+            }.getOrDefault(false)
+            runCatching {
+                cls.methods.firstOrNull {
+                    it.name.equals("setStatusInterval", ignoreCase = true) && it.parameterTypes.size == 1
+                }?.invoke(options, statusIntervalNs)
+            }
+            return subscribed
+        }
+
+        /**
+         * Extracts human-readable log text from either a raw `String` (sing-box 1.12) or a
+         * `io.nekohasekai.libbox.LogEntry` (`getMessage()` + optional `getLevel()`, sing-box 1.13–1.15+).
+         */
+        fun extractLibboxLogLine(entry: Any?): String {
+            if (entry == null) return ""
+            if (entry is String) return entry.trim()
+            val cls = entry.javaClass
+            val msg = runCatching {
+                val getter = cls.methods.firstOrNull {
+                    (it.name == "getMessage" || it.name == "message") && it.parameterTypes.isEmpty()
+                }
+                getter?.invoke(entry)?.toString()?.trim().orEmpty()
+            }.getOrDefault("")
+            if (msg.isNotBlank()) {
+                val level = runCatching {
+                    val lvlGetter = cls.methods.firstOrNull {
+                        (it.name == "getLevel" || it.name == "level") && it.parameterTypes.isEmpty()
+                    }
+                    (lvlGetter?.invoke(entry) as? Number)?.toInt()
+                }.getOrNull()
+                val upper = msg.uppercase()
+                val hasTag = upper.contains("FATAL") || upper.contains("ERROR") ||
+                    upper.contains("WARN") || upper.contains("INFO") || upper.contains("DEBUG")
+                return if (!hasTag && level != null) {
+                    when (level) {
+                        0, 1 -> "FATAL $msg"
+                        2 -> "ERROR $msg"
+                        3 -> "WARN $msg"
+                        else -> msg
+                    }
+                } else {
+                    msg
+                }
+            }
+            return entry.toString().trim()
+        }
+
+        /**
          * Derives the TUN peer IPv4 DNS address matching sing-box's `tun` inbound convention
          * (e.g. `172.19.0.1/30` → `172.19.0.2`), used as fallback if `TunOptions.getDNSServerAddress()`
          * is absent on an older libbox build.
@@ -2117,6 +2214,7 @@ class AmneziaWgCoreEngine private constructor(
 ) : MasqueCoreEngine {
 
     private val running = AtomicBoolean(false)
+    private val activeSessionSeq = AtomicLong(0L)
     @Volatile
     private var activeTunnelHandle: Int = -1
     @Volatile
@@ -2197,6 +2295,7 @@ class AmneziaWgCoreEngine private constructor(
             return@withContext
         }
 
+        val mySessionId = activeSessionSeq.incrementAndGet()
         running.set(true)
         activeProtector = protector
         var fdDetached = false
@@ -2404,13 +2503,19 @@ class AmneziaWgCoreEngine private constructor(
                 lastRx = curRx
                 lastTx = curTx
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             val rootCause = unwrapInvocationError(t)
             callbacks.onError("Ошибка ядра ${engineInfo.engineName}: ${rootCause.message ?: rootCause.javaClass.simpleName}")
         } finally {
-            stopTunnel()
-            if (!fdDetached) {
-                runCatching { tunPfd.close() }
+            withContext(NonCancellable) {
+                if (activeSessionSeq.get() == mySessionId) {
+                    stopTunnel()
+                }
+                if (!fdDetached) {
+                    runCatching { tunPfd.close() }
+                }
             }
         }
     }

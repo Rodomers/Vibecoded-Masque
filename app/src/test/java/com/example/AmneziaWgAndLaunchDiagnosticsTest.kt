@@ -1061,5 +1061,77 @@ class AmneziaWgAndLaunchDiagnosticsTest {
             grpcJson.getJSONArray("outbounds").getJSONObject(0).getJSONObject("transport").getString("service_name")
         )
     }
+
+    class FakeModernCommandClientOptions {
+        val addedCommands = mutableListOf<Int>()
+        var recordedStatusInterval: Long = 0L
+        fun addCommand(cmd: Int) {
+            addedCommands.add(cmd)
+        }
+        fun setStatusInterval(interval: Long) {
+            recordedStatusInterval = interval
+        }
+    }
+
+    class FakeLegacyCommandClientOptions {
+        var recordedCommand: Int = -1
+        var recordedStatusInterval: Long = 0L
+        fun setCommand(cmd: Int) {
+            recordedCommand = cmd
+        }
+        fun setStatusInterval(interval: Long) {
+            recordedStatusInterval = interval
+        }
+    }
+
+    class FakeLogEntry(private val lvl: Int, private val msg: String) {
+        fun getLevel(): Int = lvl
+        fun getMessage(): String = msg
+        override fun toString(): String = "io.nekohasekai.libbox.LogEntry@deadbeef"
+    }
+
+    @Test
+    fun `SingBoxLibboxCoreEngine configures CommandClientOptions addCommand and extracts LogEntry messages`() {
+        val modern = FakeModernCommandClientOptions()
+        assertTrue(
+            com.example.core.SingBoxLibboxCoreEngine.configureCommandClientOptions(
+                options = modern,
+                command = 0,
+                statusIntervalNs = 5_000_000_000L
+            )
+        )
+        assertEquals(listOf(0), modern.addedCommands)
+        assertEquals(5_000_000_000L, modern.recordedStatusInterval)
+
+        val legacy = FakeLegacyCommandClientOptions()
+        assertTrue(
+            com.example.core.SingBoxLibboxCoreEngine.configureCommandClientOptions(
+                options = legacy,
+                command = 0,
+                statusIntervalNs = 5_000_000_000L
+            )
+        )
+        assertEquals(0, legacy.recordedCommand)
+        assertEquals(5_000_000_000L, legacy.recordedStatusInterval)
+
+        assertEquals(
+            "plain log line",
+            com.example.core.SingBoxLibboxCoreEngine.extractLibboxLogLine("  plain log line  ")
+        )
+        assertEquals(
+            "ERROR outbound/vless: dial tcp timeout",
+            com.example.core.SingBoxLibboxCoreEngine.extractLibboxLogLine(
+                FakeLogEntry(lvl = 2, msg = "outbound/vless: dial tcp timeout")
+            )
+        )
+        assertEquals(
+            "+0300 2026-12-28 09:06:22 ERROR tls handshake failed",
+            com.example.core.SingBoxLibboxCoreEngine.extractLibboxLogLine(
+                FakeLogEntry(lvl = 2, msg = "+0300 2026-12-28 09:06:22 ERROR tls handshake failed")
+            )
+        )
+        assertEquals("", com.example.core.SingBoxLibboxCoreEngine.extractLibboxLogLine(null))
+    }
 }
+
 
