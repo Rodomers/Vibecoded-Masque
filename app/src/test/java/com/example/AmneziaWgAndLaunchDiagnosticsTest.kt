@@ -1132,6 +1132,56 @@ class AmneziaWgAndLaunchDiagnosticsTest {
         )
         assertEquals("", com.example.core.SingBoxLibboxCoreEngine.extractLibboxLogLine(null))
     }
+
+    class FakeLongCommandClientOptions {
+        val addedCommands = mutableListOf<Long>()
+        var recordedStatusInterval: Long = 0L
+        fun addCommand(cmd: Long) {
+            addedCommands.add(cmd)
+        }
+        fun setStatusInterval(interval: Long) {
+            recordedStatusInterval = interval
+        }
+    }
+
+    @Test
+    fun `sing-box gRPC config enforces h2 ALPN preserves multi-segment paths supports authority and IPv6 fallback`() {
+        val longOpts = FakeLongCommandClientOptions()
+        assertTrue(
+            com.example.core.SingBoxLibboxCoreEngine.configureCommandClientOptions(
+                options = longOpts,
+                command = 0,
+                statusIntervalNs = 5_000_000_000L
+            )
+        )
+        assertEquals(listOf(0L), longOpts.addedCommands)
+
+        val multiSegProfile = VpnProfileSpec(
+            stableKey = "grpc-multi",
+            name = "gRPC Multi",
+            protocol = VpnProtocol.VLESS.code,
+            serverHost = "hs.example.com",
+            serverPort = 443,
+            sni = "",
+            alpn = "http/1.1,h2,h3",
+            authToken = "11111111-2222-3333-4444-555555555555",
+            protocolMetaJson = """{"network":"grpc","security":"tls","serviceName":"/custom/grpc-path","authority":"fn.example.com"}"""
+        )
+        val ipv6Settings = CoreSettings(enableIpv6 = true)
+        val rendered = org.json.JSONObject(
+            com.example.core.CoreConfigGenerators.buildSingBoxJson(multiSegProfile, ipv6Settings)
+        )
+        val out = rendered.getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("/custom/grpc-path", out.getJSONObject("transport").getString("service_name"))
+        assertEquals("fn.example.com", out.getJSONObject("tls").getString("server_name"))
+        val alpn = out.getJSONObject("tls").getJSONArray("alpn")
+        assertEquals(1, alpn.length())
+        assertEquals("h2", alpn.getString(0))
+
+        val tunAddrs = rendered.getJSONArray("inbounds").getJSONObject(0).getJSONArray("address")
+        assertEquals(2, tunAddrs.length())
+        assertEquals("fdfe:dcba:9876::1/126", tunAddrs.getString(1))
+    }
 }
 
 

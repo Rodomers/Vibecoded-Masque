@@ -75,10 +75,11 @@ object CoreConfigGenerators {
         val effectiveMtu = resolveEffectiveMtu(profile, settings)
 
         val tunIpv4 = effectiveSingBoxTunIpv4(profile)
+        val tunIpv6 = profile.clientIpv6.trim().ifBlank { "fdfe:dcba:9876::1/126" }
         val tunAddresses = JSONArray().apply {
             put(tunIpv4)
-            if (settings.enableIpv6 && profile.clientIpv6.isNotBlank()) {
-                put(profile.clientIpv6)
+            if (settings.enableIpv6) {
+                put(tunIpv6)
             }
         }
         val cleanServerHost = profile.serverHost.trim().trim('[', ']')
@@ -325,12 +326,16 @@ object CoreConfigGenerators {
                 grpc?.optString("service_name").orEmpty()
             ).firstOrNull { it.isNotBlank() }?.let { enriched.put("serviceName", it) }
         }
+        if (enriched.optString("authority").isBlank()) {
+            grpc?.optString("authority")?.trim()?.takeIf { it.isNotBlank() }?.let { enriched.put("authority", it) }
+        }
         if (enriched.optString("host").isBlank()) {
             val wsHeaders = ws?.optJSONObject("headers")
             listOf(
                 wsHeaders?.optString("Host").orEmpty(),
                 wsHeaders?.optString("host").orEmpty(),
                 ws?.optString("host").orEmpty(),
+                grpc?.optString("authority").orEmpty(),
                 xhttp?.optString("host").orEmpty(),
                 httpUpgrade?.optString("host").orEmpty(),
                 http?.optJSONArray("host")?.optString(0).orEmpty()
@@ -694,7 +699,7 @@ object CoreConfigGenerators {
         }
 
         val network = meta.optString("network").ifBlank { "tcp" }.lowercase()
-        val sni = profile.sni.ifBlank { profile.serverHost }
+        val sni = profile.sni.ifBlank { meta.optString("authority") }.ifBlank { profile.serverHost }
         val fp = meta.optString("fp").trim()
         val baseTls = JSONObject().apply {
             put("enabled", true)
@@ -707,8 +712,8 @@ object CoreConfigGenerators {
             val effectiveAlpn = when (network) {
                 // WebSocket / HTTPUpgrade require HTTP/1.1 Upgrade; negotiating h2 via uTLS breaks WS immediately
                 "ws", "websocket", "httpupgrade" -> listOf("http/1.1")
-                // gRPC requires HTTP/2 ALPN over TLS
-                "grpc" -> if (configuredAlpn.any { it.equals("h2", ignoreCase = true) }) configuredAlpn else listOf("h2")
+                // gRPC strictly requires HTTP/2 ALPN; never advertise http/1.1 or h3 alongside h2
+                "grpc" -> listOf("h2")
                 else -> configuredAlpn
             }
             if (effectiveAlpn.isNotEmpty()) {
@@ -1146,9 +1151,15 @@ object CoreConfigGenerators {
             }
             "grpc" -> JSONObject().apply {
                 put("type", "grpc")
-                val svcName = safeDecodeIfEncoded(
-                    meta.optString("serviceName").ifBlank { rawPath }
-                ).trim().trimStart('/')
+                val explicitSvc = safeDecodeIfEncoded(meta.optString("serviceName")).trim()
+                val svcName = when {
+                    explicitSvc.startsWith("/") && explicitSvc.indexOf('/', 1) > 0 -> {
+                        // Preserve leading '/' for explicit multi-segment Xray gRPC paths (sing-box-lx SPEC 093)
+                        explicitSvc
+                    }
+                    explicitSvc.isNotBlank() -> explicitSvc.trimStart('/')
+                    else -> rawPath.trim().trimStart('/')
+                }
                 if (svcName.isNotBlank()) put("service_name", svcName)
                 // Avoid aggressive idle pings (permit_without_stream=false, 120s idle / 30s ping):
                 // prevents CDN/proxy ClientConn.Close drops and lets Android radios sleep when idle.

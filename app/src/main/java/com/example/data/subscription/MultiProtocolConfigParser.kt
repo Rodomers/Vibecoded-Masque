@@ -393,6 +393,7 @@ object MultiProtocolConfigParser {
 
         val sni = tls?.optString("serverName").orEmpty()
             .ifBlank { tls?.optString("server_name").orEmpty() }
+            .ifBlank { stream?.optJSONObject("grpcSettings")?.optString("authority").orEmpty() }
             .ifBlank { host }
 
         val network = stream?.optString("network").orEmpty()
@@ -448,6 +449,7 @@ object MultiProtocolConfigParser {
             sbTransport?.optString("serviceName").orEmpty()
         ).firstOrNull { it.isNotBlank() }.orEmpty()
 
+        val extractedAuthority = grpcSettings?.optString("authority").orEmpty().trim()
         val wsHeaders = wsSettings?.optJSONObject("headers")
         val sbHeaders = sbTransport?.optJSONObject("headers")
         val httpHostFromArray = httpSettings?.optJSONArray("host")?.optString(0).orEmpty()
@@ -456,6 +458,7 @@ object MultiProtocolConfigParser {
             wsHeaders?.optString("Host").orEmpty(),
             wsHeaders?.optString("host").orEmpty(),
             wsSettings?.optString("host").orEmpty(),
+            extractedAuthority,
             xhttpSettings?.optString("host").orEmpty(),
             httpUpgradeSettings?.optString("host").orEmpty(),
             httpHostFromArray,
@@ -523,6 +526,7 @@ object MultiProtocolConfigParser {
             if (extractedEncryption.isNotBlank()) put("encryption", extractedEncryption)
             if (extractedPath.isNotBlank()) put("path", extractedPath)
             if (extractedHost.isNotBlank()) put("host", extractedHost)
+            if (extractedAuthority.isNotBlank()) put("authority", extractedAuthority)
             if (extractedServiceName.isNotBlank()) put("serviceName", extractedServiceName)
             if (extractedMode.isNotBlank()) put("mode", extractedMode)
             if (extractedFp.isNotBlank()) put("fp", extractedFp)
@@ -630,7 +634,10 @@ object MultiProtocolConfigParser {
 
             val params = parseQueryParams(uri.rawQuery.orEmpty())
             val name = decodeUrl(uri.rawFragment.orEmpty()).trim().ifBlank { fallbackName }
-            val sni = params["sni"].orEmpty().ifBlank { params["host"].orEmpty() }.ifBlank { host }
+            val sni = params["sni"].orEmpty()
+                .ifBlank { params["authority"].orEmpty() }
+                .ifBlank { params["host"].orEmpty() }
+                .ifBlank { host }
             val network = params["type"].orEmpty().ifBlank { "tcp" }
             val security = params["security"].orEmpty().ifBlank { "none" }
 
@@ -646,6 +653,7 @@ object MultiProtocolConfigParser {
                 params["spx"]?.takeIf { it.isNotBlank() }?.let { put("spx", it) }
                 params["path"]?.takeIf { it.isNotBlank() }?.let { put("path", it) }
                 params["host"]?.takeIf { it.isNotBlank() }?.let { put("host", it) }
+                params["authority"]?.takeIf { it.isNotBlank() }?.let { put("authority", it) }
                 params["servicename"]?.takeIf { it.isNotBlank() }?.let { put("serviceName", it) }
                 params["mode"]?.takeIf { it.isNotBlank() }?.let { put("mode", it) }
                 params["alpn"]?.takeIf { it.isNotBlank() }?.let { put("alpn", it) }

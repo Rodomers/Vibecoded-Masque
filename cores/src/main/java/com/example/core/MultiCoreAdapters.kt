@@ -325,13 +325,22 @@ class SingBoxLibboxCoreEngine private constructor(
             }
         }
         var logFileOffset = 0L
-        val flushCoreLogFile: () -> Unit = {
-            if (fileLogCount.get() < MAX_SINGBOX_FILE_LOG_LINES && coreLogFile.exists()) {
+        val flushCoreLogFile: (Boolean) -> Unit = { flushTrailing ->
+            if (coreLogFile.exists()) {
                 runCatching {
                     val len = coreLogFile.length()
                     if (len < logFileOffset) logFileOffset = 0L
                     if (len > logFileOffset) {
                         java.io.RandomAccessFile(coreLogFile, "r").use { raf ->
+                            // If a huge burst occurred (e.g. DEBUG level), jump to the freshest 16 KiB tail
+                            if (len - logFileOffset > 256 * 1024L) {
+                                logFileOffset = (len - 16 * 1024L).coerceAtLeast(0L)
+                                raf.seek(logFileOffset)
+                                val skipped = raf.readLine()
+                                if (skipped != null) {
+                                    logFileOffset = raf.filePointer
+                                }
+                            }
                             raf.seek(logFileOffset)
                             val remaining = (len - logFileOffset).coerceAtMost(64 * 1024L).toInt()
                             if (remaining > 0) {
@@ -340,11 +349,22 @@ class SingBoxLibboxCoreEngine private constructor(
                                 if (read > 0) {
                                     val chunk = String(buf, 0, read, Charsets.UTF_8)
                                     val lastNl = chunk.lastIndexOf('\n')
-                                    if (lastNl >= 0) {
-                                        val complete = chunk.substring(0, lastNl)
-                                        logFileOffset += chunk.substring(0, lastNl + 1).toByteArray(Charsets.UTF_8).size
+                                    val complete = when {
+                                        lastNl >= 0 -> {
+                                            logFileOffset += chunk.substring(0, lastNl + 1).toByteArray(Charsets.UTF_8).size
+                                            chunk.substring(0, lastNl)
+                                        }
+                                        flushTrailing -> {
+                                            logFileOffset += read
+                                            chunk
+                                        }
+                                        else -> ""
+                                    }
+                                    if (complete.isNotBlank()) {
+                                        var emittedThisTick = 0
                                         complete.lineSequence().forEach { line ->
-                                            if (fileLogCount.get() < MAX_SINGBOX_FILE_LOG_LINES && line.isNotBlank()) {
+                                            if (emittedThisTick < MAX_SINGBOX_FILE_LOG_LINES_PER_FLUSH && line.isNotBlank()) {
+                                                emittedThisTick++
                                                 fileLogCount.incrementAndGet()
                                                 emitCoreLog(line)
                                             }
@@ -581,9 +601,10 @@ class SingBoxLibboxCoreEngine private constructor(
                     useModernSchema = true,
                     useLocalDirectDns = localDnsProxy != null,
                     directDnsServer = physicalDns,
-                    // Modern CommandServer streams logs in memory via PlatformInterface/CommandClient;
-                    // writing a second copy to flash storage wastes CPU and battery on every log line.
-                    logFilePath = null
+                    // Keep lightweight file log alongside CommandClient: at default WARN level a
+                    // healthy tunnel writes 0 bytes (and we only poll when screen is on), while
+                    // guaranteeing ERROR/WARN visibility across every libbox ABI variant.
+                    logFilePath = coreLogFile.absolutePath
                 )
                 callbacks.onLog(LogLevel.INFO, summarizeSingBoxOutbound(singBoxJson))
 
@@ -626,14 +647,6 @@ class SingBoxLibboxCoreEngine private constructor(
                 server.javaClass.methods.firstOrNull { it.name == "start" && it.parameterTypes.isEmpty() }
                     ?.invoke(server)
 
-                // Subscribe to live CommandLog stream in case PlatformInterface.writeLog is silent in sing-box 1.15+
-                activeCommandClient = tryAttachCommandLogClient(
-                    loader = loader,
-                    directLogCount = directLogCount,
-                    emitCoreLog = emitCoreLog,
-                    callbacks = activeCallbacks
-                )
-
                 val overrideOptions = Class.forName("io.nekohasekai.libbox.OverrideOptions", true, loader)
                     .getDeclaredConstructor().newInstance()
                 val startOrReload = server.javaClass.methods.firstOrNull {
@@ -656,7 +669,17 @@ class SingBoxLibboxCoreEngine private constructor(
                         throw startErr
                     }
                 }
-                flushCoreLogFile()
+
+                // Subscribe to live CommandLog stream AFTER startOrReloadService so the service log
+                // factory is already active (lines are deduplicated with singbox.log via recentCoreLines).
+                activeCommandClient = tryAttachCommandLogClient(
+                    loader = loader,
+                    directLogCount = directLogCount,
+                    emitCoreLog = emitCoreLog,
+                    callbacks = activeCallbacks
+                )
+
+                flushCoreLogFile(false)
                 if (activeDetachedTunFd < 0) {
                     throw IllegalStateException(
                         "sing-box не вызвал openTun() после старта сервиса — трафик не будет идти через VPN"
@@ -695,7 +718,7 @@ class SingBoxLibboxCoreEngine private constructor(
                 activeLegacyService = service
                 service.javaClass.methods.firstOrNull { it.name == "start" && it.parameterTypes.isEmpty() }
                     ?.invoke(service)
-                flushCoreLogFile()
+                flushCoreLogFile(false)
             }
 
             val connectedAt = System.currentTimeMillis()
@@ -722,8 +745,8 @@ class SingBoxLibboxCoreEngine private constructor(
                 val interactive = runCatching { pm?.isInteractive != false }.getOrDefault(true)
                 delay(if (interactive) 1_000L else 8_000L)
                 tickCount++
-                if (!useModernApi) {
-                    flushCoreLogFile()
+                if (interactive) {
+                    flushCoreLogFile(false)
                 }
                 val nowElapsed = android.os.SystemClock.elapsedRealtime()
                 val rawDeltaMs = (nowElapsed - lastLoopElapsedMs).coerceAtLeast(1L)
@@ -742,8 +765,9 @@ class SingBoxLibboxCoreEngine private constructor(
                 lastRx = totalRx
                 lastTx = totalTx
                 lastDnsCount = curDnsCount
-                if (!zeroTrafficWarned && tickCount >= 6 && totalRx == 0L) {
+                if (!zeroTrafficWarned && tickCount >= 6 && totalRx < 16_384L) {
                     zeroTrafficWarned = true
+                    flushCoreLogFile(true)
                     callbacks.onLog(
                         LogLevel.WARN,
                         "[sing-box] Диагностика (6с): rx=$totalRx Б, tx=$totalTx Б · protect ok=${protectOkCount.get()}/fail=${protectFailCount.get()} · " +
@@ -835,13 +859,13 @@ class SingBoxLibboxCoreEngine private constructor(
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            flushCoreLogFile()
+            flushCoreLogFile(true)
             val rootCause = unwrapInvocationError(t)
             callbacks.onError("Ошибка ядра sing-box: ${rootCause.message ?: rootCause.javaClass.simpleName}")
         } finally {
             withContext(NonCancellable) {
                 if (activeSessionSeq.get() == mySessionId) {
-                    flushCoreLogFile()
+                    flushCoreLogFile(true)
                     stopTunnel()
                 }
             }
@@ -1237,7 +1261,14 @@ class SingBoxLibboxCoreEngine private constructor(
                         }
                         null
                     }
-                    "clearLogs", "connected", "disconnected" -> null
+                    "disconnected" -> {
+                        val reason = args?.getOrNull(0)?.toString()?.trim().orEmpty()
+                        if (running.get() && reason.isNotBlank()) {
+                            callbacks?.onLog(LogLevel.WARN, "[sing-box] CommandClient(log) отключён: $reason")
+                        }
+                        null
+                    }
+                    "clearLogs", "connected" -> null
                     else -> defaultReturnValue(method.returnType)
                 }
             }
@@ -1881,7 +1912,7 @@ class SingBoxLibboxCoreEngine private constructor(
     companion object {
         const val AAR_FILE_NAME = "libbox.aar"
         const val REPO_URL = "https://github.com/Leadaxe/sing-box-lx"
-        private const val MAX_SINGBOX_FILE_LOG_LINES = 200
+        private const val MAX_SINGBOX_FILE_LOG_LINES_PER_FLUSH = 25
         private val IPV4_LITERAL_REGEX = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
 
         fun shouldSwitchPrimaryNetwork(
@@ -1935,13 +1966,25 @@ class SingBoxLibboxCoreEngine private constructor(
                 it.name.equals("setCommand", ignoreCase = true) && it.parameterTypes.size == 1
             }
             val subscribed = cmdMethod != null && runCatching {
-                cmdMethod.invoke(options, command)
+                val paramType = cmdMethod.parameterTypes[0]
+                val coercedCmd: Any = when (paramType) {
+                    Long::class.javaPrimitiveType, Long::class.javaObjectType -> command.toLong()
+                    else -> command
+                }
+                cmdMethod.invoke(options, coercedCmd)
                 true
             }.getOrDefault(false)
             runCatching {
                 cls.methods.firstOrNull {
                     it.name.equals("setStatusInterval", ignoreCase = true) && it.parameterTypes.size == 1
-                }?.invoke(options, statusIntervalNs)
+                }?.let { m ->
+                    val paramType = m.parameterTypes[0]
+                    val coercedInterval: Any = when (paramType) {
+                        Int::class.javaPrimitiveType, Int::class.javaObjectType -> statusIntervalNs.toInt()
+                        else -> statusIntervalNs
+                    }
+                    m.invoke(options, coercedInterval)
+                }
             }
             return subscribed
         }
